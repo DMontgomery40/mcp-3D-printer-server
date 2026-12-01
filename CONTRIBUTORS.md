@@ -6,6 +6,8 @@ Thank you to everyone who builds, tests, reports problems, and shares real print
 
 | Contributor | Contribution |
 | --- | --- |
+| [Imanuel Richter (ImanuelRichter)](https://github.com/ImanuelRichter) | Fixes stock Snapmaker U1 G-code thermal inspection through Klipper in [#127](https://github.com/DMontgomery40/mcp-3D-printer-server/pull/127), supplies configuration evidence and regressions, and clarifies physical toolhead indices. Original commit authorship is preserved; no maintainer physical U1 print is claimed. |
+| [miserani](https://github.com/miserani) | Reports Blender Lab's JSON stdout receipt incompatibility in [Bambu #177](https://github.com/DMontgomery40/bambu-printer-mcp/issues/177). The correction is ported here for both editing and scene export, with receipt/error and output-preservation regressions. |
 | [d0ukan](https://github.com/d0ukan) | Fixes slice-cache invalidation for semicolons in model filenames in [Bambu #175](https://github.com/DMontgomery40/bambu-printer-mcp/pull/175), ported here with original authorship and profile-list regressions. |
 | [Razorback16](https://github.com/razorback16) | Supplies the Studio heater-marker fix, H2C root-file and canceled-job evidence in [Bambu #171](https://github.com/DMontgomery40/bambu-printer-mcp/pull/171). Ports preserve thermal/state checks and verify H2 packets with mocked transports; no maintainer physical H2 print is claimed. |
 | [Jan Jaap (@jappyjan)](https://github.com/jappyjan) | Supplies the stock H2S firmware/status evidence, chipless-nozzle fix and regression in [Bambu #172](https://github.com/DMontgomery40/bambu-printer-mcp/pull/172), ported here with original authorship. Internal safety tests do not expand the public print model allowlist. |

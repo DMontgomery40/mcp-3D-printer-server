@@ -408,3 +408,26 @@ test("blender_mcp_setup reads the running add-on's own handshake through the con
   assert.deepEqual(setup.target, { path: path.join(addons, "addon.py"), protocol: 15 }, "the running Blender's 5.0 folder");
   assert.equal(setup.current, true, "on disk it is current; the running Blender has the old add-on loaded");
 });
+
+for (const operation of ["edit", "export"]) {
+  for (const mode of ["json-stdout", "structured-stdout", "json-wrong-receipt", "structured-wrong-receipt", "json-error", "structured-error"]) {
+    test(`Blender Lab ${operation} handles ${mode} with verified receipts`, async (t) => {
+      const peer = await start(t, mode);
+      const output = path.join(peer.directory, 'model "quoted".stl');
+      const result = operation === "edit"
+        ? await peer.call("blender_mcp_edit_model", { stl_path: sample, output_path: output, operations: ["decimate:0.5"], execute: true })
+        : await peer.call("blender_mcp_export_stl", { object_names: ["Case"], output_path: output });
+      if (mode.endsWith("stdout")) {
+        assert.equal(result.isError, undefined, errorText(result));
+        assert.equal(data(result).output_verified, true);
+        assert.equal(data(result).triangles, 1);
+        assert.equal(data(result).output_path, fs.realpathSync(output));
+      } else {
+        assert.equal(result.isError, true);
+        assert.equal(fs.existsSync(output), false);
+        assert.deepEqual(fs.readdirSync(peer.directory), ["peer.jsonl"]);
+      }
+      assert.equal(peer.events().filter((event) => event.method === "tools/call").length, 1, "never replay a mutation");
+    });
+  }
+}
