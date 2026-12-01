@@ -111,6 +111,17 @@ function normalizeToolFailure(result: CallToolResult): CallToolResult {
   return failed ? { ...result, isError: true } : result;
 }
 
+/** Blender Lab returns captured stdout inside a JSON tool result; community servers return plain text. */
+function toolOutputText(result: CallToolResult): string {
+  const stdout = (value: unknown): string | undefined => value && typeof value === "object" &&
+    typeof (value as Arguments).stdout === "string" ? (value as Arguments).stdout as string : undefined;
+  const structured = stdout(result.structuredContent);
+  if (structured !== undefined) return structured;
+  return result.content.filter((entry) => entry.type === "text").map((entry) => {
+    try { return stdout(JSON.parse(entry.text)) ?? entry.text; } catch { return entry.text; }
+  }).join("\n");
+}
+
 function boundingBox(min: number[], max: number[]): BoundingBox {
   const round = (value: number) => Math.round(value * 1e4) / 1e4;
   return {
@@ -525,7 +536,7 @@ export class BlenderMcpBridge {
         try { reason = JSON.parse(`"${detail.match(/"message":\s*"((?:[^"\\]|\\.)*)"/)?.[1] ?? ""}"`); } catch { /* Fall back to the raw text. */ }
         throw new BlenderError(`Blender could not export the requested objects: ${reason || detail.slice(0, 600) || "no details"}. No output was published.`);
       }
-      const text = result.content.filter((entry) => entry.type === "text").map((entry) => entry.text).join("\n");
+      const text = toolOutputText(result);
       const receipts = [...text.matchAll(/MCP3D_STL_EXPORT:(\{[^\n]*\})/g)];
       let receipt: any;
       try { receipt = JSON.parse(receipts.at(-1)?.[1] ?? "null"); } catch { /* Invalid receipt is a failure. */ }
@@ -594,7 +605,7 @@ export class BlenderMcpBridge {
     try {
       const result = await this.session(deadline.remaining(), signal, (session) => this.invoke(session, "execute_blender_code", { code, user_prompt: args.user_prompt ?? "" }));
       if (result.isError) throw new BlenderError("Blender MCP reported an editing error. No output was published.");
-      const text = result.content.filter((entry) => entry.type === "text").map((entry) => entry.text).join("\n");
+      const text = toolOutputText(result);
       const receipts = [...text.matchAll(/BAMBU_STL_RESULT:(\{[^\n]*\})/g)];
       let receipt: any;
       try { receipt = JSON.parse(receipts.at(-1)?.[1] ?? "null"); } catch { /* Invalid receipt is a failure. */ }
