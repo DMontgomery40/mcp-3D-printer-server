@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.2.83] – 2026-12-02
+
+- Update the locked WebSocket dependency to ws 8.23.1, including the automatic-pong memory-exhaustion fix for GHSA-37g9-w4hg-h9qr. Preserve printer adapters and safety gates; validation uses offline tests, loopback software and fresh package installation, not physical printers.
+
 ## [1.2.82] – 2026-12-01
 
 - Read Blender Lab's JSON and structured `stdout` export receipts for both scene export and STL editing, preserving error handling, exact request/path checks, finite geometry validation and no-overwrite behavior. Port the fix prompted by @miserani in Bambu issue #177; fixture regressions cover quoted output paths, wrong receipts and errors after export. Actual Blender Lab 1.0.3 with isolated factory-settings Blender 5.0.1 verifies tool discovery, edit/export, unchanged scene state, no overwrite and propagated errors.
