@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Bind the official Bambu startup `M620.10 A0`/`A1` flush setup pair on X2D, H2D, H2D Pro, H2C, H2S and P2S to the initial filament loaded by the immediately following `M620 S<id>A`, instead of checking `T` (`flush_temperatures`) and `P` (`nozzle_temperature_initial_layer`) against every declared material. Multi-material jobs whose initial filament flushes above another declared filament's policy limit (such as PETG at 270 °C alongside a PLA support interface) now pass inspection. Binding applies once during startup before any filament selection or deposition, requires an identical `A0`/`A1` pair with only matching `M620.11` / balanced `M628 S1`–`M629` setup commands before `M620 S<id>A`, keeps both `T` and `P` checked against the hardware and initial-filament ceilings, and falls back to every declared material for other models or malformed/intervening commands. Ported from Bambu fork #184/#185 (credit Ryan `@milkyskies`). Validation uses offline regressions and installed Bambu Studio 02.08 templates; no physical print is claimed, and internal model safety coverage does not expand the public print model allowlist.
+
 ## [1.2.83] – 2026-12-02
 
 - Update the locked WebSocket dependency to ws 8.23.1, including the automatic-pong memory-exhaustion fix for GHSA-37g9-w4hg-h9qr. Preserve printer adapters and safety gates; validation uses offline tests, loopback software and fresh package installation, not physical printers.
