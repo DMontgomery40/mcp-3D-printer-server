@@ -489,7 +489,15 @@ function boxStl(x, y, z) {
 }
 
 async function stlSize(file) {
-  const vertices = (await fs.readFile(file, "utf8")).match(/vertex\s+\S+\s+\S+\s+\S+/g).map((line) => line.split(/\s+/).slice(1).map(Number));
+  const buffer = await fs.readFile(file);
+  const vertices = [];
+  if (buffer.subarray(0, 5).toString("ascii").toLowerCase() === "solid" && buffer.includes("facet")) {
+    for (const match of buffer.toString("ascii").matchAll(/vertex\s+(\S+)\s+(\S+)\s+(\S+)/g)) vertices.push(match.slice(1, 4).map(Number));
+  } else {
+    for (let i = 0, count = buffer.readUInt32LE(80); i < count; i++) {
+      for (let v = 0; v < 3; v++) vertices.push([0, 1, 2].map((axis) => buffer.readFloatLE(84 + i * 50 + 12 + v * 12 + axis * 4)));
+    }
+  }
   return [0, 1, 2].map((axis) => Math.round((Math.max(...vertices.map((p) => p[axis])) - Math.min(...vertices.map((p) => p[axis]))) * 1000) / 1000);
 }
 
@@ -510,6 +518,8 @@ test("Orca STL transforms are applied to a mesh copy in Orca's order; BambuStudi
     let args = await install.args();
     assert.deepEqual(args.filter((arg) => transformFlags.includes(arg)), [], `${slicerType} must not receive transform flags`);
     assert.notEqual(args.at(-1), box, "the CLI receives a transformed copy");
+    const transformedRaw = await fs.readFile(install.inputCapture);
+    assert.equal(transformedRaw.length, 84 + transformedRaw.readUInt32LE(80) * 50, "transformMeshForCli writes binary STL");
     assert.deepEqual(await stlSize(install.inputCapture), [30, 10, 20]);
     assert.equal(existsSync(args.at(-1)), false, "the transformed copy is deleted after slicing");
 
@@ -548,7 +558,7 @@ test("Orca STL transforms are applied to a mesh copy in Orca's order; BambuStudi
     await assertNotExecuted(install);
   }
 
-  // BambuStudio routes keep every flag, including on the same STL.
+  // BambuStudio routes keep every flag, including on the same STL, and default --ensure-on-bed on scale/tilt.
   await install.resetCapture();
   const result = await call("slice_stl", { stl_path: box, bambu_model: "p1s", scale: 2, rotate: 90, rotate_x: 90, rotate_y: 45, repetitions: 2 });
   assert.equal(result.isError, undefined, text(result));
@@ -557,7 +567,32 @@ test("Orca STL transforms are applied to a mesh copy in Orca's order; BambuStudi
   for (const [flag, value] of [["--scale", "2"], ["--rotate", "90"], ["--rotate-x", "90"], ["--rotate-y", "45"], ["--clone-objects", "2"]]) {
     assert.equal(args[args.indexOf(flag) + 1], value, `${flag} must be ${value}`);
   }
+  assert.equal(args.includes("--ensure-on-bed"), true, "Bambu Studio defaults --ensure-on-bed for scale/tilt");
   assert.equal(args.includes("--repetitions"), false);
+
+  // Explicit ensure_on_bed: false, Z-only rotation, and scale: 1 do not inject --ensure-on-bed.
+  for (const [label, extra] of [
+    ["explicit ensure_on_bed: false", { scale: 0.5, ensure_on_bed: false }],
+    ["Z-rotation only", { rotate: 90 }],
+    ["no-op scale 1", { scale: 1 }],
+  ]) {
+    await install.resetCapture();
+    const res = await call("slice_stl", { stl_path: box, bambu_model: "p1s", ...extra });
+    assert.equal(res.isError, undefined, text(res));
+    assert.equal((await install.args()).includes("--ensure-on-bed"), false, `${label} must not add --ensure-on-bed`);
+  }
+  for (const [label, file, extra] of [
+    ["STL scale < 1", box, { scale: 0.5, orient: false, arrange: true }],
+    ["STL rotate_x", box, { rotate_x: 90 }],
+    ["STL rotate_y", box, { rotate_y: 45 }],
+    ["3MF scale < 1", project, { scale: 0.5, orient: false, arrange: true }],
+    ["3MF rotate_x", project, { rotate_x: 90 }],
+  ]) {
+    await install.resetCapture();
+    const res = await call("slice_stl", { stl_path: file, bambu_model: "p1s", ...extra });
+    assert.equal(res.isError, undefined, text(res));
+    assert.equal((await install.args()).includes("--ensure-on-bed"), true, `${label} must add --ensure-on-bed`);
+  }
 });
 
 test("Bambu Studio copies STL with clone-objects but preserves selected 3MF repetitions", async t => {
