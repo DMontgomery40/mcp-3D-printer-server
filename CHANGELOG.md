@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Port the H2D chipless-nozzle `stat: 5` preflight fix from [bambu-printer-mcp#187](https://github.com/DMontgomery40/bambu-printer-mcp/issues/187): accept exact `stat: 5` (unreliable + unknown) with `sn: "N/A"` on freshly observed H2D alongside H2S, while retaining diameter, type, flow-variant, material and fresh identity checks. Models without hardware evidence (including H2D Pro, H2C, X2D and P1S), chipped unknown nozzles, abnormal states and non-exact stat values stay blocked. Thanks to @asafweis for the H2D firmware 01.03.00.00 report and diagnosis. Validation uses offline regressions; no physical printer operation is claimed, and internal safety coverage does not expand the public print model allowlist.
+
 ## [1.2.83] – 2026-12-02
 
 - Update the locked WebSocket dependency to ws 8.23.1, including the automatic-pong memory-exhaustion fix for GHSA-37g9-w4hg-h9qr. Preserve printer adapters and safety gates; validation uses offline tests, loopback software and fresh package installation, not physical printers.
