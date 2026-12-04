@@ -81,3 +81,7 @@ Thanks to [Steve Pritchard (sjpritchard)](https://github.com/sjpritchard) for th
 
 - [Rowan McMahon](https://github.com/rowanmcmahon): A1 stopped-job firmware evidence, recovery code and regressions in [bambu-printer-mcp#133](https://github.com/DMontgomery40/bambu-printer-mcp/pull/133), adapted here without broadening recovery to other models.
 - [Axios contributors](https://github.com/axios/axios/graphs/contributors) and [Patrick Juchli and basic-ftp contributors](https://github.com/patrickjuchli/basic-ftp/graphs/contributors): the compatible Axios 1.21.1 and basic-ftp 6.2.6 maintenance releases.
+
+### December 4 maintenance
+
+- [Mykola (kolyan94)](https://github.com/kolyan94): A1 mini stopped-job hardware report and local verification in [bambu-printer-mcp#195](https://github.com/DMontgomery40/bambu-printer-mcp/issues/195), ported here without broadening recovery to models lacking evidence.

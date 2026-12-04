@@ -143,11 +143,16 @@ export function isCancelledJob(raw: Record<string, any>, model: string): boolean
     finiteNumber(raw.print_error) === 0 && finiteNumber(raw.fail_reason) === 0x0300400c &&
     [raw.gcode_file, raw.subtask_name].some(value => typeof value === "string" && value.trim().length > 0);
 }
-/** Bambu Studio 2.8.2.61 marks FAILED as finished. Limit P1S/A1 recovery to
+/** Models observed retaining FAILED for a named prior job while explicitly reporting
+ * idle with no print error and no HMS: P1S (#87), A1 firmware 01.08.01.00 (#133),
+ * and A1 mini (bambu-printer-mcp#195) after a user-stopped job. Add a model only with that hardware evidence. */
+export const FINISHED_WHEN_FAILED_IDLE_MODELS: ReadonlySet<string> = new Set(["p1s", "a1", "a1mini"]);
+/** Bambu Studio 2.8.2.61 marks FAILED as finished. Limit P1S/A1/A1 mini recovery to
  * a named prior job explicitly reporting idle, no print error and no HMS.
  * Dispatch rechecks the observed job identity. */
 export function isFinishedIdleJob(raw: Record<string, any>, model: string): boolean {
-  return ["p1s", "a1"].includes(normalizeModel(model) ?? "") && raw.gcode_state === "FAILED" && raw.print_type === "idle" &&
+  const normalized = normalizeModel(model);
+  return normalized !== undefined && FINISHED_WHEN_FAILED_IDLE_MODELS.has(normalized) && raw.gcode_state === "FAILED" && raw.print_type === "idle" &&
     finiteNumber(raw.print_error) === 0 && Array.isArray(raw.hms) && raw.hms.length === 0 &&
     [raw.gcode_file, raw.subtask_name].some(value => typeof value === "string" && value.trim().length > 0);
 }
