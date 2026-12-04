@@ -656,7 +656,13 @@ export function buildBambuCliArgs(
   // Always allow newer-version 3MF files (the CLI rejects them by default).
   args.push("--allow-newer-file");
   if (options.uptodate) args.push("--uptodate");
-  if (options.ensureOnBed) args.push("--ensure-on-bed");
+  // Bambu Studio CLI scales and tilts around the model center without re-seating
+  // Z=0, so scale < 1 fails with empty layers and scale > 1 or rotate-x/-y silently
+  // truncates below the bed unless --ensure-on-bed is set. Default it on when omitted.
+  const scales = options.scale !== undefined && options.scale !== 1;
+  const tilts = !!options.rotateX || !!options.rotateY;
+  const autoEnsureOnBed = input.slicerType === "bambustudio" && options.ensureOnBed === undefined && (scales || tilts);
+  if (options.ensureOnBed || autoEnsureOnBed) args.push("--ensure-on-bed");
   if (options.enableTimelapse) args.push("--enable-timelapse");
   if (options.allowMixTemp) args.push("--allow-mix-temp");
   if (options.minSave) args.push("--min-save");

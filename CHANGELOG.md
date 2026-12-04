@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Automatically pass `--ensure-on-bed` to Bambu Studio CLI when `scale` (other than 1), `rotate_x`, or `rotate_y` is requested and `ensure_on_bed` is not explicitly set, preventing empty-layer failures on downscales and silent below-bed truncation on upscales or tilts while honoring an explicit `ensure_on_bed: false`. Ports the fix prompted by Andrew Pond (@apond308) in Bambu fork #189; verified with offline CLI-argument regressions and isolated macOS Bambu Studio 02.08.02.61 slicing without physical printer actions.
+- Export binary STL instead of ASCII STL in `saveSTL` and `extend_stl_base` (covering `lay_flat`, `scale_stl`, `rotate_stl`, `translate_stl`, `modify_stl_section`, `merge_vertices`, `center_model`, `extend_stl_base`, and OrcaSlicer's pre-transform helper), keeping intermediate meshes ~6× smaller. Ports the fix prompted by Andrew Pond (@apond308) in Bambu fork #190.
+
 ## [1.2.83] – 2026-12-02
 
 - Update the locked WebSocket dependency to ws 8.23.1, including the automatic-pong memory-exhaustion fix for GHSA-37g9-w4hg-h9qr. Preserve printer adapters and safety gates; validation uses offline tests, loopback software and fresh package installation, not physical printers.
