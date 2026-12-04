@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Port the narrow A1 mini finished-idle `FAILED` recovery from bambu-printer-mcp#195 (reported and locally verified by Mykola, @kolyan94): accept an A1 mini retaining `gcode_state: "FAILED"` after a stopped job only when the fresh report explicitly shows `print_type: "idle"`, `print_error: 0`, an empty `hms` array, and a named prior job, while keeping active errors, non-empty HMS entries, identity conflicts, and other models blocked. Maintainer validation uses offline regressions; no maintainer physical printing is claimed.
+
 ## [1.2.83] – 2026-12-02
 
 - Update the locked WebSocket dependency to ws 8.23.1, including the automatic-pong memory-exhaustion fix for GHSA-37g9-w4hg-h9qr. Preserve printer adapters and safety gates; validation uses offline tests, loopback software and fresh package installation, not physical printers.
