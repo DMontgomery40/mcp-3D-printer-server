@@ -189,13 +189,14 @@ function unreliableWithoutChip(entry: any, stat: number): boolean {
 
 /**
  * A nozzle without an identity chip may also report state unknown (bits 1-2 = 2)
- * together with the unreliable bit, stat 5: the stock H2S nozzle on firmware
- * 01.02.00.00 does. Its diameter and type are configured settings too.
- * Keep this exception scoped to the reported H2S status. Other models, abnormal
- * states and chipped nozzles reporting unknown still block.
+ * together with the unreliable bit, stat 5: stock H2S nozzles on firmware
+ * 01.02.00.00 and stock H2D nozzles on firmware 01.03.00.00 do. Their diameter
+ * and type are configured settings too.
+ * Keep this exception scoped to the reported H2S and H2D statuses. Other models,
+ * abnormal states and chipped nozzles reporting unknown still block.
  */
 function unknownWithoutChip(entry: any, stat: number, model: string): boolean {
-  return model === "h2s" && stat === 5 && hasNoIdentityChip(entry);
+  return (model === "h2s" || model === "h2d") && stat === 5 && hasNoIdentityChip(entry);
 }
 
 /** Nozzles whose reported diameter and type are configured settings rather than chip readings. */

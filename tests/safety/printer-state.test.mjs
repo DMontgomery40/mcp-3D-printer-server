@@ -93,8 +93,8 @@ test('stock nozzles without an identity chip pass bit 0 while abnormal, unknown 
   // The file-to-hardware comparison is unchanged.
   assert.throws(() => check(h2dReport({diameter:0.6}), job), /nozzle 0 diameter/i);
   assert.throws(() => check(h2dReport({type:'HS00'}), job), /nozzle 0 type/i);
-  // Bits 1-2 are abnormal or unknown regardless of the chip.
-  for (const stat of [2, 3, 4, 5, 6, 7]) assert.throws(() => check(h2dReport({stat}), job), /unreliable, abnormal or unknown/, `stat ${stat}`);
+  // Abnormal states and unknown without the unreliable bit remain blocked on H2D.
+  for (const stat of [2, 3, 4, 6, 7]) assert.throws(() => check(h2dReport({stat}), job), /unreliable, abnormal or unknown/, `stat ${stat}`);
   // A chipped nozzle whose information is unreliable must be refreshed first.
   for (const sn of ['B0123456789', '', undefined]) {
     assert.throws(() => check(h2dReport({sn}), job), /nozzle 0 information is unreliable; refresh the nozzle information on the printer/, `sn ${sn}`);
@@ -372,4 +372,50 @@ test('H2S chipless stat 5 also retains manual heating material and fresh identit
   assert.doesNotThrow(()=>check(status,requirements));
   assert.throws(()=>check(status,{...requirements,materials:['ABS']}),/material/i);
   assert.throws(()=>check({...status,raw:{...status.raw,model_id:'C12'}},requirements),/model|identity/i);
+});
+
+// Bambu #187: a stock H2D on firmware 01.03.00.00 reports both chipless HS01
+// nozzles as unreliable + unknown, stat 5, with sn "N/A".
+test('an H2D chipless nozzle reporting stat 5 passes configured checks while other models and abnormal/chipped states block', () => {
+  const h2dStat5 = (nozzle0Overrides = {}, nozzle1Overrides = {}, rawOverrides = {}) => fresh({
+    model_id: 'O1D', nozzle_diameter: undefined,
+    device: {nozzle: {exist: 3, hc: 0, src_id: 0, state: 4096, tar_id: 0, info: [
+      {id: 0, diameter: 0.4, type: 'HS01', sn: 'N/A', stat: 5, ...nozzle0Overrides},
+      {id: 1, diameter: 0.4, type: 'HS01', sn: 'N/A', stat: 5, ...nozzle1Overrides},
+    ]}},
+    ...rawOverrides,
+  });
+  const job = req({model: 'h2d', nozzleDiameters: [0.4, 0.4], nozzleTypes: ['hardened_steel', 'hardened_steel'], nozzleFlows: ['standard', 'standard'], verifyMaterials: false});
+  assert.doesNotThrow(() => check(h2dStat5(), job));
+  assert.deepEqual(safety.unchippedNozzles(h2dStat5().raw), [0, 1]);
+  // Mixed chipped (stat 0) and unchipped (stat 5) nozzles also pass and report only the unchipped index.
+  assert.doesNotThrow(() => check(h2dStat5({sn: 'B0123456789', stat: 0}), job));
+  assert.deepEqual(safety.unchippedNozzles(h2dStat5({sn: 'B0123456789', stat: 0}).raw), [1]);
+  // Configured diameter, type, and flow comparisons still run on both nozzles.
+  assert.throws(() => check(h2dStat5({diameter: 0.6}), job), /nozzle 0 diameter/i);
+  assert.throws(() => check(h2dStat5({}, {diameter: 0.6}), job), /nozzle 1 diameter/i);
+  assert.throws(() => check(h2dStat5({type: 'HS00'}), job), /nozzle 0 type/i);
+  assert.throws(() => check(h2dStat5({type: 'HH01'}), job), /flow variant/i);
+  // Higher bits, abnormal states, unknown without unreliable bit, and non-integers still block.
+  for (const stat of [2, 3, 4, 6, 7, 13, 5.5, -1]) assert.throws(() => check(h2dStat5({stat}), job), /unreliable, abnormal or unknown/, `stat ${stat}`);
+  // A chipped or missing-serial nozzle reporting stat 5 still blocks.
+  for (const sn of ['B0123456789', '', undefined]) assert.throws(() => check(h2dStat5({sn}), job), /unreliable, abnormal or unknown/, `sn ${sn}`);
+  // Fresh observed identity mismatch still rejects.
+  assert.throws(() => check(h2dStat5({}, {}, {model_id: 'O1E'}), job), /model|identity/i);
+  // Models without hardware evidence for stat 5 (H2D Pro, H2C, X2D, P1S) remain blocked.
+  for (const [model, model_id, dual] of [['h2dpro', 'O1E', true], ['h2c', 'O1C2', true], ['x2d', 'N6', true], ['p1s', 'C12', false]]) {
+    const info = dual
+      ? [{id: 0, diameter: 0.4, type: 'HS01', sn: 'N/A', stat: 5}, {id: 1, diameter: 0.4, type: 'HS01', sn: 'N/A', stat: 5}]
+      : [{id: 0, diameter: 0.4, type: 'HS01', sn: 'N/A', stat: 5}];
+    const otherJob = req({
+      model,
+      nozzleDiameters: dual ? [0.4, 0.4] : [0.4],
+      nozzleTypes: dual ? ['hardened_steel', 'hardened_steel'] : ['hardened_steel'],
+      nozzleFlows: dual ? ['standard', 'standard'] : ['standard'],
+      verifyMaterials: false,
+    });
+    assert.throws(() => check(fresh({model_id, nozzle_diameter: undefined, device: {nozzle: {info}}}), otherJob), /unreliable, abnormal or unknown/, model);
+  }
+  // Dual-nozzle manual heating remains blocked even with accepted stat 5 nozzles.
+  assert.throws(() => safety.manualHeatingRequirements(h2dStat5(), 'h2d', 0.4, 'PLA'), /multi.nozzle|sliced|active/i);
 });
