@@ -241,3 +241,36 @@ test("lay_flat returns the STL path as its only text and says in structuredConte
   assert.notEqual(result.structuredContent.path, input);
   assert.match(result.structuredContent.message, /600\.0 mm² of bed contact/);
 });
+
+test("saveSTL and extendBase write compact binary STL files with intact geometry", async (t) => {
+  const directory = await trackedMkdtemp(path.join(os.tmpdir(), "stl-binary-export-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const input = path.join(directory, "box.stl");
+  await fs.writeFile(input, new STLExporter().parse(new THREE.Mesh(new THREE.BoxGeometry(20, 10, 30))));
+  const manipulator = new STLManipulator(directory);
+
+  const assertBinaryStl = async (filePath, expectedTriangles, label) => {
+    const raw = await fs.readFile(filePath);
+    assert.ok(raw.length >= 84, `${label}: too small`);
+    assert.notEqual(raw.subarray(0, 6).toString("ascii"), "solid ", `${label}: must not be ASCII STL`);
+    const triangles = raw.readUInt32LE(80);
+    assert.equal(triangles, expectedTriangles, `${label}: triangle count`);
+    assert.equal(raw.length, 84 + triangles * 50, `${label}: exact binary STL byte length`);
+  };
+
+  const laid = await manipulator.layFlat(input);
+  await assertBinaryStl(laid, 12, "layFlat");
+  const scaled = await manipulator.scaleSTL(input, 0.5);
+  await assertBinaryStl(scaled, 12, "scaleSTL");
+  const scaledInfo = await manipulator.getSTLInfo(scaled);
+  assert.ok(Math.abs(scaledInfo.boundingBox.dimensions.x - 10) < 0.001);
+  assert.ok(Math.abs(scaledInfo.boundingBox.dimensions.y - 5) < 0.001);
+  assert.ok(Math.abs(scaledInfo.boundingBox.dimensions.z - 15) < 0.001);
+  const rotated = await manipulator.rotateSTL(input, [90, 0, 0]);
+  await assertBinaryStl(rotated, 12, "rotateSTL");
+  const extended = await manipulator.extendBase(input, 1);
+  await assertBinaryStl(extended, 24, "extendBase");
+  const extendedInfo = await manipulator.getSTLInfo(extended);
+  assert.equal(extendedInfo.faceCount, 24);
+  assert.ok(Math.abs(extendedInfo.boundingBox.dimensions.z - (30 + 25.4)) < 0.01);
+});

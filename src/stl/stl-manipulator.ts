@@ -423,12 +423,12 @@ export class STLManipulator extends EventEmitter {
       const material = new THREE.MeshStandardMaterial();
       const mesh = new THREE.Mesh(geometry, material);
       
-      // Export the mesh as STL
+      // Export the mesh as binary STL (50 bytes/triangle + 84-byte header, ~6x smaller than ASCII)
       const exporter = new STLExporter();
-      const stlString = exporter.parse(mesh);
-      
-      // Write the STL to file
-      await writeFileAsync(outputFilePath, stlString);
+      const stlData = exporter.parse(mesh, { binary: true });
+
+      // Write the binary STL to file
+      await writeFileAsync(outputFilePath, Buffer.from(stlData.buffer, stlData.byteOffset, stlData.byteLength));
       
       if (progressCallback) progressCallback(100, "STL saved successfully");
       
@@ -1109,11 +1109,12 @@ export class STLManipulator extends EventEmitter {
       const originalMesh = new THREE.Mesh(geometry, material);
       const baseMesh = new THREE.Mesh(baseGeometry, material);
       
-      // Export each mesh separately and merge the STL strings
+      // Export both meshes together as a single binary STL
+      const group = new THREE.Group();
+      group.add(originalMesh, baseMesh);
+      group.updateMatrixWorld(true);
       const exporter = new STLExporter();
-      
-      const originalStl = exporter.parse(originalMesh);
-      const baseStl = exporter.parse(baseMesh);
+      const stlData = exporter.parse(group, { binary: true });
       
       // Generate output file path
       const outputFileName = path.basename(stlFilePath, '.stl') + '_extended.stl';
@@ -1121,8 +1122,8 @@ export class STLManipulator extends EventEmitter {
       
       if (progressCallback) progressCallback(90, "Saving extended STL...");
       
-      // Write the combined STL data to file
-      await writeFileAsync(outputFilePath, originalStl + baseStl);
+      // Write the combined binary STL data to file
+      await writeFileAsync(outputFilePath, Buffer.from(stlData.buffer, stlData.byteOffset, stlData.byteLength));
       
       if (progressCallback) progressCallback(100, "STL saved successfully");
       
