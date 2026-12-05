@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Port the H2D canceled-job recovery and Bambu Studio startup `M620.17 T<0|1> S<target> L0` fallback from bambu-printer-mcp#200 (reported and locally verified on H2D firmware 01.03.00.00 with Bambu Studio 02.09.01.70 by [snorkleboy13](https://github.com/snorkleboy13)):
+  - Accept a fresh H2D report retaining `gcode_state: "FAILED"` after a stopped job when `print_error: 0`, `fail_reason: 0300400C` (`50348044`), and a prior job name or file are reported, keeping HMS, identity, nozzle, material, and preflight job-binding checks intact while models without hardware evidence remain blocked.
+  - Treat startup `M620.17 T<0|1> S<target> L0` on X2D, H2D, and H2D Pro like OrcaSlicer's `L-1` form before deposition when `plate_N.json` `filament_ids` excludes filament 0, checking `S` against the model hardware limit and every declared material without requiring a physical spool mapping for unused filament 0.
+  - Maintainer validation uses offline regressions and installed Bambu Studio templates; no maintainer physical printing is claimed.
+
 ## [1.2.83] – 2026-12-02
 
 - Update the locked WebSocket dependency to ws 8.23.1, including the automatic-pong memory-exhaustion fix for GHSA-37g9-w4hg-h9qr. Preserve printer adapters and safety gates; validation uses offline tests, loopback software and fresh package installation, not physical printers.
