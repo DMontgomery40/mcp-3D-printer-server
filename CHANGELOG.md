@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Resolve Bambu `get_printer_filaments` profiles via inherited `filament_id` and `compatible_printers` (including nested `BBL/filament` brand subdirectories) before falling back to name heuristics or uninstantiable `@base` profiles, preventing printers such as P1S 0.6 mm from receiving `@base` templates instead of shared family profiles like `PolyLite PETG @BBL X1C.json`. Port the fix prompted by Andrew Pond (@apond308) in bambu-printer-mcp#198; validation uses offline fixture regressions and installed Bambu Studio profile checks, and no physical print is claimed.
+
 ## [1.2.83] – 2026-12-02
 
 - Update the locked WebSocket dependency to ws 8.23.1, including the automatic-pong memory-exhaustion fix for GHSA-37g9-w4hg-h9qr. Preserve printer adapters and safety gates; validation uses offline tests, loopback software and fresh package installation, not physical printers.

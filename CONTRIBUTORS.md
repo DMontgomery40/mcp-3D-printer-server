@@ -78,3 +78,7 @@ Thanks to [Steve Pritchard (sjpritchard)](https://github.com/sjpritchard) for th
 
 - [Rowan McMahon](https://github.com/rowanmcmahon): A1 stopped-job firmware evidence, recovery code and regressions in [bambu-printer-mcp#133](https://github.com/DMontgomery40/bambu-printer-mcp/pull/133), adapted here without broadening recovery to other models.
 - [Axios contributors](https://github.com/axios/axios/graphs/contributors) and [Patrick Juchli and basic-ftp contributors](https://github.com/patrickjuchli/basic-ftp/graphs/contributors): the compatible Axios 1.21.1 and basic-ftp 6.2.6 maintenance releases.
+
+### December 5 maintenance
+
+- [Andrew Pond (apond308)](https://github.com/apond308): P1S 0.6 mm AMS filament-profile reproduction and `filament_id` + `compatible_printers` resolution diagnosis in [bambu-printer-mcp#198](https://github.com/DMontgomery40/bambu-printer-mcp/issues/198), ported here for Bambu filament inventory resolution. Validation uses offline fixture regressions and installed Bambu Studio profile checks; no physical print is claimed.
