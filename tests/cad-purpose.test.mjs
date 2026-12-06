@@ -257,3 +257,40 @@ test("a check run evaluates no purpose: a fit reference is not the design", runt
   assert.equal(r.purpose, undefined);
   assert.equal(r.ready, undefined);
 });
+
+test("P3-1: a local deep penetration is not diluted by a wide shallow contact", runtime, () => {
+  // 56 x 56 mm face sunk 0.4 mm plus a 4 x 4 mm post 6 mm deep averages 0.418 mm, yet penetrates 6 mm.
+  const r = inspect("held_post_sink.py");
+  assert.equal(r.ready, false);
+  const outside = find(r, "held meter is outside the part");
+  assert.ok(outside, JSON.stringify(r.purpose.requirements));
+  assert.equal(outside.status, "fail");
+  assert.match(outside.says, /about 6\.0 mm deep/);
+});
+
+test("P3-2: a mirrored chiral part is rejected; the same chiral part rotated properly passes", runtime, () => {
+  const mirrored = inspect("use_mirrored_chiral.py");
+  assert.equal(mirrored.ready, false);
+  const check = find(mirrored, "use is the built part");
+  assert.ok(check, JSON.stringify(mirrored.purpose.requirements));
+  assert.equal(check.status, "fail");
+  assert.match(check.says, /mirror image/);
+  assert.match(mirrored.purpose.blocked.join(" "), /do not mirror it/);
+
+  const rotated = inspect("use_rotated_chiral.py");
+  assert.equal(find(rotated, "use is the built part"), undefined, JSON.stringify(rotated.purpose.blocked));
+  assert.equal(rotated.ready, true, JSON.stringify(rotated.purpose.blocked));
+});
+
+test("P3-3: multi-solid parts may move independently in use(), while swapping a chiral pair for duplicates fails", runtime, () => {
+  const spaced = inspect("use_multisolid_spaced.py");
+  assert.equal(find(spaced, "use is the built part"), undefined, JSON.stringify(spaced.purpose.blocked));
+  assert.equal(spaced.ready, true, JSON.stringify(spaced.purpose.blocked));
+
+  const swapped = inspect("use_multisolid_mirrored_pair.py");
+  assert.equal(swapped.ready, false);
+  const check = find(swapped, "use is the built part");
+  assert.ok(check, JSON.stringify(swapped.purpose.requirements));
+  assert.equal(check.status, "fail");
+  assert.match(check.says, /mirror image/);
+});

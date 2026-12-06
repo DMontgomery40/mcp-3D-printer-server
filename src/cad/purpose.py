@@ -217,17 +217,221 @@ def _held_face(held, part_com):
     return n, com + n * half, com
 
 
+def _solids(shape):
+    """Individual closed solids of a shape or compound."""
+    solids = list(shape.solids()) if hasattr(shape, 'solids') else [shape]
+    return [s for s in solids if float(s.volume) > 0]
+
+
+def _sample_points(mesh, max_points=160):
+    pts = np.concatenate([mesh.vertices, mesh.triangles_center]) if len(mesh.faces) else mesh.vertices
+    if len(pts) > max_points:
+        pts = pts[np.linspace(0, len(pts) - 1, max_points, dtype=int)]
+    return pts
+
+
+def _solid_signature(solid):
+    """Rigid-motion invariants plus a right-handed principal-frame mesh for chirality checking."""
+    from build123d import CenterOf
+    import trimesh
+    vals, vecs = np.linalg.eigh(np.array(solid.matrix_of_inertia, float))
+    if np.linalg.det(vecs) < 0:
+        vecs[:, 2] = -vecs[:, 2]
+    com = np.array(list(solid.center(CenterOf.MASS)), float)
+    m = _mesh(solid, 0.2)
+    local_v = (m.vertices - com) @ vecs
+    local_mesh = trimesh.Trimesh(local_v, m.faces.copy(), process=False)
+    size = float(np.linalg.norm(m.extents)) if len(m.vertices) else 0.0
+    return {
+        'volume': float(solid.volume),
+        'area': float(solid.area),
+        'moments': [float(v) for v in vals],
+        'local_mesh': local_mesh,
+        'local_pts': _sample_points(local_mesh),
+        'size': size,
+    }
+
+
 def signature(shape):
-    """What a rigid move keeps: volume, surface area and the principal moments of inertia about the centre of mass."""
+    """What a rigid move keeps: volume, surface area, principal moments, and per-solid signatures."""
     moments = sorted(float(v) for v in np.linalg.eigvalsh(np.array(shape.matrix_of_inertia, float)))
-    return {'volume': float(shape.volume), 'area': float(shape.area), 'moments': moments}
+    return {'volume': float(shape.volume), 'area': float(shape.area), 'moments': moments,
+            'solids': [_solid_signature(s) for s in _solids(shape)]}
 
 
-def _overlap(a, b):
-    """The volume two solids share and the surface area of what they share (0, 0 where they only touch)."""
+def _moments_close(a, b):
+    if abs(a['volume'] - b['volume']) > SAME_SHAPE * b['volume'] + 1.0:
+        return False
+    if abs(a['area'] - b['area']) > SAME_SHAPE * b['area'] + 1.0:
+        return False
+    floor = 1e-6 * max(b['moments'][-1], 1.0)
+    return all(abs(x - y) <= SAME_SHAPE * abs(y) + floor for x, y in zip(a['moments'], b['moments']))
+
+
+def _rot_axis(axis, angle):
+    """Proper 3x3 rotation matrix by angle radians about a unit axis."""
+    u = np.asarray(axis, float)
+    u = u / max(float(np.linalg.norm(u)), 1e-12)
+    c, s = math.cos(angle), math.sin(angle)
+    ux, uy, uz = u
+    K = np.array([[0.0, -uz, uy], [uz, 0.0, -ux], [-uy, ux, 0.0]])
+    return c * np.eye(3) + s * K + (1.0 - c) * np.outer(u, u)
+
+
+def _align_vectors(src, dst):
+    """A proper rotation R (det +1) mapping unit vector src onto unit vector dst."""
+    a = src / max(float(np.linalg.norm(src)), 1e-12)
+    b = dst / max(float(np.linalg.norm(dst)), 1e-12)
+    dot = float(np.clip(a @ b, -1.0, 1.0))
+    if dot > 1.0 - 1e-9:
+        return np.eye(3)
+    if dot < -1.0 + 1e-9:
+        perp = np.cross(a, [1.0, 0.0, 0.0] if abs(a[0]) < 0.9 else [0.0, 1.0, 0.0])
+        return _rot_axis(perp, math.pi)
+    v = np.cross(a, b)
+    return _rot_axis(v, math.acos(dot))
+
+
+def _rigid_fit_ok(a, b, mirror=False):
+    """Whether solid b aligns onto solid a under a proper rotation (mirror=False) or reflection (mirror=True)."""
+    import trimesh
+    pts_a, pts_b = a['local_pts'], b['local_pts']
+    mesh_a, mesh_b = a['local_mesh'], b['local_mesh']
+    if not len(pts_a) or not len(pts_b):
+        return True
+    tol = max(0.5, 0.03 * max(a['size'], b['size'], 1.0))
+    sign = np.diag([-1.0, 1.0, 1.0]) if mirror else np.eye(3)
+    coarse_b = pts_b[::max(1, len(pts_b) // 48)]
+
+    def full_err(R):
+        M = R @ sign
+        d1 = trimesh.proximity.closest_point(mesh_a, pts_b @ M.T)[1]
+        d2 = trimesh.proximity.closest_point(mesh_b, pts_a @ M)[1]
+        return max(float(d1.max()), float(d2.max()))
+
+    def coarse_err(R):
+        M = R @ sign
+        return float(trimesh.proximity.closest_point(mesh_a, coarse_b @ M.T)[1].max())
+
+    m = a['moments']
+    gap = 0.05 * max(m[2], 1.0)
+    low_deg = (m[1] - m[0]) <= gap
+    high_deg = (m[2] - m[1]) <= gap
+
+    if not low_deg and not high_deg:
+        for d in ((1, 1, 1), (1, -1, -1), (-1, 1, -1), (-1, -1, 1)):
+            if full_err(np.diag(d)) <= tol:
+                return True
+        return False
+
+    if low_deg != high_deg:
+        # One unique principal axis k (2 if I0 ~= I1, 0 if I1 ~= I2); spin around it with both +/- flips of k.
+        k = 2 if low_deg else 0
+        axis = np.zeros(3); axis[k] = 1.0
+        flip_rot = np.diag([1.0, -1.0, -1.0]) if k == 2 else np.diag([-1.0, -1.0, 1.0])
+        scored = []
+        for base in (np.eye(3), flip_rot):
+            for deg in range(0, 360, 10):
+                R = _rot_axis(axis, math.radians(deg)) @ base
+                e = coarse_err(R)
+                if e <= 0.25 * tol and full_err(R) <= tol:
+                    return True
+                scored.append((e, base, deg))
+        scored.sort(key=lambda item: item[0])
+        for _, base, deg0 in scored[:3]:
+            for step in range(-6, 7):
+                R = _rot_axis(axis, math.radians(deg0 + step * 1.5)) @ base
+                if full_err(R) <= tol:
+                    return True
+        return False
+
+    # All three moments nearly equal: try octahedral rotations first, then align farthest surface vertex + spin.
+    for p in ((0, 1, 2), (1, 2, 0), (2, 0, 1), (0, 2, 1), (2, 1, 0), (1, 0, 2)):
+        P = np.zeros((3, 3))
+        for r, c in enumerate(p):
+            P[r, c] = 1.0
+        parity = int(round(np.linalg.det(P)))
+        for s0 in (1.0, -1.0):
+            for s1 in (1.0, -1.0):
+                s2 = parity * s0 * s1
+                R = np.diag([s0, s1, s2]) @ P
+                if full_err(R) <= tol:
+                    return True
+
+    va = mesh_a.vertices
+    vb = mesh_b.vertices @ sign.T
+    ra = np.linalg.norm(va, axis=1)
+    rb = np.linalg.norm(vb, axis=1)
+    if not len(ra) or float(rb.max()) <= 1e-6:
+        return True
+    u_b = vb[int(np.argmax(rb))]
+    u_b = u_b / float(np.linalg.norm(u_b))
+    cand_dirs = []
+    for idx in np.flatnonzero(ra >= 0.96 * float(ra.max())):
+        u = va[idx] / max(float(ra[idx]), 1e-12)
+        if all(float(u @ prev) < 0.995 for prev in cand_dirs):
+            cand_dirs.append(u)
+            if len(cand_dirs) >= 16:
+                break
+    scored = []
+    for u_a in cand_dirs:
+        R0 = _align_vectors(u_b, u_a)
+        for deg in range(0, 360, 15):
+            R = _rot_axis(u_a, math.radians(deg)) @ R0
+            e = coarse_err(R)
+            if e <= 0.25 * tol and full_err(R) <= tol:
+                return True
+            scored.append((e, u_a, R0, deg))
+    scored.sort(key=lambda item: item[0])
+    for _, u_a, R0, deg0 in scored[:3]:
+        for step in range(-6, 7):
+            R = _rot_axis(u_a, math.radians(deg0 + step * 2.0)) @ R0
+            if full_err(R) <= tol:
+                return True
+    return False
+
+
+def _bipartite_match(adj, n_right):
+    match_r = [-1] * n_right
+    def dfs(u, seen):
+        for v in adj[u]:
+            if not seen[v]:
+                seen[v] = True
+                if match_r[v] == -1 or dfs(match_r[v], seen):
+                    match_r[v] = u
+                    return True
+        return False
+    return sum(1 for u in range(len(adj)) if dfs(u, [False] * n_right))
+
+
+def _overlap(a, b, part_mesh=None):
+    """The volume two solids share and the maximum penetration depth (mm) of a into b (0, 0 where they only touch)."""
+    import trimesh
     common = a.intersect(b)
-    pieces = [] if common is None else list(common) if isinstance(common, (list, tuple)) or hasattr(common, 'sort_by') else [common]
-    return sum(float(p.volume) for p in pieces), sum(float(p.area) for p in pieces)
+    raw = [] if common is None else list(common) if isinstance(common, (list, tuple)) or hasattr(common, 'sort_by') else [common]
+    pieces = [s for p in raw for s in _solids(p)]
+    inside = sum(float(p.volume) for p in pieces)
+    skin = sum(float(p.area) for p in pieces)
+    if inside <= INSIDE_MM3:
+        return inside, 0.0
+    depth = 2 * inside / skin if skin > 0 else 0.0
+    for p in pieces:
+        pv, pa = float(p.volume), float(p.area)
+        if pv > INSIDE_MM3 and pa > 0:
+            depth = max(depth, 2 * pv / pa)
+        if part_mesh is not None:
+            cm = _mesh(p, 0.2)
+            if len(cm.vertices):
+                parts = [cm.vertices]
+                if len(cm.edges_unique):
+                    parts.append(cm.vertices[cm.edges_unique].mean(axis=1))
+                if len(cm.triangles_center):
+                    parts.append(cm.triangles_center)
+                pts = np.concatenate(parts)
+                if len(pts) > 20_000:
+                    pts = pts[np.linspace(0, len(pts) - 1, 20_000, dtype=int)]
+                depth = max(depth, float(trimesh.proximity.closest_point(part_mesh, pts)[1].max()))
+    return inside, depth
 
 
 def evaluate(use_step, compiled, built=None):
@@ -266,14 +470,45 @@ def evaluate(use_step, compiled, built=None):
         results.append({'requirement': 'use is the built part', 'status': 'fail', 'says': f'the part in use() is {vol:.0f} mm^3, the part build() exports {build_volume:.0f} mm^3',
                         'fix': f'Build the part in use() from build() (the same bodies, moved into the pose it is used in): its {vol:.0f} mm^3 is not the {build_volume:.0f} mm^3 build() exports, so nothing checked in use() is the part that prints'})
     elif build_volume:
-        # The same volume is not the same part (a 100 x 100 x 0.36 mm pad and a 30 x 30 x 4 mm strip are both 3600 mm^3):
-        # a rigid move keeps the surface area and the principal moments too.
+        # Match solids one by one so multi-solid parts (e.g. two wall brackets) may move independently into their used
+        # spacing, while still verifying every solid's volume, area, principal moments and chiral handedness (no mirror).
         mine = signature(part_shape)
-        off = lambda a, b: abs(a - b) > SAME_SHAPE * abs(b) + 1e-6 * max(built['moments'][-1], 1.0)
-        if abs(mine['area'] - built['area']) > SAME_SHAPE * built['area'] + 1.0 or any(off(a, b) for a, b in zip(mine['moments'], built['moments'])):
-            results.append({'requirement': 'use is the built part', 'status': 'fail',
-                            'says': f'the part in use() has {vol:.0f} mm^3 like the part build() exports, but {mine["area"]:.0f} mm^2 of surface against {built["area"]:.0f} mm^2 and other moments of inertia',
-                            'fix': f'Build the part in use() from build() (the same bodies, moved into the pose it is used in): its shape is not the shape build() exports ({mine["area"]:.0f} mm^2 of surface, not {built["area"]:.0f} mm^2, though both are {vol:.0f} mm^3), so nothing checked in use() is the part that prints'})
+        b_solids = built.get('solids')
+        u_solids = mine.get('solids')
+        if b_solids is not None and u_solids is not None:
+            if len(u_solids) != len(b_solids):
+                results.append({'requirement': 'use is the built part', 'status': 'fail',
+                                'says': f'the part in use() has {len(u_solids)} solid(s) against {len(b_solids)} in build()',
+                                'fix': f'Build the part in use() from build() (the same bodies, moved into the pose it is used in): its shape is not the shape build() exports ({len(u_solids)} solid(s) instead of {len(b_solids)}), so nothing checked in use() is the part that prints'})
+            else:
+                proper_adj, any_adj = [], []
+                for us in u_solids:
+                    p_edges, a_edges = [], []
+                    for j, bs in enumerate(b_solids):
+                        if not _moments_close(us, bs):
+                            continue
+                        if _rigid_fit_ok(bs, us, mirror=False):
+                            p_edges.append(j)
+                            a_edges.append(j)
+                        elif _rigid_fit_ok(bs, us, mirror=True):
+                            a_edges.append(j)
+                    proper_adj.append(p_edges)
+                    any_adj.append(a_edges)
+                if _bipartite_match(proper_adj, len(b_solids)) < len(b_solids):
+                    if _bipartite_match(any_adj, len(b_solids)) == len(b_solids):
+                        results.append({'requirement': 'use is the built part', 'status': 'fail',
+                                        'says': 'the part in use() is a mirror image of the part build() exports, which no rigid move can produce',
+                                        'fix': 'Build the part in use() from build() using only translations and rotations (do not mirror it): a mirrored chiral part is not the shape build() exports, so nothing checked in use() is the part that prints'})
+                    else:
+                        results.append({'requirement': 'use is the built part', 'status': 'fail',
+                                        'says': f'the part in use() has {vol:.0f} mm^3 like the part build() exports, but {mine["area"]:.0f} mm^2 of surface against {built["area"]:.0f} mm^2 and other moments of inertia',
+                                        'fix': f'Build the part in use() from build() (the same bodies, moved into the pose it is used in): its shape is not the shape build() exports ({mine["area"]:.0f} mm^2 of surface, not {built["area"]:.0f} mm^2, though both are {vol:.0f} mm^3), so nothing checked in use() is the part that prints'})
+        else:
+            off = lambda a, b: abs(a - b) > SAME_SHAPE * abs(b) + 1e-6 * max(built['moments'][-1], 1.0)
+            if abs(mine['area'] - built['area']) > SAME_SHAPE * built['area'] + 1.0 or any(off(a, b) for a, b in zip(mine['moments'], built['moments'])):
+                results.append({'requirement': 'use is the built part', 'status': 'fail',
+                                'says': f'the part in use() has {vol:.0f} mm^3 like the part build() exports, but {mine["area"]:.0f} mm^2 of surface against {built["area"]:.0f} mm^2 and other moments of inertia',
+                                'fix': f'Build the part in use() from build() (the same bodies, moved into the pose it is used in): its shape is not the shape build() exports ({mine["area"]:.0f} mm^2 of surface, not {built["area"]:.0f} mm^2, though both are {vol:.0f} mm^3), so nothing checked in use() is the part that prints'})
     part_com = np.array(list(part_shape.center(CenterOf.MASS)), float) if vol > 0 else part_mesh.center_mass
     masses = [('the part', part_mass, part_com)]
     held_faces = []
@@ -291,14 +526,13 @@ def evaluate(use_step, compiled, built=None):
         if ok:
             # distance_to() is 0 for a body inside the part too: a phone sunk into its cradle's back touches nothing it rests on.
             try:
-                inside, skin = _overlap(body, part_shape)
+                inside, depth = _overlap(body, part_shape, part_mesh)
             except Exception as e:   # a measurement that failed proves nothing: it blocks ready
                 results.append({'requirement': f'held {h["body"]} is outside the part', 'status': 'not_modelled', 'says': f'the overlap of held:{h["body"]} and the part could not be measured ({type(e).__name__})',
                                 'fix': f'Model held:{h["body"]} as one closed solid resting on the part in use(); the engine could not measure whether it is inside the part'})
             else:
-                depth = 2 * inside / skin if skin > 0 else 0.0     # a thin overlap of area A and depth t has volume A*t and surface about 2A
-                # The depth is the overlap's average thickness: for a thin body buried whole it is only the body's own
-                # thickness, so a large share of the body inside the part fails too. No real resting contact comes near half.
+                # Maximum penetration depth catches a local deep spike diluted by a wide shallow contact; share-of-body
+                # catches a thin body buried whole inside a slab. No real resting contact comes near half.
                 buried = inside > INSIDE_SHARE * float(body.volume)
                 if inside > INSIDE_MM3 and (depth > INSIDE_MM or buried):
                     results.append({'requirement': f'held {h["body"]} is outside the part', 'status': 'fail',

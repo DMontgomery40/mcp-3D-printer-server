@@ -142,10 +142,12 @@ export function resetDiagnosticsMemory(): void {
 const STRONG_WORDS = /pass(?:word|wd|code|phrase|key)|secret|token|apikey|accesscode|accesskey|authkey|privatekey|cookie|session|credential|signature|bearer|e-?mail|username|userinfo|login|ticket|authoriz|(?:lan|pair|pairing|device|unlock|auth|verification|security|otp)code/;
 const WHOLE_WORDS = new Set(["key", "keys", "pin", "otp", "pwd", "pass", "passwd", "auth", "account", "sid"]);
 const CODE_OWNERS = new Set(["access", "lan", "pair", "pairing", "auth", "verification", "security", "otp", "device", "unlock"]);
-/** Text with \\uXXXX, \\xXX and %XX escapes read, so "\\x70assword" and "pass%77ord" are seen as "password". */
+const HTML_ENTITIES: Record<string, string> = { lt: "<", gt: ">", amp: "&", quot: '"', apos: "'" };
+/** Text with \\uXXXX, \\xXX, %XX and HTML escapes read, so "\\x70assword", "pass%77ord" and "ab&lt;cd" are decoded. */
 export function decodeEscapes(text: string): string {
-  return text.replace(/\\{1,2}u\{([0-9a-fA-F]{1,6})\}|\\{1,2}u([0-9a-fA-F]{4})|\\{1,2}x([0-9a-fA-F]{2})|%([0-9a-fA-F]{2})|&#[xX]([0-9a-fA-F]{1,6});?|&#(\d{1,7});?|\\\//g,
-    (match, brace, u, x, p, hexEntity, decEntity) => {
+  return text.replace(/\\{1,2}u\{([0-9a-fA-F]{1,6})\}|\\{1,2}u([0-9a-fA-F]{4})|\\{1,2}x([0-9a-fA-F]{2})|%([0-9a-fA-F]{2})|&#[xX]([0-9a-fA-F]{1,6});?|&#(\d{1,7});?|&([A-Za-z]{2,4});|\\\//g,
+    (match, brace, u, x, p, hexEntity, decEntity, namedEntity) => {
+      if (namedEntity !== undefined) return HTML_ENTITIES[namedEntity.toLowerCase()] ?? match;
       if (match.endsWith("/") && match.startsWith("\\")) return "/";
       const code = decEntity !== undefined ? parseInt(decEntity, 10) : parseInt(brace ?? u ?? x ?? p ?? hexEntity, 16);
       return code <= 0x10ffff ? String.fromCodePoint(code) : match;
@@ -196,7 +198,7 @@ function structureEnd(text: string, start: number): number {
   return line < 0 || line > limit ? limit : line;
 }
 
-const PAIR_NAME = /"(?:name|key|env|variable|var|field|id)"\s*:\s*"([^"\\\n]{1,96})"/gi;
+const PAIR_NAME = /"(?:name|key|env(?:[_-]?name)?|variable|var|field|setting(?:[_-]?name)?|property|label|id)"\s*:\s*"([^"\\\n]{1,96})"/gi;
 const PAIR_VALUE = /("(?:value|val|secret|data)"\s*:\s*)("(?:[^"\\\n]|\\.){0,65536}"|[^\s,}\]]{1,4096})/gi;
 /**
  * {"name":"BAMBU_ACCESS_CODE","scope":"lan","value":"…"}: in each flat JSON object (no object inside it), when a
@@ -338,13 +340,18 @@ export function removeKnownSecrets(text: string, secrets: Iterable<string> = [])
   const known = [...new Set([...secrets, ...environmentSecrets(), ...seenSecrets])].filter(value => value.length >= MIN_SECRET_LENGTH);
   if (!known.length) return text.replace(/\u0000/g, "");
   let out = text.replace(/\u0000/g, "");
-  // Other encoders' spellings (form-url `+`, lowercase %-hex, Go's \u003c, a lone \u escape, \/, HTML entities): a copy
-  // of each line is decoded, and a line whose decoded copy holds a known secret is withheld whole.
+  // Other encoders' spellings (form-url `+`, lowercase %-hex, double %-encoding, Go's \u003c, a lone \u escape, \/,
+  // HTML numeric and named entities): a copy of each line is decoded (twice for double-encoded values), and a line
+  // whose decoded copy holds a known secret is withheld whole.
   out = out.split("\n").map(line => {
     if (!/[%+\\&]/.test(line)) return line;
     const decoded = decodeEscapes(line);
+    const decoded2 = /[%+\\&]/.test(decoded) ? decodeEscapes(decoded) : decoded;
     const spaced = decodeEscapes(line.replace(/\+/g, " "));
-    return known.some(value => decoded.includes(value) || spaced.includes(value)) ? (LINE_PREFIX.exec(line)?.[0] ?? "") + withheldMarker(line) : line;
+    const spaced2 = /[%+\\&]/.test(spaced) ? decodeEscapes(spaced) : spaced;
+    return known.some(value => decoded.includes(value) || decoded2.includes(value) || spaced.includes(value) || spaced2.includes(value))
+      ? (LINE_PREFIX.exec(line)?.[0] ?? "") + withheldMarker(line)
+      : line;
   }).join("\n");
   for (const value of known) {
     const plain = encodedForms(value).filter(form => form.length >= MIN_SECRET_LENGTH || /^[A-Za-z0-9+/_-]+$/.test(form));
@@ -457,10 +464,12 @@ const indent = (line: string) => /^[ \t]*/.exec(line)![0].length;
  */
 function continuation(lines: string[], i: number): number {
   const line = lines[i];
-  if (/^\s*content-disposition\s*:/i.test(line)) {
+  if (/^\s*content-disposition\s*:/i.test(line.replace(LINE_PREFIX, ""))) {
     let j = i + 1;
-    while (j < lines.length && !/^--\S/.test(lines[j])) j++;
-    return j - i - 1;
+    while (j < lines.length && !/^--\S/.test(lines[j].replace(LINE_PREFIX, ""))) j++;
+    // A multipart part with a closing boundary goes to that boundary; a truncated dump with no boundary is capped
+    // at CONTINUATION_LIMIT so it does not hide the rest of server-stderr.log.
+    return j < lines.length ? j - i - 1 : Math.min(lines.length - 1 - i, CONTINUATION_LIMIT);
   }
   let open = readOpen({ depth: 0, quote: "" }, line, true);
   const block = /[:=]\s*[>|][-+]?\d?\s*$/.test(line), base = indent(line);
@@ -479,8 +488,16 @@ function continuation(lines: string[], i: number): number {
   // A blank line closing a YAML block is not part of it.
   while (block && taken > 0 && !/\S/.test(lines[i + taken])) taken--;
   if (taken === 0 && /\b(?:authorization|bearer)\b/i.test(line) && /[A-Za-z0-9._~+/=-]$/.test(line)) {
-    const next = lines[i + 1];
-    if (next !== undefined && /^[A-Za-z0-9._~+/=-]/.test(next) && !LINE_PREFIX.test(next)) return 1;
+    const first = lines[i + 1];
+    if (first !== undefined && /^[A-Za-z0-9._~+/=-]/.test(first) && !LINE_PREFIX.test(first)) {
+      taken = 1;
+      // Keep taking token-only continuation lines while each taken line ends mid-token (no spaces, no mid-line `=`).
+      while (taken < CONTINUATION_LIMIT && /^[A-Za-z0-9._~+/-]+={0,2}$/.test(lines[i + taken])) {
+        const more = lines[i + taken + 1];
+        if (more === undefined || !/^[A-Za-z0-9._~+/-]+={0,2}["'),;\]]*$/.test(more) || LINE_PREFIX.test(more)) break;
+        taken++;
+      }
+    }
   }
   return taken;
 }
@@ -559,26 +576,28 @@ export function redactValue(value: unknown, secrets: Iterable<string> = [], dept
   return redactStructure(value, known, depth);
 }
 
-/** Fields that hold a setting's name, whose secret-sounding value is a name, not a secret: {"name":"BAMBU_TOKEN"}. */
 /** Fields that hold a setting's name, in the order one is chosen as an object's name: {"name":"BAMBU_TOKEN"}. */
-const NAME_FIELDS = ["name", "key", "env", "envname", "env_name", "variable", "var", "field", "setting", "setting_name", "settingname", "property", "label", "id"];
+const NAME_FIELDS = ["name", "key", "env", "envname", "variable", "var", "field", "setting", "settingname", "property", "label", "id"];
+/** A key as NAME_FIELDS spells it: lowercase, letters only ("envName", "env_name" and "env-name" all read "envname"). */
+const fieldName = (key: string) => key.toLowerCase().replace(/[^a-z]/g, "");
 /** A name as people write one: an identifier, or a few words ("Access Code"). */
 const LABEL = /^[A-Za-z_][\w.\-]*(?: [\w.\-]+){0,3}$/;
 const safeScalar = (v: unknown) => typeof v === "boolean" || v === null || v === undefined || v === "" || v === "[set]";
 
 function redactStructure(value: unknown, known: string[], depth: number): unknown {
   if (Array.isArray(value)) {
-    // A pair, as Object.entries writes one: ["BAMBU_TOKEN", "…"]. Its second item goes when the first names a secret.
-    if (value.length === 2 && typeof value[0] === "string" && value[0].length <= 96 && isSecretName(value[0])) {
-      return [LABEL.test(value[0]) ? value[0] : redactValue(value[0], known, depth + 1), safeScalar(value[1]) ? value[1] : MARK];
+    // A pair or tuple whose first string names a secret (["BAMBU_TOKEN", "…"], ["BAMBU_TOKEN", "…", "scope"]):
+    // every other item goes.
+    if (value.length >= 2 && typeof value[0] === "string" && value[0].length <= 96 && isSecretName(value[0])) {
+      return [LABEL.test(value[0]) ? value[0] : redactValue(value[0], known, depth + 1), ...value.slice(1).map(item => safeScalar(item) ? item : MARK)];
     }
     return value.map(item => redactValue(item, known, depth + 1));
   }
   if (value && typeof value === "object") {
     const entries = Object.entries(value as Record<string, unknown>);
     // The one field naming this object: the first name field, in NAME_FIELDS' order, whose whole string names a secret.
-    const candidates = entries.filter(([k, v]) => NAME_FIELDS.includes(k.toLowerCase()) && typeof v === "string" && v.length <= 96 && isSecretName(v));
-    const chosen = candidates.sort(([a], [b]) => NAME_FIELDS.indexOf(a.toLowerCase()) - NAME_FIELDS.indexOf(b.toLowerCase()))[0]?.[0];
+    const candidates = entries.filter(([k, v]) => NAME_FIELDS.includes(fieldName(k)) && typeof v === "string" && v.length <= 96 && isSecretName(v));
+    const chosen = candidates.sort(([a], [b]) => NAME_FIELDS.indexOf(fieldName(a)) - NAME_FIELDS.indexOf(fieldName(b)))[0]?.[0];
     return Object.fromEntries(entries.map(([k, v]) => {
       // The chosen name field keeps its name ({"name":"BAMBU_TOKEN"}, {"name":"Access Code"}).
       if (k === chosen) return [k, LABEL.test(v as string) ? v : redactValue(v, known, depth + 1)];

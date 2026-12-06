@@ -1,0 +1,46 @@
+name: CAD Purpose Tests
+
+on:
+  pull_request:
+    paths:
+      - "src/cad/**"
+      - "tests/cad-purpose.test.mjs"
+      - "tests/fixtures/cad-purpose/**"
+      - ".github/workflows/cad-purpose.yml"
+  push:
+    branches: [main]
+    paths:
+      - "src/cad/**"
+      - "tests/cad-purpose.test.mjs"
+      - "tests/fixtures/cad-purpose/**"
+      - ".github/workflows/cad-purpose.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cad-purpose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: "src/cad/requirements.lock"
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - name: Install pinned CAD Python runtime
+        run: |
+          uv venv --python 3.12 "$RUNNER_TEMP/cad/runtime"
+          uv pip install --python "$RUNNER_TEMP/cad/runtime/bin/python" -r src/cad/requirements.lock
+      - name: Verify pinned CAD runtime and run purpose tests
+        env:
+          CAD_PYTHON: ${{ runner.temp }}/cad/runtime/bin/python
+        run: |
+          "$CAD_PYTHON" -I -c "import build123d, trimesh, shapely"
+          node --test tests/cad-purpose.test.mjs

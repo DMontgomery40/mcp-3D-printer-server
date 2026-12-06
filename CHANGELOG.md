@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.2.86] – 2026-12-06
+
+- Harden `counterpart_diagnostics` redaction for the remaining re-check variants (#121): decode HTML named entities (`&lt;`, `&gt;`, `&amp;`, `&quot;`, `&apos;`) and double-encoded (`%25xx` / `&amp;lt;`) held secrets, redact N-element secret tuples (`["BAMBU_TOKEN", "…", "scope"]`), match hyphenated name fields (`env-name`, `setting-name`) separator-agnostically, recognize timestamp-prefixed `Content-Disposition` multipart headers with a 200-line cap when no closing boundary is present, withhold bearer tokens wrapped across two or more unindented lines without swallowing following log lines, and reword the permanent plug-in/native-helper diagnostics note so it survives companion re-cleaning.
+- Harden CAD purpose checks and add CI coverage (#120): measure maximum local penetration depth (in addition to average overlap thickness) so a deep post cannot hide inside a wide shallow contact, reject mirrored chiral parts in `use()` while accepting genuine rigid rotations, match multi-solid parts one solid at a time via exact bipartite matching so multi-bracket designs can move apart into their used spacing without losing chiral validation, and add a path-filtered `cad-purpose` GitHub Actions workflow running `tests/cad-purpose.test.mjs` against the pinned `build123d` runtime.
+
 ## [1.2.85] – 2026-12-06
 
 - Bind configured environment credentials (`API_KEY`, `BAMBU_TOKEN`, `BAMBU_SERIAL`) to the configured default host (and configured port for HTTP printer backends) across tool calls, `printer://<host>/...` resource URIs, and internal status/file helpers, preventing per-call host overrides or URL-userinfo tricks from sending environment secrets to a caller-chosen host. Targeting another printer continues to work when its own credentials are passed explicitly; stock Bambu self-signed LAN TLS compatibility is preserved. Reported via static code review in [#132](https://github.com/DMontgomery40/mcp-3D-printer-server/issues/132) by Dmitry Sergeev (@SergeevDmitry); verified with offline unit, loopback HTTP, and stdio MCP regressions without physical printer traffic.
