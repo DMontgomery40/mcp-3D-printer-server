@@ -1403,6 +1403,9 @@ export class BambuImplementation extends PrinterImplementation {
    * was sent (applied), shows something else (mismatch), or the read-back window ends (unconfirmed).
    */
   async setAmsSlot(host: string, serial: string, token: string, request: AmsSlotRequest, options: { readBackMs?: number; readBackIntervalMs?: number } = {}): Promise<any> {
+    if (!serial.trim() || !token.trim()) {
+      throw new Error("Bambu printer serial (bambu_serial) and LAN access code (bambu_token) are required. Configured environment credentials are only used with the configured default host.");
+    }
     const readBackMs = options.readBackMs ?? AMS_SLOT_READBACK_MS;
     const intervalMs = options.readBackIntervalMs ?? AMS_SLOT_READBACK_INTERVAL_MS;
     return withPrinterOperation(host, serial, async assertActive => {
