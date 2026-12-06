@@ -113,6 +113,16 @@ This server provides the printer, slicing, and mesh tools. Web search, photos, a
 - **"Send benchy.gcode to the Klipper printer, but don't start it yet."**\
   It uploads the file through Moonraker so you can start it later.
 
+## Counterpart
+
+Want a native app on top of `mcp-3d-printer-server`? **[Counterpart](https://counterpart.dtmont.com/)** ([scan-to-make](https://github.com/DMontgomery40/scan-to-make), GPL-3.0) is the open-source iPhone, iPad, Mac, Android, and Linux app built on this server's `counterpart/1` and `cad/1` contracts — no backend lock-in across OctoPrint, Klipper (Moonraker), PrusaLink/Prusa Connect, Duet, Repetier-Server, Creality, and Bambu Lab. Scan an object with iPhone/iPad Pro LiDAR, snap a photo with a ruler, describe a part, or paste a MakerWorld/Printables/Thingiverse link — Counterpart runs locally on your Mac or Linux machine, previews the exact sliced file top and bottom, and prints/monitors through `mcp-3d-printer-server` with zero tracking, zero telemetry, and no vendor cloud required.
+
+It uses the same **standalone headless code-CAD engine** shipped in this MCP — powered by [build123d](https://github.com/gumyr/build123d) (OpenCascade) inside a macOS Seatbelt / Linux `bubblewrap` sandbox, with a 19-example cookbook, multi-colour `project_3mf()` editing, per-pair clearance checks, and a `PURPOSE` / `use()` physics verifier for 3M VHB tape loads, tipping, and sliding — no Blender or Fusion required.
+
+- **[Counterpart & code-CAD deep dive](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/COUNTERPART.md)** — architecture, complete network/privacy accounting, build123d, prompts, physics math, and documented real prints vs software checks
+- **[Optional code-CAD reference](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/CAD.md)** — setup, confinement, script contract, `project_3mf()`, and removal (`CAD_ENABLED=0`)
+- **[Try Counterpart](https://counterpart.dtmont.com/)** · [iPhone/iPad TestFlight beta](https://testflight.apple.com/join/S4tExVzp) · [Mac, Android & Linux releases](https://github.com/DMontgomery40/scan-to-make/releases)
+
 <details>
 <summary><strong>Start here</strong></summary>
 
@@ -126,6 +136,7 @@ This server provides the printer, slicing, and mesh tools. Web search, photos, a
 | Configure it by hand, with Docker, or over HTTP | [Installation and configuration reference](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/SETUP.md) |
 | Slice from my agent or troubleshoot slicing | [Slicing guide](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/SLICING.md) |
 | Use open-source slicing for a Bambu Lab printer | [FULU guide](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/FULU.md) |
+| Use the Counterpart app or standalone build123d code-CAD engine | [Counterpart & code-CAD deep dive](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/COUNTERPART.md) and [code-CAD reference](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/CAD.md) |
 | Model or refit a part in Blender | [Blender guide](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/BLENDER.md) and [Blender tools](#blender-mcp) |
 | See release changes or contributor credit | [Changelog](./CHANGELOG.md), [releases](https://github.com/DMontgomery40/mcp-3D-printer-server/releases), and [contributors](./CONTRIBUTORS.md) |
 
@@ -147,6 +158,7 @@ See the [changelog](./CHANGELOG.md) for versioned changes. The next release brin
 
 - [Set up with your agent](#set-up-with-your-agent)
 - [What to ask your agent](#what-to-ask-your-agent)
+- [Counterpart](#counterpart)
 - [Start here](#start-here)
 - [What's new](#whats-new)
 - [Description](#description)
