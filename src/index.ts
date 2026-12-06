@@ -151,6 +151,7 @@ import { DISCOVER_OUTPUT_SCHEMA, discoverPrinters } from "./counterpart/discover
 import { SETUP_FIELDS_OUTPUT_SCHEMA, genericSetupFields, slicerSetup, type SlicerSetup } from "./counterpart/setup.js";
 import { detectProfilesRoot, resolveBblFilamentProfile } from "./slicer/profile-flatten.js";
 import { buildAmsSlotRequest, filamentProfileFields, type FilamentProfileFields } from "./ams-slot.js";
+import { isConfiguredDefaultHost, isConfiguredDefaultTarget, resolvePrinterHostCredentials } from "./host-credentials.js";
 import { PROPOSE_FILAMENTS_INPUT_PROPERTIES, PROPOSE_FILAMENTS_OUTPUT_SCHEMA, proposeFilaments, type ProposalTray } from "./counterpart/filaments.js";
 import { bambuColourNames } from "./printers/bambu-filaments.js";
 
@@ -1587,6 +1588,12 @@ class ThreeDPrinterMCPServer {
       }
 
       const [, host, resource] = match;
+      if (!isConfiguredDefaultHost(host, DEFAULT_HOST)) {
+        throw new McpError(
+          ErrorCode.InvalidRequest,
+          `Printer resource URIs only use configured environment credentials with the configured host (${DEFAULT_HOST}); got "${host}". Use a tool call with explicit credentials to query another printer.`
+        );
+      }
       let content;
 
       try {
@@ -2945,13 +2952,20 @@ class ThreeDPrinterMCPServer {
         const failure = await this.cad.failure(new CadRefusal("cad-disabled", "Code-CAD is disabled by CAD_ENABLED=0."), name);
         return {isError: true, content: [{type: "text", text: failure.message}], structuredContent: failure};
       }
-      // Set default values for common parameters
-      const host = String(args?.host || DEFAULT_HOST);
-      const port = String(args?.port || DEFAULT_PORT);
+      // Set default values for common parameters; scope environment credentials to the configured default host/port
+      const { host, port, apiKey, bambuSerial, bambuToken } = resolvePrinterHostCredentials({
+        requestedHost: args?.host,
+        requestedPort: args?.port,
+        requestedApiKey: args?.api_key,
+        requestedBambuSerial: args?.bambu_serial,
+        requestedBambuToken: args?.bambu_token,
+        defaultHost: DEFAULT_HOST,
+        defaultPort: DEFAULT_PORT,
+        defaultApiKey: DEFAULT_API_KEY,
+        defaultBambuSerial: DEFAULT_BAMBU_SERIAL,
+        defaultBambuToken: DEFAULT_BAMBU_TOKEN,
+      });
       const type = String(args?.type || DEFAULT_TYPE);
-      const apiKey = String(args?.api_key || DEFAULT_API_KEY);
-      const bambuSerial = String(args?.bambu_serial || DEFAULT_BAMBU_SERIAL);
-      const bambuToken = String(args?.bambu_token || DEFAULT_BAMBU_TOKEN);
       const slicerType = normalizeSlicerType(String(args?.slicer_type || DEFAULT_SLICER_TYPE));
       const slicerProfile = String(args?.slicer_profile || DEFAULT_SLICER_PROFILE);
       const filamentProfile = String(args?.filament_profile || DEFAULT_FILAMENT_PROFILE);
@@ -4099,36 +4113,46 @@ class ThreeDPrinterMCPServer {
     host: string, 
     port = DEFAULT_PORT, 
     type = DEFAULT_TYPE, 
-    apiKey = DEFAULT_API_KEY,
-    bambuSerial = DEFAULT_BAMBU_SERIAL,
-    bambuToken = DEFAULT_BAMBU_TOKEN
+    apiKey?: string,
+    bambuSerial?: string,
+    bambuToken?: string
   ) {
     const implementation = this.printerFactory.getImplementation(type);
+    const sameHost = isConfiguredDefaultHost(host, DEFAULT_HOST);
+    const sameHttpTarget = isConfiguredDefaultTarget(host, port, DEFAULT_HOST, DEFAULT_PORT);
+    const resolvedApiKey = apiKey ?? (sameHttpTarget ? DEFAULT_API_KEY : "");
+    const resolvedSerial = bambuSerial ?? (sameHost ? DEFAULT_BAMBU_SERIAL : "");
+    const resolvedToken = bambuToken ?? (sameHost ? DEFAULT_BAMBU_TOKEN : "");
     
     if (type.toLowerCase() === "bambu") {
-      const bambuApiKey = `${bambuSerial}:${bambuToken}`;
+      const bambuApiKey = `${resolvedSerial}:${resolvedToken}`;
       return implementation.getStatus(host, port, bambuApiKey);
     }
     
-    return implementation.getStatus(host, port, apiKey);
+    return implementation.getStatus(host, port, resolvedApiKey);
   }
 
   async getPrinterFiles(
     host: string, 
     port = DEFAULT_PORT, 
     type = DEFAULT_TYPE, 
-    apiKey = DEFAULT_API_KEY,
-    bambuSerial = DEFAULT_BAMBU_SERIAL,
-    bambuToken = DEFAULT_BAMBU_TOKEN
+    apiKey?: string,
+    bambuSerial?: string,
+    bambuToken?: string
   ) {
     const implementation = this.printerFactory.getImplementation(type);
+    const sameHost = isConfiguredDefaultHost(host, DEFAULT_HOST);
+    const sameHttpTarget = isConfiguredDefaultTarget(host, port, DEFAULT_HOST, DEFAULT_PORT);
+    const resolvedApiKey = apiKey ?? (sameHttpTarget ? DEFAULT_API_KEY : "");
+    const resolvedSerial = bambuSerial ?? (sameHost ? DEFAULT_BAMBU_SERIAL : "");
+    const resolvedToken = bambuToken ?? (sameHost ? DEFAULT_BAMBU_TOKEN : "");
     
     if (type.toLowerCase() === "bambu") {
-      const bambuApiKey = `${bambuSerial}:${bambuToken}`;
+      const bambuApiKey = `${resolvedSerial}:${resolvedToken}`;
       return implementation.getFiles(host, port, bambuApiKey);
     }
     
-    return implementation.getFiles(host, port, apiKey);
+    return implementation.getFiles(host, port, resolvedApiKey);
   }
 
   async getPrinterFile(
@@ -4136,18 +4160,23 @@ class ThreeDPrinterMCPServer {
     filename: string, 
     port = DEFAULT_PORT, 
     type = DEFAULT_TYPE, 
-    apiKey = DEFAULT_API_KEY,
-    bambuSerial = DEFAULT_BAMBU_SERIAL,
-    bambuToken = DEFAULT_BAMBU_TOKEN
+    apiKey?: string,
+    bambuSerial?: string,
+    bambuToken?: string
   ) {
     const implementation = this.printerFactory.getImplementation(type);
+    const sameHost = isConfiguredDefaultHost(host, DEFAULT_HOST);
+    const sameHttpTarget = isConfiguredDefaultTarget(host, port, DEFAULT_HOST, DEFAULT_PORT);
+    const resolvedApiKey = apiKey ?? (sameHttpTarget ? DEFAULT_API_KEY : "");
+    const resolvedSerial = bambuSerial ?? (sameHost ? DEFAULT_BAMBU_SERIAL : "");
+    const resolvedToken = bambuToken ?? (sameHost ? DEFAULT_BAMBU_TOKEN : "");
     
     if (type.toLowerCase() === "bambu") {
-      const bambuApiKey = `${bambuSerial}:${bambuToken}`;
+      const bambuApiKey = `${resolvedSerial}:${resolvedToken}`;
       return implementation.getFile(host, port, bambuApiKey, filename);
     }
     
-    return implementation.getFile(host, port, apiKey, filename);
+    return implementation.getFile(host, port, resolvedApiKey, filename);
   }
 
   async uploadGcode(

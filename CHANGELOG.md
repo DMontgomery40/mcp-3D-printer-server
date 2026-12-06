@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.2.85] – 2026-12-06
+
+- Bind configured environment credentials (`API_KEY`, `BAMBU_TOKEN`, `BAMBU_SERIAL`) to the configured default host (and configured port for HTTP printer backends) across tool calls, `printer://<host>/...` resource URIs, and internal status/file helpers, preventing per-call host overrides or URL-userinfo tricks from sending environment secrets to a caller-chosen host. Targeting another printer continues to work when its own credentials are passed explicitly; stock Bambu self-signed LAN TLS compatibility is preserved. Reported via static code review in [#132](https://github.com/DMontgomery40/mcp-3D-printer-server/issues/132) by Dmitry Sergeev (@SergeevDmitry); verified with offline unit, loopback HTTP, and stdio MCP regressions without physical printer traffic.
+
 ## [1.2.84] – 2026-12-06
 
 - Port `set_ams_slot` from [bambu-printer-mcp#191](https://github.com/DMontgomery40/bambu-printer-mcp/issues/191) / [#193](https://github.com/DMontgomery40/bambu-printer-mcp/pull/193) (contributed by Andrew Pond, @apond308): declare an AMS slot's or external spool's filament over LAN MQTT (`ams_filament_setting`) with `filament_profile` (resolved through `inherits`, including nested `BBL/filament` brand subdirectories) or explicit `tray_info_idx`/`tray_type`/`color`/temperatures, or `clear: true`. Refuses non-Bambu targets, X2D, and active jobs before sending; reads fresh reports back to report `applied`, `unchanged`, `mismatch`, or `unconfirmed`; and notes that manual declarations do not prove what is physically loaded. Maintainer validation uses offline unit and mocked-MQTT tests; dual-nozzle external spools remain untested on hardware.
