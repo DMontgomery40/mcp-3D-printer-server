@@ -29,6 +29,7 @@ import fs from "node:fs/promises";
 import { existsSync, realpathSync } from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { profileJsonFiles } from "./profile-files.js";
 
 export type ProfileKind = "machine" | "process" | "filament";
 
@@ -126,17 +127,15 @@ async function buildNameIndex(
     ...userProfileRoots.flatMap(root => ['process', 'filament'].map(sub => path.join(root, sub))),
   ];
   for (const dir of directories) {
-    let entries: string[];
+    let files: string[];
     try {
-      entries = await fs.readdir(dir);
+      files = profileJsonFiles(dir);
     } catch {
       // Vendor or subdir missing -- skip silently; flatten will fail later
       // with a precise "name not found" error.
       continue;
     }
-    for (const entry of entries) {
-      if (!entry.endsWith(".json")) continue;
-      const filePath = path.join(dir, entry);
+    for (const filePath of files) {
       let raw: string;
       try {
         raw = await fs.readFile(filePath, "utf8");
@@ -231,6 +230,25 @@ export async function resolveBblMachineProfile(
   machineLeaf: string
 ): Promise<Record<string, unknown>> {
   return flattenByName(machineLeaf, await buildNameIndex(profilesRoot, 'BBL'));
+}
+
+/**
+ * Resolve a BBL filament profile by its `name`, walking `inherits` like the slicer
+ * does. Used by set_ams_slot to read filament_id, type and temperature range.
+ */
+export async function resolveBblFilamentProfile(
+  profilesRoot: string,
+  filamentName: string
+): Promise<Record<string, unknown>> {
+  const index = await buildNameIndex(profilesRoot, 'BBL');
+  const entry = index.get(filamentName);
+  if (!entry) {
+    throw new Error(`Filament profile "${filamentName}" was not found in ${path.join(profilesRoot, 'BBL')}. Use the exact profile name, e.g. "Bambu PLA Basic @BBL X1C".${describeMalformed(index)}`);
+  }
+  if (entry.data["type"] !== "filament") {
+    throw new Error(`Profile "${filamentName}" is a ${String(entry.data["type"] ?? "non-filament")} profile, not a filament profile.`);
+  }
+  return flattenByName(filamentName, index);
 }
 
 /** Keys of an include template that describe the template, not the config. */

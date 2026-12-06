@@ -55,6 +55,7 @@ export const TOOL_ANNOTATIONS: Readonly<Record<string, ToolAnnotations>> = {
   pause_print: write(false, true, true),
   resume_print: write(false, true, true),
   set_printer_temperature: write(false, true, true),
+  set_ams_slot: write(true, true, true), // overwrites the slot's stored filament metadata; clear resets it
   camera_stream_start: write(false, true, true), // "start or renew" one shared connection
   camera_stream_stop: write(false, true, true),
   counterpart_print_route: write(true, true, false), // with route, replaces the saved connection in .env

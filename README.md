@@ -656,6 +656,14 @@ Set a target temperature for a printer component. Use `bed` or `extruder`; Bambu
 
 These tools work with `PRINTER_TYPE=bambu` (or `type: "bambu"`). Set up LAN Only Mode, the serial number, the access code, and the model as described in [Bambu Lab setup](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/SETUP.md#bambu-lab).
 
+#### set_ams_slot
+
+Declare which filament an AMS slot or external spool holds over LAN MQTT (`ams_filament_setting`), matching Bambu Studio's edit-filament dialog for spools without RFID. Pass `ams_id` (0–3 for AMS, 128–135 for AMS-HT) with `tray_id` (0–3, or 0 for AMS-HT), or `slot: "external"` (plus `nozzle: "main" | "deputy"` on dual-nozzle printers); supply `filament_profile` (resolved through its `inherits` chain, including brand subdirectories) or `tray_info_idx` with `tray_type` and nozzle temperatures, plus `color` (`#RRGGBB` or `#RRGGBBAA`); or `clear: true` to reset the slot. Refuses active jobs before sending, reads fresh reports back to report `applied`, `unchanged`, `mismatch`, or `unconfirmed` with previous values, and notes that manual declarations do not prove what is physically loaded. Not supported on the X2D; dual-nozzle external spools are untested on hardware.
+
+```json
+{ "type": "bambu", "ams_id": 0, "tray_id": 2, "filament_profile": "PolyLite PLA @BBL X1C", "color": "#808080" }
+```
+
 #### list_3mf_plates
 
 List a designer's 3MF plates as Bambu Studio shows them when the file is opened, before slicing. A downloaded kit's six plates are six plates here too. For each plate it gives `index` (from 0, so `slice_stl`'s `slice_plate` is `index + 1`), `name`, the `objects` on it, and `sliced` (whether the file already holds its G-code). To draw each plate from the open 3MF standard alone, `build_items` lists the root `3D/3dmodel.model` build items on it (0-based, in build order), and `parts` lists each model part of its objects once: `object_id` (the mesh object), `path` when that mesh is in another model part (`p:path`, e.g. `/3D/Objects/object_1.model`), `build_object_id` (the root object a build item places), `name`, `filament` (1-based, the project filament it prints in) and `painted: true` when slicer painting recolours some of its facets. Negative parts, modifiers and support blockers are not listed. It also gives `plate_count` and the file's `title`, `designer` and `licence` when they're set. A plain 3MF with no plate metadata is one plate. `include_thumbnails` adds each plate's own preview from the file. Read-only.

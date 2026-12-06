@@ -77,6 +77,7 @@ export const REMOTE_SCOPES: Readonly<Record<string, RemoteScope>> = {
   pause_print: "control",
   resume_print: "control",
   set_printer_temperature: "control",
+  set_ams_slot: "control",
   connect_printer: "control", // OctoPrint's serial connection; power_on switches the printer on (PSU Control)
   blender_mcp_export_stl: "control",
   fusion_mcp_new_design: "control",

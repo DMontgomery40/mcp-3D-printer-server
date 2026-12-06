@@ -149,7 +149,8 @@ import { validateExpectedPeaks, type ExpectedPeakTemperatures, type PrintSafetyO
 import { DESIGN_PROMPTS, FDM_CAPABILITY_GUIDANCE, FDM_CAPABILITY_RESOURCE, FDM_CAPABILITY_URI, FDM_FIT_GUIDANCE, FDM_FIT_RESOURCE, FDM_FIT_URI, FDM_SLICING_PROMPT, SERVER_INSTRUCTIONS, slicingGuidance } from "./design-guidance.js";
 import { DISCOVER_OUTPUT_SCHEMA, discoverPrinters } from "./counterpart/discovery.js";
 import { SETUP_FIELDS_OUTPUT_SCHEMA, genericSetupFields, slicerSetup, type SlicerSetup } from "./counterpart/setup.js";
-import { detectProfilesRoot } from "./slicer/profile-flatten.js";
+import { detectProfilesRoot, resolveBblFilamentProfile } from "./slicer/profile-flatten.js";
+import { buildAmsSlotRequest, filamentProfileFields, type FilamentProfileFields } from "./ams-slot.js";
 import { PROPOSE_FILAMENTS_INPUT_PROPERTIES, PROPOSE_FILAMENTS_OUTPUT_SCHEMA, proposeFilaments, type ProposalTray } from "./counterpart/filaments.js";
 import { bambuColourNames } from "./printers/bambu-filaments.js";
 
@@ -269,6 +270,26 @@ function defaultBambuStudioPath(): string {
     ]) ||
     "bambustudio"
   );
+}
+
+/** Resolve set_ams_slot's filament_profile in the BBL profile tree. */
+async function amsSlotFilamentProfile(name: string): Promise<FilamentProfileFields> {
+  const profileName = name.trim();
+  if (!profileName) throw new Error("filament_profile must be a Bambu filament profile name.");
+  const profileSlicerType =
+    DEFAULT_SLICER_TYPE === "orcaslicer" || DEFAULT_SLICER_TYPE === "orcaslicer-bambulab"
+      ? "orcaslicer"
+      : "bambustudio";
+  const profileSlicerPath =
+    DEFAULT_SLICER_TYPE === "orcaslicer" || DEFAULT_SLICER_TYPE === "orcaslicer-bambulab" || DEFAULT_SLICER_TYPE === "bambustudio"
+      ? DEFAULT_SLICER_PATH || undefined
+      : defaultBambuStudioPath();
+  const profilesRoot = detectProfilesRoot(profileSlicerPath, profileSlicerType);
+  try {
+    return filamentProfileFields(await resolveBblFilamentProfile(profilesRoot, profileName));
+  } catch (error) {
+    throw new Error(`${error instanceof Error ? error.message : String(error)} Or pass tray_info_idx and tray_type instead of filament_profile.`);
+  }
 }
 
 /**
@@ -1964,6 +1985,28 @@ class ThreeDPrinterMCPServer {
             outputSchema: FILAMENTS_OUTPUT_SCHEMA,
           },
           {
+            name: "set_ams_slot",
+            description: "Bambu Lab only (PRINTER_TYPE=bambu or type: \"bambu\"): declare which filament an AMS slot or the external spool holds, as Bambu Studio's filament edit does for a slot without RFID: filament id, type, colour and nozzle temperature range. Give filament_profile (a Bambu filament profile name; id, type and temperatures come from it, resolved through its inherits chain) or tray_info_idx with tray_type, plus color; or clear: true. Only changes a slot while the printer is idle or a job has ended (IDLE, FINISH, or a FAILED report print dispatch also treats as ended). Reads the slot back and reports applied, unchanged (it already held these values), mismatch or unconfirmed, with its previous values. This is a manual declaration: it records what you say, it does not prove what is loaded. LAN MQTT; not supported on the X2D. Dual-nozzle external spools are untested on hardware.",
+            inputSchema: {
+              type: "object",
+              additionalProperties: false,
+              properties: {
+                ...PRINTER_TARGET_PROPERTIES,
+                ams_id: { type: "number", description: "AMS unit: 0 to 3, or 128 to 135 for an AMS-HT. Use with tray_id." },
+                tray_id: { type: "number", description: "Slot within the unit: 0 to 3 (an AMS-HT has only 0). A1 is ams_id 0 tray_id 0, B2 is ams_id 1 tray_id 1." },
+                slot: { type: "string", enum: ["external"], description: "The external spool, instead of ams_id/tray_id." },
+                nozzle: { type: "string", enum: ["main", "deputy"], description: "Dual-nozzle printers only, with slot external: main = right nozzle, deputy = left nozzle." },
+                filament_profile: { type: "string", description: "Bambu filament profile name as the slicer lists it, e.g. \"Bambu PLA Basic @BBL X1C\" or \"PolyLite PLA @BBL X1C\". Its filament_id becomes the slot's tray_info_idx." },
+                tray_info_idx: { type: "string", description: "Filament id (e.g. GFL00) when not using filament_profile. Overrides the profile's id." },
+                tray_type: { type: "string", description: "Filament type (e.g. PLA, PETG) when not using filament_profile. Overrides the profile's type." },
+                color: { type: "string", description: "Spool colour, #RRGGBB or #RRGGBBAA. Required unless clear is true; slicers match slots by it." },
+                nozzle_temp_min: { type: "number", description: "Integer °C, 1-300. Defaults to the profile's nozzle_temperature_range_low." },
+                nozzle_temp_max: { type: "number", description: "Integer °C, 1-300, not below nozzle_temp_min. Defaults to the profile's nozzle_temperature_range_high." },
+                clear: { type: "boolean", description: "Reset the slot to no filament, as Studio's Reset does. Takes no filament fields." },
+              },
+            },
+          },
+          {
             name: "pause_print",
             description: "Pause the current print (Bambu Lab, OctoPrint, Klipper/Moonraker, PrusaLink, Duet M25, Repetier, and Creality printers that run Moonraker). Bambu pauses over the same connection that prints. Pause is never gated.",
             inputSchema: { type: "object", properties: { ...PRINTER_TARGET_PROPERTIES, ...CONNECTION_PROPERTIES } },
@@ -3031,6 +3074,29 @@ class ThreeDPrinterMCPServer {
               nozzleDiameter: String(args?.nozzle_diameter || DEFAULT_NOZZLE_DIAMETER),
             } : {};
             return structured(await this.counterpart.filaments(target, filamentOptions));
+          }
+
+          case "set_ams_slot": {
+            if (type.toLowerCase() !== "bambu") {
+              throw new Error(`set_ams_slot is only supported for Bambu Lab printers (type: "bambu"); got "${type}".`);
+            }
+            if (bambuSerial.trim().toUpperCase().startsWith("20P")) {
+              throw new Error("set_ams_slot uses LAN MQTT and does not support the X2D.");
+            }
+            const slotArgs = (args ?? {}) as Record<string, unknown>;
+            let profile: FilamentProfileFields | undefined;
+            if (slotArgs.filament_profile !== undefined) {
+              if (slotArgs.clear === true) throw new Error("clear: true resets the slot; do not also pass filament_profile.");
+              if (typeof slotArgs.filament_profile !== "string" || !slotArgs.filament_profile.trim()) {
+                throw new Error("filament_profile must be a Bambu filament profile name.");
+              }
+              profile = await amsSlotFilamentProfile(slotArgs.filament_profile);
+            }
+            // Validate everything before any printer traffic.
+            const slotRequest = buildAmsSlotRequest(slotArgs, profile);
+            const bambu = this.printerFactory.getImplementation("bambu") as unknown as BambuImplementation;
+            result = await bambu.setAmsSlot(host, bambuSerial, bambuToken, slotRequest);
+            break;
           }
 
           case "pause_print":

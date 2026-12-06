@@ -841,6 +841,9 @@ test('startup M620.10 binding spans official startup models and rejects interven
     ['after layer change',';LAYER_CHANGE\nM620.10 A0 F400 H0.4 T270 P245 S1\nM620.10 A1 F400 H0.4 T270 P245 S1\nM620 S0A H1 B\n'],
     ['after startup end marker','; MACHINE_START_GCODE_END\nM620.10 A0 F400 H0.4 T270 P245 S1\nM620.10 A1 F400 H0.4 T270 P245 S1\nM620 S0A H1 B\n'],
     ['high P carried into PLA load','M620.10 A0 F400 H0.4 T270 P270 S1\nM620.10 A1 F400 H0.4 T270 P270 S1\nM620 S0A H1 B\nT1 H0\n'],
+    ['repeated startup pair after failed lookahead','M620.10 A0 F400 H0.4 T245 P220 S1\nM620.10 A1 F400 H0.4 T245 P220 S1\nG4 S1\nM620.10 A0 F400 H0.4 T270 P245 S1\nM620.10 A1 F400 H0.4 T270 P245 S1\nM620 S0A H1 B\n'],
+    ['earlier startup A0 before pair','M620.10 A0 F400 H0.4 T245 P220 S1\nM620.10 A0 F400 H0.4 T270 P245 S1\nM620.10 A1 F400 H0.4 T270 P245 S1\nM620 S0A H1 B\n'],
+    ['earlier non-startup A0 with L before pair','M620.10 A0 F400 L100 H0.4 T245 P220 S1\nM620.10 A0 F400 H0.4 T270 P245 S1\nM620.10 A1 F400 H0.4 T270 P245 S1\nM620 S0A H1 B\n'],
   ];
   for(const [name,program] of blocked) {
     await assert.rejects(inspect(t,base+program,{model:'x2d'}),/PLA.*260|material|limit/i,name);

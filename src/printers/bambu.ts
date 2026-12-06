@@ -17,12 +17,15 @@ import { isDualNozzleModel, normalizeModel, validateTemperature } from "../safet
 import { bridgeAmsMappingValue, bridgeAmsMapping2Entry, describeAmsTrayRange, externalTrayForNozzle, studioAmsMapping } from "../ams-mapping.js";
 import {
   assertSameTerminalJob,
+  isCancelledJob,
+  isFinishedIdleJob,
   manualHeatingRequirements,
   publishBambuCommand,
   readFreshPrinterStatus,
   validatePrinterState,
   type PrinterStateRequirements,
 } from "../safety/printer-state.js";
+import { AMS_SLOT_DECLARATION_NOTE, amsSlotDifferences, buildAmsSlotPayload, describeReportedSlot, reportedAmsSlot, type AmsSlotRequest, type ReportedFilament } from "../ams-slot.js";
 import {
   cancelPendingPrinterOperations,
   normalizedRemotePath,
@@ -86,6 +89,77 @@ interface ProjectFileMetadata {
 }
 
 const COMMAND_SETTLE_MS = 300;
+/** set_ams_slot read-back: how long to wait for the slot to show the new filament, and how often to ask. */
+const AMS_SLOT_READBACK_MS = 10_000;
+const AMS_SLOT_READBACK_INTERVAL_MS = 1_000;
+
+function normalizeSequenceIdsObject(value: unknown, seen = new WeakSet<object>()): unknown {
+  if (!value || typeof value !== "object") return value;
+  if (Array.isArray(value)) {
+    if (seen.has(value)) return value;
+    seen.add(value);
+    let changed = false;
+    const out = value.map((item) => {
+      const next = normalizeSequenceIdsObject(item, seen);
+      if (next !== item) changed = true;
+      return next;
+    });
+    return changed ? out : value;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return value;
+  if (seen.has(value)) return value;
+  seen.add(value);
+  const record = value as Record<string, unknown>;
+  let changed = false;
+  const copy: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(record)) {
+    if (key === "sequence_id" && typeof entry === "number" && Number.isFinite(entry)) {
+      copy[key] = String(entry);
+      changed = true;
+    } else {
+      const next = normalizeSequenceIdsObject(entry, seen);
+      if (next !== entry) changed = true;
+      copy[key] = next;
+    }
+  }
+  return changed ? copy : value;
+}
+
+/**
+ * Ensure MQTT command `sequence_id` fields are serialized as strings even for
+ * unpatched `bambu-node` command classes (such as `PushAllCommand` and
+ * `GetVersionCommand` sent on connect and in `getStatus`). P2S firmware
+ * 01.03.00.00 silently ignores numeric sequence IDs (bambu-printer-mcp#182).
+ */
+export function normalizeMqttSequenceIds<T>(payload: T): T {
+  if (typeof payload === "string") {
+    try {
+      const parsed = JSON.parse(payload);
+      if (parsed && typeof parsed === "object") {
+        const normalized = normalizeSequenceIdsObject(parsed);
+        return (normalized === parsed ? payload : JSON.stringify(normalized)) as T;
+      }
+    } catch {
+      return payload;
+    }
+    return payload;
+  }
+  if (payload && typeof payload === "object") {
+    return normalizeSequenceIdsObject(payload) as T;
+  }
+  return payload;
+}
+
+/**
+ * BambuClient subclass that coerces numeric `sequence_id` fields to strings
+ * before MQTT publish so unpatched `bambu-node` commands work on P2S/H2 firmware.
+ */
+export class StringSequenceBambuClient extends BambuClient {
+  override publish(message: string | object): Promise<void> {
+    return super.publish(normalizeMqttSequenceIds(message));
+  }
+}
 
 /**
  * Pause, Resume or Stop exactly as Bambu Studio sends them (MachineObject::command_task_*), with this server's own
@@ -191,7 +265,7 @@ class BambuClientStore {
       throw new Error(`Existing Bambu client connection for ${key} failed.`);
     }
 
-    const printer = new BambuClient({
+    const printer = new StringSequenceBambuClient({
       host,
       serialNumber: serial,
       accessToken: token,
@@ -1321,6 +1395,80 @@ export class BambuImplementation extends PrinterImplementation {
     }
 
     return [serial, token];
+  }
+
+  /**
+   * Declare an AMS slot's or the external spool's filament (set_ams_slot). Reads a fresh report first and refuses
+   * while a job is active, sends Studio's ams_filament_setting, then reads fresh reports until the slot shows what
+   * was sent (applied), shows something else (mismatch), or the read-back window ends (unconfirmed).
+   */
+  async setAmsSlot(host: string, serial: string, token: string, request: AmsSlotRequest, options: { readBackMs?: number; readBackIntervalMs?: number } = {}): Promise<any> {
+    const readBackMs = options.readBackMs ?? AMS_SLOT_READBACK_MS;
+    const intervalMs = options.readBackIntervalMs ?? AMS_SLOT_READBACK_INTERVAL_MS;
+    return withPrinterOperation(host, serial, async assertActive => {
+      const before = await this.getSafetyStatus(host, serial, token);
+      const model = String(before?.model ?? "");
+      // The fresh model decides too: a serial the X2D check did not recognise must not reach it over plain MQTT.
+      if (normalizeModel(model) === "x2d") {
+        throw new Error("set_ams_slot uses LAN MQTT and does not support the X2D.");
+      }
+      // Fail closed, with the same readiness print dispatch uses: IDLE, FINISH, or a FAILED report the repo
+      // already treats as an ended job (isCancelledJob / isFinishedIdleJob). Anything else is refused.
+      const raw = before?.raw ?? {};
+      const state = String(raw.gcode_state ?? "").toUpperCase();
+      if (!["IDLE", "FINISH"].includes(state) && !isCancelledJob(raw, model) && !isFinishedIdleJob(raw, model)) {
+        throw new PrinterRefusal("printer-not-ready", `The printer reports ${state || "no state"}: AMS slots are only changed while it is idle or a job has ended. Try again once it reports IDLE or FINISH.`);
+      }
+      const payload = buildAmsSlotPayload(request, model, String(Date.now()));
+      const sent = request.filament;
+      const previousTray = reportedAmsSlot(before.raw, request.target, model);
+      const previous = previousTray ? describeReportedSlot(previousTray) : undefined;
+      const alreadySet = previous !== undefined && amsSlotDifferences(sent, previous, request.clear).length === 0;
+      assertActive();
+      const printer = await this.getPrinter(host, serial, token);
+      await printer.publish(payload);
+
+      const deadline = Date.now() + readBackMs;
+      let reported: ReportedFilament | undefined;
+      let differences: string[] = ["no report"];
+      // One read may still be in flight at the deadline (a fresh read is bounded by its own timeout).
+      while (Date.now() + intervalMs <= deadline) {
+        await sleep(intervalMs);
+        assertActive();
+        let nextRaw: Record<string, any> | undefined;
+        try { nextRaw = (await this.getSafetyStatus(host, serial, token))?.raw; } catch { nextRaw = undefined; }
+        const tray = nextRaw ? reportedAmsSlot(nextRaw, request.target, model) : undefined;
+        if (tray) {
+          reported = describeReportedSlot(tray);
+          differences = amsSlotDifferences(sent, reported, request.clear);
+          if (differences.length === 0) break;
+        }
+      }
+
+      // "applied" means the slot was seen to change to what was sent; a slot that already said so is "unchanged",
+      // since that report cannot show whether the printer took the command.
+      const status = differences.length === 0 ? (alreadySet ? "unchanged" : "applied") : reported ? "mismatch" : "unconfirmed";
+      const where = request.target.kind === "ams"
+        ? `AMS ${request.target.amsId} tray ${request.target.trayId}`
+        : `external spool${request.target.nozzle ? ` (${request.target.nozzle} nozzle)` : ""}`;
+      const message =
+        status === "applied" ? `${where} now reports ${request.clear ? "no filament (cleared)" : `${sent.trayType} ${sent.trayInfoIdx} #${sent.color.slice(0, 6)}`}.` :
+        status === "unchanged" ? `${where} already reported these values before the command and still does; the command was sent, but this cannot confirm the printer took it.` :
+        status === "mismatch" ? `${where} still reports different ${differences.join(", ")} after the command; the printer may have rejected or adjusted it.` :
+        `${where} was not in a fresh report within ${Math.round(readBackMs / 1000)} s; the command was sent but not confirmed.`;
+      return {
+        status,
+        message,
+        model,
+        slot: request.target,
+        requested: payload.print,
+        previous: previous ?? null,
+        reported: reported ?? null,
+        ...(status === "mismatch" ? { differences } : {}),
+        declaration: "manual",
+        note: AMS_SLOT_DECLARATION_NOTE,
+      };
+    });
   }
 
   async disconnectAll(): Promise<void> {

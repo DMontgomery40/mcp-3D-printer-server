@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
-import { BambuImplementation } from '../../dist/printers/bambu.js';
+import { BambuImplementation, StringSequenceBambuClient, normalizeMqttSequenceIds } from '../../dist/printers/bambu.js';
 
 // A raw MQTT transport boundary; never contacts hardware.
 test('safety status uses fresh printer report, not configured serial model', async () => {
@@ -422,4 +422,32 @@ test('an H2D chipless nozzle reporting stat 5 passes configured checks while oth
   }
   // Dual-nozzle manual heating remains blocked even with accepted stat 5 nozzles.
   assert.throws(() => safety.manualHeatingRequirements(h2dStat5(), 'h2d', 0.4, 'PLA'), /multi.nozzle|sliced|active/i);
+});
+
+// Bambu #182: unpatched bambu-node commands emit numeric sequence_id values,
+// which P2S firmware 01.03.00.00 silently ignores.
+test('StringSequenceBambuClient and normalizeMqttSequenceIds coerce numeric sequence_id to string without mutating inputs', async () => {
+  const objPayload = { pushing: { sequence_id: 0, command: 'pushall' } };
+  const normalizedObj = normalizeMqttSequenceIds(objPayload);
+  assert.deepEqual(normalizedObj, { pushing: { sequence_id: '0', command: 'pushall' } });
+  assert.strictEqual(objPayload.pushing.sequence_id, 0);
+
+  const jsonPayload = JSON.stringify({ info: { sequence_id: 42, command: 'get_version' } });
+  assert.equal(normalizeMqttSequenceIds(jsonPayload), '{"info":{"sequence_id":"42","command":"get_version"}}');
+  assert.equal(normalizeMqttSequenceIds('not-json'), 'not-json');
+
+  const client = new StringSequenceBambuClient({ host: '127.0.0.1', serialNumber: '22ETEST', accessToken: 'token' });
+  const published = [];
+  client.mqttClient = {
+    publish(_topic, payload, cb) {
+      published.push(payload);
+      cb?.();
+    },
+  };
+  await client.publish({ pushing: { sequence_id: 0, command: 'pushall' } });
+  await client.publish(JSON.stringify({ info: { sequence_id: 7, command: 'get_version' } }));
+  assert.deepEqual(published.map((entry) => JSON.parse(entry)), [
+    { pushing: { sequence_id: '0', command: 'pushall' } },
+    { info: { sequence_id: '7', command: 'get_version' } },
+  ]);
 });
