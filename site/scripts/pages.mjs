@@ -18,6 +18,7 @@ export const PAGES = [
     sources: [
       { file: 'README.md', preamble: true },
       { file: 'README.md', heading: 'Start here' },
+      { file: 'README.md', heading: 'Counterpart' },
       { file: 'README.md', heading: 'Description' },
       { file: 'README.md', heading: 'FULU and open-source printing' },
       { file: 'README.md', heading: "What's new" },
@@ -43,6 +44,13 @@ export const PAGES = [
     title: 'Installation and configuration',
     description: 'Installation, printer backends and credentials, environment variables, MCP client configuration, Docker, and HTTP.',
     sources: [{ file: 'docs/SETUP.md', whole: true }],
+  },
+  {
+    group: 'Guides',
+    route: 'guide/counterpart',
+    title: 'Counterpart app & code-CAD',
+    description: 'The open-source Counterpart app, zero-tracking network model, standalone build123d engine, prompts, physics verifier, and physical test record.',
+    sources: [{ file: 'docs/COUNTERPART.md', whole: true }],
   },
   {
     group: 'Guides',

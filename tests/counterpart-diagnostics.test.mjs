@@ -695,3 +695,87 @@ test("property: a withheld line's output is only the fixed marker and phrases fr
     assert.ok(!out.includes(value), `case ${i} leaked ${value}`);
   }
 });
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Follow-up variants (#165 / mcp-3D-printer-server #121): HTML named entities, N-tuples, hyphenated name fields,
+// timestamp-prefixed multipart headers (with bounded no-boundary withholding), multi-line wrapped bearer tokens, and
+// double-URL-encoded held secrets.
+
+test("follow-up variants (#165): named HTML entities and double-URL-encoded held secrets are withheld", () => {
+  for (const [secret, carrier] of [
+    ["ab<cd&9zQ", "x=ab&lt;cd&amp;9zQ"],
+    ['a"b\'c>9zQ', "x=a&quot;b&apos;c&gt;9zQ"],
+    ["a'b<9zQ", "x=a&#39;b&LT;9zQ"],
+    ["ab/cd9zQ", "path=ab%252fcd9zQ"],
+    ["ab<cd&9zQ", "x=ab&amp;lt;cd&amp;amp;9zQ"],
+    ["hun ter/9z", "q=hun+ter%252f9z"],
+  ]) {
+    const out = textBundle(`innocent line\n${carrier}\nnext`, { secrets: [secret] });
+    assert.ok(!out.includes(carrier), `${secret} in ${carrier}: ${out}`);
+    assert.match(out, /innocent line/);
+    assert.match(out, /next/);
+  }
+});
+
+test("follow-up variants (#165): 3-tuples and hyphenated name fields redact their secret values in JSON", () => {
+  const tupleJson = jsonBundle('{"env":[["BAMBU_TOKEN","zqTuple3Secret","scope"],["BAMBU_MODEL","p1s","lan"]]}');
+  assert.ok(!tupleJson.includes("zqTuple3Secret"), tupleJson);
+  const parsedTuple = JSON.parse(JSON.parse(tupleJson).files[0].content);
+  assert.deepEqual(parsedTuple.env[0], ["BAMBU_TOKEN", "[redacted]", "[redacted]"]);
+  assert.deepEqual(parsedTuple.env[1], ["BAMBU_MODEL", "p1s", "lan"]);
+
+  for (const field of ["env-name", "ENV-NAME", "setting-name"]) {
+    const out = jsonBundle(JSON.stringify({ [field]: "BAMBU_TOKEN", value: "zqHyphenSecret9" }));
+    assert.ok(!out.includes("zqHyphenSecret9"), `${field}: ${out}`);
+    const parsed = JSON.parse(JSON.parse(out).files[0].content);
+    assert.equal(parsed[field], "BAMBU_TOKEN");
+    assert.equal(parsed.value, "[redacted]");
+  }
+  assert.equal(redactPatterns('{"env-name":"BAMBU_TOKEN","value":"zqHyphenText9"}'), '{"env-name":"BAMBU_TOKEN","value":"[redacted]"}');
+});
+
+test("follow-up variants (#165): timestamp-prefixed multipart headers and no-boundary cap", () => {
+  const prefixed = [
+    "2026-11-15T10:00:00Z info --b1",
+    '2026-11-15T10:00:00Z info Content-Disposition: form-data; name="password"',
+    "",
+    "zqPrefixedMulti9",
+    "2026-11-15T10:00:00Z info --b1--",
+    "2026-11-15T10:00:01Z info after multipart ok",
+  ].join("\n");
+  const out = redactText(prefixed);
+  assert.ok(!out.includes("zqPrefixedMulti9"), out);
+  assert.match(out, /2026-11-15T10:00:01Z info after multipart ok/);
+
+  // A truncated multipart dump with no closing boundary is capped at 200 continuation lines so later logs survive.
+  const truncated = [
+    '2026-11-15T10:00:00Z info Content-Disposition: form-data; name="password"',
+    "",
+    "zqTruncatedMulti9",
+    ...Array.from({ length: 210 }, (_, idx) => `log line ${idx}`),
+  ].join("\n");
+  const truncatedOut = redactText(truncated);
+  assert.ok(!truncatedOut.includes("zqTruncatedMulti9"), truncatedOut);
+  assert.match(truncatedOut, /log line 205/);
+});
+
+test("follow-up variants (#165): bearer token wrapped across 2+ unindented lines withholds every chunk but keeps following log lines", () => {
+  const wrapped = [
+    "sent Bearer eyJhbGciOiJIUzI1NiJ9",
+    "zqWrapChunkTwo",
+    "zqWrapChunkThree",
+    "status=ok",
+    "2026-11-15T10:00:02Z info next event ok",
+  ].join("\n");
+  const out = redactText(wrapped);
+  assert.ok(!out.includes("zqWrapChunkTwo"), out);
+  assert.ok(!out.includes("zqWrapChunkThree"), out);
+  assert.match(out, /status=ok/);
+  assert.match(out, /2026-11-15T10:00:02Z info next event ok/);
+});
+
+test("follow-up variants (#165): permanent fulu/native helper note does not trigger suspectLine", () => {
+  const note = "The Bambu network plug-in (fulu) and native helper logs are not included: other programs write them, and they can hold private data this server cannot recognise.";
+  assert.equal(diagnostics.suspectLine(note), false);
+  assert.equal(redactText(note), note);
+});
