@@ -358,7 +358,15 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
   let active: number|undefined = materials.length===1 ? 0 : undefined;
   let nozzleTarget=0;let selectsAms=false;let pending: number|undefined;let previous: number|undefined;
   let maxNozzleTemperature=0,maxBedTemperature=0,maxChamberTemperature=0,commandCount=0;
-  let depositionStarted=false,commonFlushUsed=false;
+  let depositionStarted=false,commonFlushUsed=false,startupM62010Used=false;
+  let startupM62010Pair:{nextIndex:number;position:number;F:number;H:number;T:number;P:number}|undefined;
+  const startupM62010Models=new Set(['x2d','h2d','h2dpro','h2c','h2s','p2s']);
+  const isStartupM62010Args=(args:Map<string,number>):boolean=>{
+    if(args.size!==6 || [...args.keys()].some(key=>!'AFHTPS'.includes(key)) || args.get('S')!==1) return false;
+    const feed=args.get('F')!,nozzle=args.get('H')!,flush=args.get('T')!,print=args.get('P')!;
+    return Number.isFinite(feed) && feed>0 && Number.isFinite(nozzle) && nozzleDiameters.some(d=>Math.abs(d-nozzle)<=1e-6) &&
+      Number.isFinite(flush) && flush>=0 && Number.isFinite(print) && print>=0;
+  };
   // Bound the H2C vendor forms to its one explicit executable startup block.
   const startupStarts=lines.flatMap((line,index)=>/^\s*;\s*EXECUTABLE_BLOCK_START\s*$/i.test(line)?[index]:[]);
   const startupEnds=lines.flatMap((line,index)=>/^\s*;\s*MACHINE_START_GCODE_END\s*$/i.test(line)?[index]:[]);
@@ -374,8 +382,87 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
     else if(component==='bed') maxBedTemperature=Math.max(maxBedTemperature,value);
     else maxChamberTemperature=Math.max(maxChamberTemperature,value);
   };
+  const startupM62010Position=(index:number,args:Map<string,number>):number|undefined=>{
+    if(args.get('A')===1) {
+      const pair=startupM62010Pair;
+      startupM62010Pair=undefined;
+      if(pair && pair.nextIndex===index && isStartupM62010Args(args) &&
+         args.get('F')===pair.F && args.get('H')===pair.H && args.get('T')===pair.T && args.get('P')===pair.P) {
+        return pair.position;
+      }
+      return undefined;
+    }
+    if(args.get('A')!==0 || !startupM62010Models.has(model) || depositionStarted || selectsAms || startupM62010Used ||
+       active!==undefined || pending!==undefined) return undefined;
+    startupM62010Used=true;
+    if(!isStartupM62010Args(args)) return undefined;
+    let a1Index:number|undefined;
+    let inM628=false;
+    const setupFilaments:number[]=[];
+    for(let cursor=index+1;cursor<lines.length;cursor++) {
+      if(isLayerMarker(lines[cursor]) || /^\s*;\s*MACHINE_START_GCODE_END\s*$/i.test(lines[cursor])) return undefined;
+      let raw:string;
+      try {raw=stripComments(lines[cursor]);} catch {return undefined;}
+      if(!raw || raw==='%') continue;
+      raw=raw.replace(/^N\d+\s*/i,'').replace(/\*\d+\s*$/,'');
+      if(/[{}\[\]#]/.test(raw)) return undefined;
+      const nextCommand=raw.match(/^([GMT])(\d+(?:\.\d+)?)(?=$|\s|[A-Z+-])/i);
+      if(!nextCommand) return undefined;
+      const [nextBase,nextSub]=nextCommand[2].split('.');
+      const nextCode=nextCommand[1].toUpperCase()+String(Number(nextBase))+(nextSub===undefined?'':'.'+nextSub);
+      const nextArgsText=raw.slice(nextCommand[0].length).trim();
+      if(/[GM]\s*\d/i.test(nextArgsText)) return undefined;
+      if(a1Index===undefined) {
+        if(nextCode!=='M620.10') return undefined;
+        let nextArgs:Map<string,number>;
+        try {nextArgs=parameters(nextArgsText,'E');} catch {return undefined;}
+        if(!isStartupM62010Args(nextArgs) || nextArgs.get('A')!==1 ||
+           nextArgs.get('F')!==args.get('F') || nextArgs.get('H')!==args.get('H') ||
+           nextArgs.get('T')!==args.get('T') || nextArgs.get('P')!==args.get('P')) return undefined;
+        a1Index=cursor;continue;
+      }
+      if(nextCode==='M620.11') {
+        let nextArgs:Map<string,number>;
+        try {nextArgs=parameters(nextArgsText);} catch {return undefined;}
+        const id=nextArgs.get('I');
+        if([...nextArgs.keys()].some(key=>!'PLIBEKRFSD'.includes(key)) || id===undefined ||
+           !Number.isInteger(id) || id<0 || id>=materials.length) return undefined;
+        setupFilaments.push(id);continue;
+      }
+      if(nextCode==='M628') {
+        let nextArgs:Map<string,number>;
+        try {nextArgs=parameters(nextArgsText);} catch {return undefined;}
+        if(inM628 || nextArgs.size!==1 || nextArgs.get('S')!==1) return undefined;
+        inM628=true;continue;
+      }
+      if(nextCode==='M629') {
+        if(!inM628 || nextArgsText) return undefined;
+        inM628=false;continue;
+      }
+      if(nextCode==='M620') {
+        if(inM628) return undefined;
+        let nextArgs:Map<string,number>;
+        try {nextArgs=parameters(nextArgsText,model==='x2d'?'MAB':model==='h2c'?'MAN':'MA');} catch {return undefined;}
+        if(!nextArgs.has('S') || !nextArgs.has('A') || !Number.isNaN(nextArgs.get('A')!)) return undefined;
+        for(const key of nextArgs.keys()) {
+          if(key==='S' || key==='A') continue;
+          if(key==='H' && dualNozzle && Number.isInteger(nextArgs.get('H'))) continue;
+          if(key==='B' && model==='x2d' && Number.isNaN(nextArgs.get('B')!)) continue;
+          return undefined;
+        }
+        const pos=nextArgs.get('S')!;
+        if([254,255,65279,65535].includes(pos) || !Number.isInteger(pos) || pos<0 || pos>=materials.length) return undefined;
+        if(setupFilaments.some(id=>id!==pos)) return undefined;
+        startupM62010Pair={nextIndex:a1Index,position:pos,F:args.get('F')!,H:args.get('H')!,T:args.get('T')!,P:args.get('P')!};
+        return pos;
+      }
+      return undefined;
+    }
+    return undefined;
+  };
   const closeStartupWindow=()=>{
     depositionStarted=true;
+    startupM62010Pair=undefined;
     const affected=active===undefined ? (used.size?[...used].map(position=>materials[position]):materials) : [materials[active]];
     validateTemperature('nozzle',nozzleTarget,model,affected);
   };
@@ -508,7 +595,11 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
         requirePosition(args.get('I')!);
       } else if(code==='M620.1' || code==='M620.10') {
         const args=parameters(argumentsText,'E');
-        const position=code==='M620.10' && args.get('A')===1 ? pending ?? active : code==='M620.10' && args.get('A')===0 ? active : undefined;
+        // M620.10 A0 describes the outgoing filament and A1 the incoming one; T is that filament's flush_temperatures and P its print temperature.
+        // Official X2D/H2D/H2D Pro/H2C/H2S/P2S start templates emit an identical A0/A1 startup pair for initial_no_support_filament_id
+        // immediately before M620.11 setup and M620 S<id>A. Bind only that exact one-shot startup pair to that filament.
+        const startup=code==='M620.10' && pending===undefined && active===undefined ? startupM62010Position(index,args) : undefined;
+        const position=code==='M620.10' && args.get('A')===1 ? pending ?? active ?? startup : code==='M620.10' && args.get('A')===0 ? active ?? startup : undefined;
         // Setup commands are thermal-affecting too. Startup placement or a P
         // target cannot establish a bounded purge, so no elevated PLA allowance.
         for(const key of code==='M620.10'?['T','P']:['T']) if(args.has(key)) heat('nozzle',args.get(key)!,position);
@@ -562,15 +653,20 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
         const args=parameters(argumentsText);
         if(!args.has('S') || !args.has('L') || !args.has('T') || !Number.isInteger(args.get('T')) || args.get('T')!<0 || args.get('T')!>=nozzleDiameters.length) fail('unsupported M620.17 nozzle/material temperature mapping');
         for(const key of args.keys()) if(!'SLT'.includes(key)) fail(`unsupported M620.17 parameter ${key}`);
-        if(args.get('L')===-1 && ['x2d','h2d','h2dpro'].includes(model)) {
+        const unassignedNozzleFallback = ['x2d','h2d','h2dpro'].includes(model) && (
+          args.get('L')===-1 ||
+          (args.get('L')===0 && !depositionStarted && Array.isArray(plate.filament_ids) && !plate.filament_ids.includes(0))
+        );
+        if(unassignedNozzleFallback) {
           // OrcaSlicer's X2D/H2D/H2D Pro start G-code preheats a nozzle with no assigned
-          // filament (L-1) for toolhead-offset calibration; Bambu Studio writes
-          // L0 there. No project filament is selected, so check the target
-          // against the hardware limit and every declared material, like other
-          // heater commands without a verified filament. That is never looser
-          // than an accepted L<position> form. Material left in the nozzle from
-          // an earlier job is live state that no file can declare. T names one
-          // of the two physical nozzles, whatever the file declares.
+          // filament (L-1) for toolhead-offset calibration; Bambu Studio falls back
+          // to L0 there (first_filaments[n] != -1 ? ... : 0). No project filament is
+          // selected (for L0, only during startup when plate_N.json filament_ids excludes
+          // filament 0), so check the target against the hardware limit and every declared
+          // material without adding filament 0 as a required spool. That is never looser
+          // than an accepted L<position> form. Material left in the nozzle from an earlier
+          // job is live state that no file can declare. T names one of the two physical
+          // nozzles, whatever the file declares.
           if(args.get('T')!>1) fail('unsupported M620.17 nozzle/material temperature mapping');
           heat('nozzle',args.get('S')!,undefined,true);
         } else heat('nozzle',args.get('S')!,requirePosition(args.get('L')!));

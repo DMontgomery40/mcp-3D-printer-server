@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
-import { BambuImplementation } from '../../dist/printers/bambu.js';
+import { BambuImplementation, StringSequenceBambuClient, normalizeMqttSequenceIds } from '../../dist/printers/bambu.js';
 
 // A raw MQTT transport boundary; never contacts hardware.
 test('safety status uses fresh printer report, not configured serial model', async () => {
@@ -93,8 +93,8 @@ test('stock nozzles without an identity chip pass bit 0 while abnormal, unknown 
   // The file-to-hardware comparison is unchanged.
   assert.throws(() => check(h2dReport({diameter:0.6}), job), /nozzle 0 diameter/i);
   assert.throws(() => check(h2dReport({type:'HS00'}), job), /nozzle 0 type/i);
-  // Bits 1-2 are abnormal or unknown regardless of the chip.
-  for (const stat of [2, 3, 4, 5, 6, 7]) assert.throws(() => check(h2dReport({stat}), job), /unreliable, abnormal or unknown/, `stat ${stat}`);
+  // Abnormal states and unknown without the unreliable bit remain blocked on H2D.
+  for (const stat of [2, 3, 4, 6, 7]) assert.throws(() => check(h2dReport({stat}), job), /unreliable, abnormal or unknown/, `stat ${stat}`);
   // A chipped nozzle whose information is unreliable must be refreshed first.
   for (const sn of ['B0123456789', '', undefined]) {
     assert.throws(() => check(h2dReport({sn}), job), /nozzle 0 information is unreliable; refresh the nozzle information on the printer/, `sn ${sn}`);
@@ -332,17 +332,21 @@ test("a paused job's own pause notice does not block Resume, and nothing else is
   assert.throws(() => check(fresh({ print_error: PAUSE_NOTICE })), /print error/, "an idle printer reporting it still refuses a new job");
 });
 
-// Rowan McMahon's A1 firmware evidence and regressions: bambu-printer-mcp#133.
-test('A1 clean stopped job passes while incomplete, active and other-model reports remain blocked', () => {
-  const raw = {model_id:undefined, model:'a1', gcode_state:'FAILED', print_type:'idle', print_error:0, hms:[], subtask_name:'previous', gcode_file:'cache/previous.3mf'};
-  const status = (change={}) => fresh({...raw,...change}, {model:'a1',serial:'039TEST'});
-  const requirements=req({model:'a1',verifyMaterials:false});
-  assert.doesNotThrow(() => check(status(), requirements));
-  for (const change of [{print_type:'local'},{print_type:undefined},{print_error:1},{print_error:undefined},{hms:undefined},{hms:[{attr:1,code:0x20001}]},{subtask_name:'',gcode_file:''},{gcode_state:'PAUSE'},{gcode_state:'RUNNING'},{nozzle_diameter:'0.6'}]) assert.throws(() => check(status(change),requirements),JSON.stringify(change));
-  const stale=status(); stale.observation.requestedAt-=60000;
-  assert.throws(() => check(stale,requirements),/fresh|stale/);
-  for (const model of ['a1mini','p1p','x1c','h2s']) assert.throws(() => check(fresh({...raw,model}),req({model,verifyMaterials:false})),/not safely idle/);
-  assert.throws(() => check(status({model:undefined,modules:[{name:'ota',sn:'030TEST'}]}),requirements),/serial|model|identity/i);
+// Rowan McMahon's A1 firmware evidence (bambu-printer-mcp#133) and Mykola's A1 mini report (bambu-printer-mcp#195).
+test('A1 and A1 mini clean stopped jobs pass while incomplete, active and other-model reports remain blocked', () => {
+  assert.deepEqual([...safety.FINISHED_WHEN_FAILED_IDLE_MODELS].sort(), ['a1', 'a1mini', 'p1s']);
+  const base = {model_id:undefined, gcode_state:'FAILED', print_type:'idle', print_error:0, hms:[], subtask_name:'previous', gcode_file:'cache/previous.3mf'};
+  for (const [model, serial, wrongSerial] of [['a1', '039TEST', '030TEST'], ['a1mini', '030TEST', '039TEST']]) {
+    const raw = {...base, model};
+    const status = (change={}) => fresh({...raw,...change}, {model, serial});
+    const requirements = req({model, verifyMaterials:false});
+    assert.doesNotThrow(() => check(status(), requirements), model);
+    for (const change of [{print_type:'local'},{print_type:undefined},{print_error:1},{print_error:undefined},{hms:undefined},{hms:[{attr:1,code:0x20001}]},{subtask_name:'',gcode_file:''},{gcode_state:'PAUSE'},{gcode_state:'RUNNING'},{nozzle_diameter:'0.6'}]) assert.throws(() => check(status(change),requirements),`${model}: ${JSON.stringify(change)}`);
+    const stale=status(); stale.observation.requestedAt-=60000;
+    assert.throws(() => check(stale,requirements),/fresh|stale/);
+    assert.throws(() => check(status({model:undefined,modules:[{name:'ota',sn:wrongSerial}]}),requirements),/serial|model|identity/i);
+  }
+  for (const model of ['p1p','x1c','h2s']) assert.throws(() => check(fresh({...base,model}),req({model,verifyMaterials:false})),/not safely idle/, model);
 });
 
 // A stock H2S (OTA 01.02.00.00, TH 02.00.19.36) reports its chipless HS01
@@ -372,4 +376,78 @@ test('H2S chipless stat 5 also retains manual heating material and fresh identit
   assert.doesNotThrow(()=>check(status,requirements));
   assert.throws(()=>check(status,{...requirements,materials:['ABS']}),/material/i);
   assert.throws(()=>check({...status,raw:{...status.raw,model_id:'C12'}},requirements),/model|identity/i);
+});
+
+// Bambu #187: a stock H2D on firmware 01.03.00.00 reports both chipless HS01
+// nozzles as unreliable + unknown, stat 5, with sn "N/A".
+test('an H2D chipless nozzle reporting stat 5 passes configured checks while other models and abnormal/chipped states block', () => {
+  const h2dStat5 = (nozzle0Overrides = {}, nozzle1Overrides = {}, rawOverrides = {}) => fresh({
+    model_id: 'O1D', nozzle_diameter: undefined,
+    device: {nozzle: {exist: 3, hc: 0, src_id: 0, state: 4096, tar_id: 0, info: [
+      {id: 0, diameter: 0.4, type: 'HS01', sn: 'N/A', stat: 5, ...nozzle0Overrides},
+      {id: 1, diameter: 0.4, type: 'HS01', sn: 'N/A', stat: 5, ...nozzle1Overrides},
+    ]}},
+    ...rawOverrides,
+  });
+  const job = req({model: 'h2d', nozzleDiameters: [0.4, 0.4], nozzleTypes: ['hardened_steel', 'hardened_steel'], nozzleFlows: ['standard', 'standard'], verifyMaterials: false});
+  assert.doesNotThrow(() => check(h2dStat5(), job));
+  assert.deepEqual(safety.unchippedNozzles(h2dStat5().raw), [0, 1]);
+  // Mixed chipped (stat 0) and unchipped (stat 5) nozzles also pass and report only the unchipped index.
+  assert.doesNotThrow(() => check(h2dStat5({sn: 'B0123456789', stat: 0}), job));
+  assert.deepEqual(safety.unchippedNozzles(h2dStat5({sn: 'B0123456789', stat: 0}).raw), [1]);
+  // Configured diameter, type, and flow comparisons still run on both nozzles.
+  assert.throws(() => check(h2dStat5({diameter: 0.6}), job), /nozzle 0 diameter/i);
+  assert.throws(() => check(h2dStat5({}, {diameter: 0.6}), job), /nozzle 1 diameter/i);
+  assert.throws(() => check(h2dStat5({type: 'HS00'}), job), /nozzle 0 type/i);
+  assert.throws(() => check(h2dStat5({type: 'HH01'}), job), /flow variant/i);
+  // Higher bits, abnormal states, unknown without unreliable bit, and non-integers still block.
+  for (const stat of [2, 3, 4, 6, 7, 13, 5.5, -1]) assert.throws(() => check(h2dStat5({stat}), job), /unreliable, abnormal or unknown/, `stat ${stat}`);
+  // A chipped or missing-serial nozzle reporting stat 5 still blocks.
+  for (const sn of ['B0123456789', '', undefined]) assert.throws(() => check(h2dStat5({sn}), job), /unreliable, abnormal or unknown/, `sn ${sn}`);
+  // Fresh observed identity mismatch still rejects.
+  assert.throws(() => check(h2dStat5({}, {}, {model_id: 'O1E'}), job), /model|identity/i);
+  // Models without hardware evidence for stat 5 (H2D Pro, H2C, X2D, P1S) remain blocked.
+  for (const [model, model_id, dual] of [['h2dpro', 'O1E', true], ['h2c', 'O1C2', true], ['x2d', 'N6', true], ['p1s', 'C12', false]]) {
+    const info = dual
+      ? [{id: 0, diameter: 0.4, type: 'HS01', sn: 'N/A', stat: 5}, {id: 1, diameter: 0.4, type: 'HS01', sn: 'N/A', stat: 5}]
+      : [{id: 0, diameter: 0.4, type: 'HS01', sn: 'N/A', stat: 5}];
+    const otherJob = req({
+      model,
+      nozzleDiameters: dual ? [0.4, 0.4] : [0.4],
+      nozzleTypes: dual ? ['hardened_steel', 'hardened_steel'] : ['hardened_steel'],
+      nozzleFlows: dual ? ['standard', 'standard'] : ['standard'],
+      verifyMaterials: false,
+    });
+    assert.throws(() => check(fresh({model_id, nozzle_diameter: undefined, device: {nozzle: {info}}}), otherJob), /unreliable, abnormal or unknown/, model);
+  }
+  // Dual-nozzle manual heating remains blocked even with accepted stat 5 nozzles.
+  assert.throws(() => safety.manualHeatingRequirements(h2dStat5(), 'h2d', 0.4, 'PLA'), /multi.nozzle|sliced|active/i);
+});
+
+// Bambu #182: unpatched bambu-node commands emit numeric sequence_id values,
+// which P2S firmware 01.03.00.00 silently ignores.
+test('StringSequenceBambuClient and normalizeMqttSequenceIds coerce numeric sequence_id to string without mutating inputs', async () => {
+  const objPayload = { pushing: { sequence_id: 0, command: 'pushall' } };
+  const normalizedObj = normalizeMqttSequenceIds(objPayload);
+  assert.deepEqual(normalizedObj, { pushing: { sequence_id: '0', command: 'pushall' } });
+  assert.strictEqual(objPayload.pushing.sequence_id, 0);
+
+  const jsonPayload = JSON.stringify({ info: { sequence_id: 42, command: 'get_version' } });
+  assert.equal(normalizeMqttSequenceIds(jsonPayload), '{"info":{"sequence_id":"42","command":"get_version"}}');
+  assert.equal(normalizeMqttSequenceIds('not-json'), 'not-json');
+
+  const client = new StringSequenceBambuClient({ host: '127.0.0.1', serialNumber: '22ETEST', accessToken: 'token' });
+  const published = [];
+  client.mqttClient = {
+    publish(_topic, payload, cb) {
+      published.push(payload);
+      cb?.();
+    },
+  };
+  await client.publish({ pushing: { sequence_id: 0, command: 'pushall' } });
+  await client.publish(JSON.stringify({ info: { sequence_id: 7, command: 'get_version' } }));
+  assert.deepEqual(published.map((entry) => JSON.parse(entry)), [
+    { pushing: { sequence_id: '0', command: 'pushall' } },
+    { info: { sequence_id: '7', command: 'get_version' } },
+  ]);
 });

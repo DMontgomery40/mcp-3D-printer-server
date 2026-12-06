@@ -129,8 +129,14 @@ export function finiteNumber(value: unknown): number | undefined {
   return Number.isFinite(number) ? number : undefined;
 }
 
+/** Models observed retaining FAILED with fail_reason 0300400C after a canceled job:
+ * X2D, H2C (a fresh report after a Stop: FAILED, print_error 0, fail_reason
+ * "50348044", the stopped job's name and file), and H2D (firmware 01.03.00.00,
+ * bambu-printer-mcp#200: FAILED, print_error 0, fail_reason 50348044, the stopped
+ * job's name). Add a model only with that hardware evidence. */
+export const CANCELLED_JOB_MODELS: ReadonlySet<string> = new Set(["x2d", "h2c", "h2d"]);
 /**
- * X2D and H2C retain FAILED after a canceled job even with no active print error.
+ * X2D, H2C and H2D retain FAILED after a canceled job even with no active print error.
  * Bambu Studio classifies FAILED as a finished job; its v02.08.02.61
  * hms_en_20P table (926a7192574bcb9b3a732e1ec59a46d79cb45466)
  * calls 0300400C "The task was canceled."
@@ -139,15 +145,21 @@ export function finiteNumber(value: unknown): number | undefined {
  * and print dispatch rechecks the identity of the observed job.
  */
 export function isCancelledJob(raw: Record<string, any>, model: string): boolean {
-  return ["x2d", "h2c"].includes(normalizeModel(model) ?? "") && raw.gcode_state === "FAILED" &&
+  const normalized = normalizeModel(model);
+  return normalized !== undefined && CANCELLED_JOB_MODELS.has(normalized) && raw.gcode_state === "FAILED" &&
     finiteNumber(raw.print_error) === 0 && finiteNumber(raw.fail_reason) === 0x0300400c &&
     [raw.gcode_file, raw.subtask_name].some(value => typeof value === "string" && value.trim().length > 0);
 }
-/** Bambu Studio 2.8.2.61 marks FAILED as finished. Limit P1S/A1 recovery to
+/** Models observed retaining FAILED for a named prior job while explicitly reporting
+ * idle with no print error and no HMS: P1S (#87), A1 firmware 01.08.01.00 (#133),
+ * and A1 mini (bambu-printer-mcp#195) after a user-stopped job. Add a model only with that hardware evidence. */
+export const FINISHED_WHEN_FAILED_IDLE_MODELS: ReadonlySet<string> = new Set(["p1s", "a1", "a1mini"]);
+/** Bambu Studio 2.8.2.61 marks FAILED as finished. Limit P1S/A1/A1 mini recovery to
  * a named prior job explicitly reporting idle, no print error and no HMS.
  * Dispatch rechecks the observed job identity. */
 export function isFinishedIdleJob(raw: Record<string, any>, model: string): boolean {
-  return ["p1s", "a1"].includes(normalizeModel(model) ?? "") && raw.gcode_state === "FAILED" && raw.print_type === "idle" &&
+  const normalized = normalizeModel(model);
+  return normalized !== undefined && FINISHED_WHEN_FAILED_IDLE_MODELS.has(normalized) && raw.gcode_state === "FAILED" && raw.print_type === "idle" &&
     finiteNumber(raw.print_error) === 0 && Array.isArray(raw.hms) && raw.hms.length === 0 &&
     [raw.gcode_file, raw.subtask_name].some(value => typeof value === "string" && value.trim().length > 0);
 }
@@ -189,13 +201,14 @@ function unreliableWithoutChip(entry: any, stat: number): boolean {
 
 /**
  * A nozzle without an identity chip may also report state unknown (bits 1-2 = 2)
- * together with the unreliable bit, stat 5: the stock H2S nozzle on firmware
- * 01.02.00.00 does. Its diameter and type are configured settings too.
- * Keep this exception scoped to the reported H2S status. Other models, abnormal
- * states and chipped nozzles reporting unknown still block.
+ * together with the unreliable bit, stat 5: stock H2S nozzles on firmware
+ * 01.02.00.00 and stock H2D nozzles on firmware 01.03.00.00 do. Their diameter
+ * and type are configured settings too.
+ * Keep this exception scoped to the reported H2S and H2D statuses. Other models,
+ * abnormal states and chipped nozzles reporting unknown still block.
  */
 function unknownWithoutChip(entry: any, stat: number, model: string): boolean {
-  return model === "h2s" && stat === 5 && hasNoIdentityChip(entry);
+  return (model === "h2s" || model === "h2d") && stat === 5 && hasNoIdentityChip(entry);
 }
 
 /** Nozzles whose reported diameter and type are configured settings rather than chip readings. */
