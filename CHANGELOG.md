@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [1.2.84] – 2026-12-06
 
 - Port `set_ams_slot` from [bambu-printer-mcp#191](https://github.com/DMontgomery40/bambu-printer-mcp/issues/191) / [#193](https://github.com/DMontgomery40/bambu-printer-mcp/pull/193) (contributed by Andrew Pond, @apond308): declare an AMS slot's or external spool's filament over LAN MQTT (`ams_filament_setting`) with `filament_profile` (resolved through `inherits`, including nested `BBL/filament` brand subdirectories) or explicit `tray_info_idx`/`tray_type`/`color`/temperatures, or `clear: true`. Refuses non-Bambu targets, X2D, and active jobs before sending; reads fresh reports back to report `applied`, `unchanged`, `mismatch`, or `unconfirmed`; and notes that manual declarations do not prove what is physically loaded. Maintainer validation uses offline unit and mocked-MQTT tests; dual-nozzle external spools remain untested on hardware.
 - Normalize numeric MQTT `sequence_id` fields to strings in `StringSequenceBambuClient.publish` (covering unpatched `bambu-node` connect and `getStatus` `PushAllCommand` / `GetVersionCommand` frames) so P2S firmware 01.03.00.00 does not silently ignore them ([bambu-printer-mcp#182](https://github.com/DMontgomery40/bambu-printer-mcp/issues/182), reported by Rylan Davis, @RADavis03). Verified with offline client/payload regressions; no physical P2S test is claimed.
