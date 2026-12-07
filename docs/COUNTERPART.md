@@ -119,12 +119,6 @@ We keep a strict line between parts that actually ran on hardware and checks tha
 
 ### Documented physical prints and hardware lessons (Bambu Lab P1S & X1C)
 
-<p align="center">
-  <img src="./images/counterpart/p1s-screws-plate.webp" width="640" class="cp-photo" alt="The Bambu Lab P1S's own chamber camera near the end of the Kass 3D scan platform's Screws plate: threaded screws, nuts, knobs and a hex housing standing on the textured plate in blue-grey PLA." />
-</p>
-
-<p align="center"><sub>The P1S's own chamber camera at layer 137 of 201 on the Kass 3D scan platform's Screws plate.</sub></p>
-
 Every real failure below directly changed the MCPs or Counterpart:
 
 - **Monitor-arm mic mount (`7f157a66`):** RØDE VideoMic GO II onto a 36 mm round monitor arm from a photo with a ruler; three design passes; printed on a Bambu Lab P1S and confirmed working.

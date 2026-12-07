@@ -455,32 +455,13 @@ body {
   }
 }
 
-/* Counterpart's README strip and docs figures. The strip carries its own
-   rounded graphite stage, so it gets no frame here. */
+/* Counterpart's README strip. It carries its own rounded graphite stage, so it
+   gets no frame here. */
 .vp-doc img.cp-strip {
   display: block;
   width: 100%;
   border: 0;
   border-radius: 0;
-}
-
-.vp-doc p[align='center']:has(> img.cp-render) {
-  display: flex;
-  justify-content: center;
-  gap: 16px;
-}
-
-.vp-doc p[align='center'] > img.cp-render {
-  flex: 1 1 0;
-  min-width: 0;
-  max-width: 320px;
-}
-
-.vp-doc p[align='center'] > img.cp-photo {
-  display: block;
-  width: 100%;
-  max-width: 640px;
-  margin: 0 auto;
 }
 
 .vp-doc p[align='center'] > sub {
