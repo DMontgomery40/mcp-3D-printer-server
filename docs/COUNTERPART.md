@@ -103,13 +103,6 @@ That led to two independent layers of verification inside the trusted inspection
 
 A solid design declares `PURPOSE = {...}` as static data (parsed with `ast.literal_eval`, never executed, never overridable via `parameters`) and defines a `use()` function returning the part in its used orientation (`Z` up, gravity `-Z`) together with labelled `held:<name>` and `world:<name>` bodies. Product-class rules are also inferred automatically from the text in `for`, `modelled_on`, and body names: any holder/mount/stand/cradle/bracket must declare what it holds and what it mounts to; anything in a vehicle gets a **1.5 g** jolt floor; any held phone, tablet, or screen must face the user's eye (`user`) within **25°**.
 
-<p align="center">
-  <img src="./images/counterpart/cad-phone-stand-perspective.webp" width="320" class="cp-render" alt="The trusted inspector's 3/4 perspective render of the phone_stand cookbook part as it prints: a rounded base, two front hooks and a tall back rest, labelled 82.0 by 106.0 by 119.8 mm." />
-  <img src="./images/counterpart/cad-phone-stand-use.webp" width="320" class="cp-render" alt="The same part's use.png render from the user's eye, with the held phone standing in its hooks on the desk it rests on." />
-</p>
-
-<p align="center"><sub>Unedited inspector output for the <code>phone_stand</code> cookbook example: the part as <code>build()</code> prints it (left) and as <code>use()</code> places it, from the user's eye, with its held phone and desk (right). It passes the geometry and <code>PURPOSE</code> checks in software; like every cookbook example it has not been physically printed.</sub></p>
-
 From `<name>.use.step` alone, the trusted inspector checks:
 
 - **Shape identity (`use()` vs `build()`):** Confirms the part placed in `use()` is actually the same geometry `build()` prints. From **1.1.111 / 1.2.86**, per-solid rigid alignment with exact bipartite matching verifies each solid individually — allowing multi-solid designs (such as a pair of wall brackets) to move into their installed spacing while rejecting mirrored chiral parts (`det = -1`) and duplicate-pair swaps.
