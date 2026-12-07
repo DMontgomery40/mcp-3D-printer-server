@@ -27,6 +27,8 @@ const REPO_URL = `https://github.com/${REPO_SLUG}`;
 const BLOB_PREFIX = `${REPO_URL}/blob/main/`;
 const TREE_PREFIX = `${REPO_URL}/tree/main/`;
 const README = 'README.md';
+// The package name as people install it; the Counterpart band names it.
+const SERVER_NAME = 'mcp-3d-printer-server';
 
 const errors = [];
 const warnings = [];
@@ -553,6 +555,58 @@ function buildPrompts() {
   return usable;
 }
 
+// The Counterpart band. Its screenshots live in docs/images/counterpart/ and go
+// through rewrite() like README images, so a missing file fails the build.
+const COUNTERPART_SHOTS = [
+  {
+    side: 'left',
+    kind: 'phone',
+    src: 'docs/images/counterpart/iphone-your-copy.webp',
+    width: 640,
+    height: 1391,
+    alt: 'Counterpart on iPhone: a scanned DAD desk sign rebuilt as a two-colour copy in 3D, with AR, its size in millimetres, and a Print button.',
+    title: 'Scan it. Get your copy.',
+    caption: 'A desk sign from a LiDAR scan, rebuilt in two colours.',
+  },
+  {
+    side: 'mac',
+    kind: 'mac',
+    src: 'docs/images/counterpart/mac-print-sheet.webp',
+    width: 720,
+    height: 578,
+    alt: 'The Print sheet on a Mac for a Bambu Lab P1S: the plate from the top and from the bed side, the colour going to AMS slot A4, quality and strength, and 3 h 31 m, 157 g.',
+    title: 'See exactly what will print.',
+    caption: 'Top and bed side for a Bambu Lab P1S, drawn from the sliced file it sends.',
+  },
+  {
+    side: 'right',
+    kind: 'phone',
+    src: 'docs/images/counterpart/iphone-live-activity.webp',
+    width: 640,
+    height: 1391,
+    alt: 'An iPhone Lock Screen with a Counterpart Live Activity: Mic mount printing, 50 percent, layer 106 of 212 on a P1S, and a halfway notification.',
+    title: 'Follow it from your pocket.',
+    caption: 'Layer by layer on the Lock Screen, as a Live Activity.',
+  },
+];
+
+function renderCounterpartBand(rewrite) {
+  const figure = (shot) => [
+    `<figure class="cp-shot cp-shot--${shot.kind} cp-shot--${shot.side}">`,
+    rewrite(`<img src="${shot.src}" width="${shot.width}" height="${shot.height}" loading="lazy" decoding="async" alt="${shot.alt}" />`),
+    `<figcaption><strong>${shot.title}</strong>${shot.caption}</figcaption>`,
+    '</figure>',
+  ];
+  return [
+    `<HomeCounterpart server=${JSON.stringify(SERVER_NAME)}>`,
+    '<template #icon>',
+    rewrite('<img src="docs/images/counterpart/counterpart-icon.png" width="128" height="128" alt="" />'),
+    '</template>',
+    ...COUNTERPART_SHOTS.flatMap(figure),
+    '</HomeCounterpart>',
+  ];
+}
+
 function renderHome() {
   const preambleEnd = readme.headings.find((h) => h.level === 2)?.line ?? 0;
   const thanks = [];
@@ -609,6 +663,8 @@ function renderHome() {
     '</div>',
     '</div>',
     '</section>',
+    '',
+    ...renderCounterpartBand(rewrite),
     '',
     '<HomePrompts />',
     '',

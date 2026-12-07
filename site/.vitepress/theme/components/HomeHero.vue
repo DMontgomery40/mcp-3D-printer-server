@@ -23,6 +23,11 @@ async function copyCommand() {
   <section class="hero" aria-labelledby="hero-title">
     <div class="home-wrap hero__grid">
       <div class="hero__copy">
+        <a class="hero__news" href="#counterpart">
+          <span class="hero__news-tag">New</span>
+          <span class="hero__news-text">Counterpart, the <span class="hero__news-long">open-source </span>app for this server</span>
+          <span class="hero__news-arrow" aria-hidden="true">↓</span>
+        </a>
         <h1 id="hero-title" class="hero__title">Print from a conversation.</h1>
         <p class="hero__lede">
           mcp-3d-printer-server connects Claude, Codex, and other MCP clients to the printers you already
@@ -56,6 +61,55 @@ async function copyCommand() {
   grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
   gap: 56px;
   align-items: center;
+}
+
+/* A quiet pointer to the Counterpart band further down the page. */
+.hero__news {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 100%;
+  margin: 0 0 26px;
+  padding: 4px 14px 4px 4px;
+  border: 1px solid var(--vp-c-border);
+  border-radius: 999px;
+  background: var(--bp-raised);
+  font-size: 14px;
+  line-height: 1.3;
+  color: var(--vp-c-text-2);
+  transition: border-color 0.2s, color 0.2s;
+}
+
+.hero__news:hover {
+  border-color: var(--vp-c-text-3);
+  color: var(--vp-c-text-1);
+}
+
+.hero__news-tag {
+  flex: none;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--vp-c-brand-soft);
+  color: var(--vp-c-brand-1);
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.hero__news-text {
+  min-width: 0;
+  font-weight: 560;
+}
+
+.hero__news-arrow {
+  flex: none;
+  color: var(--vp-c-text-3);
+}
+
+@media (max-width: 480px) {
+  .hero__news-long {
+    display: none;
+  }
 }
 
 /* "conversation." is about 8.1em wide at this width axis; the sizes below keep

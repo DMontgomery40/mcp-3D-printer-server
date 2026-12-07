@@ -373,3 +373,123 @@ body {
 .home-setup__prompt.vp-doc div[class*='language-'] > button.copy.copied::after {
   content: 'Copied';
 }
+
+/* ---------- Counterpart ---------- */
+
+/* Home band screenshots. sync-docs.mjs passes them into HomeCounterpart's
+   slots so they are resolved and validated like every other docs image. */
+
+.cp__icon img {
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18), 0 6px 16px -6px rgba(255, 110, 40, 0.45);
+}
+
+/* Each figure is a two-row grid so every caption sits on one baseline:
+   the phones set the row height and the Mac sheet centres within it. */
+.cp__stage figure {
+  margin: 0;
+  height: 100%;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  justify-items: center;
+  align-items: center;
+  row-gap: 18px;
+}
+
+.cp__stage figure img {
+  display: block;
+  width: 100%;
+  height: auto;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12), 0 22px 40px -18px rgba(0, 0, 0, 0.8);
+}
+
+.cp__stage .cp-shot--phone img {
+  max-width: 256px;
+  border-radius: 13.7% / 6.3%;
+}
+
+.cp__stage .cp-shot--mac img {
+  max-width: 480px;
+  border-radius: 10px;
+}
+
+.cp__stage figcaption {
+  align-self: start;
+  max-width: 30ch;
+  text-align: center;
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: rgba(235, 238, 243, 0.62);
+  text-wrap: balance;
+}
+
+.cp__stage figcaption strong {
+  display: block;
+  font-size: 14.5px;
+  font-weight: 680;
+  color: #f3f5f8;
+  margin-bottom: 2px;
+}
+
+@media (max-width: 760px) {
+  .cp__stage .cp-shot--mac {
+    grid-area: mac;
+  }
+
+  .cp__stage .cp-shot--left {
+    grid-area: left;
+  }
+
+  .cp__stage .cp-shot--right {
+    grid-area: right;
+  }
+
+  .cp__stage figcaption {
+    font-size: 12.5px;
+  }
+
+  .cp__stage figcaption strong {
+    font-size: 13.5px;
+  }
+}
+
+/* Counterpart's README strip and docs figures. The strip carries its own
+   rounded graphite stage, so it gets no frame here. */
+.vp-doc img.cp-strip {
+  display: block;
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+}
+
+.vp-doc p[align='center']:has(> img.cp-render) {
+  display: flex;
+  justify-content: center;
+  gap: 16px;
+}
+
+.vp-doc p[align='center'] > img.cp-render {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 320px;
+}
+
+.vp-doc p[align='center'] > img.cp-photo {
+  display: block;
+  width: 100%;
+  max-width: 640px;
+  margin: 0 auto;
+}
+
+.vp-doc p[align='center'] > sub {
+  display: block;
+  max-width: 64ch;
+  margin: -4px auto 0;
+  font-size: 0.8125rem;
+  line-height: 1.55;
+  vertical-align: baseline;
+  color: var(--vp-c-text-2);
+  text-wrap: pretty;
+}

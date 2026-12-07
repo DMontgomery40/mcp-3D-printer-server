@@ -8,6 +8,12 @@ Everything that knows about printers, slicers, filaments, firmware, and CAD live
 - **iPhone & iPad public beta (TestFlight):** [testflight.apple.com/join/S4tExVzp](https://testflight.apple.com/join/S4tExVzp)
 - **Mac, Android & Linux releases:** [github.com/DMontgomery40/scan-to-make/releases](https://github.com/DMontgomery40/scan-to-make/releases)
 
+<p align="center">
+  <img src="./images/counterpart/counterpart-strip.webp" class="cp-strip" alt="Counterpart on iPhone and Mac. Left: a scanned DAD desk sign rebuilt as a two-colour copy, ready to print, on iPhone. Centre: the Mac print sheet for a Bambu Lab P1S, showing the sliced plate from the top and from the bed side before it prints. Right: an iPhone Lock Screen Live Activity following a print at layer 106 of 212." />
+</p>
+
+<p align="center"><sub>Real captures, unretouched: a scanned sign rebuilt as a two-colour copy on iPhone · the Mac print sheet, drawn from the sliced file it sends · a print's Live Activity on the iPhone Lock Screen.</sub></p>
+
 ## How Counterpart connects: one thin front end, two fast-moving MCPs
 
 Printer firmware, slicers, filament systems, and CAD tools change weekly. Mobile app stores do not take four-times-daily updates. So Counterpart is split across a strict boundary:
@@ -97,6 +103,13 @@ That led to two independent layers of verification inside the trusted inspection
 
 A solid design declares `PURPOSE = {...}` as static data (parsed with `ast.literal_eval`, never executed, never overridable via `parameters`) and defines a `use()` function returning the part in its used orientation (`Z` up, gravity `-Z`) together with labelled `held:<name>` and `world:<name>` bodies. Product-class rules are also inferred automatically from the text in `for`, `modelled_on`, and body names: any holder/mount/stand/cradle/bracket must declare what it holds and what it mounts to; anything in a vehicle gets a **1.5 g** jolt floor; any held phone, tablet, or screen must face the user's eye (`user`) within **25°**.
 
+<p align="center">
+  <img src="./images/counterpart/cad-phone-stand-perspective.webp" width="320" class="cp-render" alt="The trusted inspector's 3/4 perspective render of the phone_stand cookbook part as it prints: a rounded base, two front hooks and a tall back rest, labelled 82.0 by 106.0 by 119.8 mm." />
+  <img src="./images/counterpart/cad-phone-stand-use.webp" width="320" class="cp-render" alt="The same part's use.png render from the user's eye, with the held phone standing in its hooks on the desk it rests on." />
+</p>
+
+<p align="center"><sub>Unedited inspector output for the <code>phone_stand</code> cookbook example: the part as <code>build()</code> prints it (left) and as <code>use()</code> places it, from the user's eye, with its held phone and desk (right). It passes the geometry and <code>PURPOSE</code> checks in software; like every cookbook example it has not been physically printed.</sub></p>
+
 From `<name>.use.step` alone, the trusted inspector checks:
 
 - **Shape identity (`use()` vs `build()`):** Confirms the part placed in `use()` is actually the same geometry `build()` prints. From **1.1.111 / 1.2.86**, per-solid rigid alignment with exact bipartite matching verifies each solid individually — allowing multi-solid designs (such as a pair of wall brackets) to move into their installed spacing while rejecting mirrored chiral parts (`det = -1`) and duplicate-pair swaps.
@@ -112,6 +125,12 @@ From `<name>.use.step` alone, the trusted inspector checks:
 We keep a strict line between parts that actually ran on hardware and checks that are verified only in software and tests.
 
 ### Documented physical prints and hardware lessons (Bambu Lab P1S & X1C)
+
+<p align="center">
+  <img src="./images/counterpart/p1s-screws-plate.webp" width="640" class="cp-photo" alt="The Bambu Lab P1S's own chamber camera near the end of the Kass 3D scan platform's Screws plate: threaded screws, nuts, knobs and a hex housing standing on the textured plate in blue-grey PLA." />
+</p>
+
+<p align="center"><sub>The P1S's own chamber camera at layer 137 of 201 on the Kass 3D scan platform's Screws plate.</sub></p>
 
 Every real failure below directly changed the MCPs or Counterpart:
 
