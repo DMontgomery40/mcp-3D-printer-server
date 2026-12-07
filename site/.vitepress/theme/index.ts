@@ -9,6 +9,7 @@ import HomePrintPath from './components/HomePrintPath.vue'
 import HomeTools from './components/HomeTools.vue'
 import HomePrinters from './components/HomePrinters.vue'
 import HomePrompts from './components/HomePrompts.vue'
+import HomeCounterpart from './components/HomeCounterpart.vue'
 
 export default {
   extends: DefaultTheme,
@@ -19,5 +20,6 @@ export default {
     app.component('HomeTools', HomeTools)
     app.component('HomePrinters', HomePrinters)
     app.component('HomePrompts', HomePrompts)
+    app.component('HomeCounterpart', HomeCounterpart)
   },
 } satisfies Theme

@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.2.87] – 2026-12-06
+
+- Add real Counterpart app screenshots to the README showcase strip, the documentation site homepage, and [docs/COUNTERPART.md](./docs/COUNTERPART.md).
+- Strip EXIF, GPS, and XMP metadata from all setup photos and documentation images in `docs/images/`.
+
 ## [1.2.86] – 2026-12-06
 
 - Harden `counterpart_diagnostics` redaction for the remaining re-check variants (#121): decode HTML named entities (`&lt;`, `&gt;`, `&amp;`, `&quot;`, `&apos;`) and double-encoded (`%25xx` / `&amp;lt;`) held secrets, redact N-element secret tuples (`["BAMBU_TOKEN", "…", "scope"]`), match hyphenated name fields (`env-name`, `setting-name`) separator-agnostically, recognize timestamp-prefixed `Content-Disposition` multipart headers with a 200-line cap when no closing boundary is present, withhold bearer tokens wrapped across two or more unindented lines without swallowing following log lines, and reword the permanent plug-in/native-helper diagnostics note so it survives companion re-cleaning.

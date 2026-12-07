@@ -8,6 +8,12 @@ Everything that knows about printers, slicers, filaments, firmware, and CAD live
 - **iPhone & iPad public beta (TestFlight):** [testflight.apple.com/join/S4tExVzp](https://testflight.apple.com/join/S4tExVzp)
 - **Mac, Android & Linux releases:** [github.com/DMontgomery40/scan-to-make/releases](https://github.com/DMontgomery40/scan-to-make/releases)
 
+<p align="center">
+  <img src="./images/counterpart/counterpart-strip.webp" class="cp-strip" alt="Counterpart on iPhone and Mac. Left: a scanned DAD desk sign rebuilt as a two-colour copy, ready to print, on iPhone. Centre: the Mac print sheet for a Bambu Lab P1S, showing the sliced plate from the top and from the bed side before it prints. Right: an iPhone Lock Screen Live Activity following a print at layer 106 of 212." />
+</p>
+
+<p align="center"><sub>Real captures, unretouched: a scanned sign rebuilt as a two-colour copy on iPhone · the Mac print sheet, drawn from the sliced file it sends · a print's Live Activity on the iPhone Lock Screen.</sub></p>
+
 ## How Counterpart connects: one thin front end, two fast-moving MCPs
 
 Printer firmware, slicers, filament systems, and CAD tools change weekly. Mobile app stores do not take four-times-daily updates. So Counterpart is split across a strict boundary:
