@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.2.88] – 2026-12-09
+
+- Upload A1 and A1 mini direct `print_3mf` jobs to SD root (`/<file>`) and reference them via `file:///sdcard/<file>` with `project_file` ([bambu-printer-mcp#209](https://github.com/DMontgomery40/bambu-printer-mcp/issues/209), reported and verified on A1 mini firmware `01.09.00.00` by Mykola, @kolyan94), and expose A1/A1 mini root `/<file>` entries in `list_files`, file metadata lookup, and explicit `/<file>` paths while bare names keep referring to `cache/`. P1/X1 stay on `/cache/` and H2 stays on its root `ftp:///` route.
+- Accept a fresh P2S user-canceled terminal report (`gcode_state: "FAILED"`, `fail_reason: 50348044` / `0x0300400C`, `print_error: 50348044` or `0`, and a named prior job) as ready for the next print or AMS slot edit while preserving HMS, fresh identity, nozzle/material, and terminal-job preflight checks ([bambu-printer-mcp#210](https://github.com/DMontgomery40/bambu-printer-mcp/issues/210), reported and verified on P2S by @lamadejs19). Other print errors, non-cancel `fail_reason` codes, non-`FAILED` states (including `PAUSE`), and models without hardware evidence remain blocked. Maintainer validation uses offline mocked-transport regressions; no maintainer physical A1 mini or P2S print is claimed.
+
 ## [1.2.87] – 2026-12-06
 
 - Add real Counterpart app screenshots to the README showcase strip, the documentation site homepage, and [docs/COUNTERPART.md](./docs/COUNTERPART.md).

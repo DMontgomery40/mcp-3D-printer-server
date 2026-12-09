@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CANCELLED_JOB_MODELS, validatePrinterState } from '../dist/safety/printer-state.js';
+import { CANCELLED_JOB_MODELS, TASK_CANCELLED, validatePrinterState } from '../dist/safety/printer-state.js';
 
 const serial = '20PCANCELTEST';
 const canceled = (overrides = {}) => ({
@@ -20,7 +20,7 @@ test('only the exact clean X2D cancellation qualifies as terminal', () => {
   assert.doesNotThrow(() => validatePrinterState(fresh(canceled()), requirements));
   for (const overrides of [
     { fail_reason: undefined }, { fail_reason: null }, { fail_reason: '' }, { fail_reason: 0 },
-    { fail_reason: 0x0300400d }, { print_error: 123 }, { print_error: null },
+    { fail_reason: 0x0300400d }, { print_error: 123 }, { print_error: TASK_CANCELLED }, { print_error: null },
     { subtask_name: '', gcode_file: '' }, { gcode_state: 'PAUSE' }, { gcode_state: 'RUNNING' },
     { hms: [{ attr: 1, code: 0x20001 }] }, { hms: undefined },
     { model: 'h2d' }, { nozzle_diameter: ['0.6', '0.4'] }, { vir_slot: [{ id: 255, tray_type: 'PLA' }] },
@@ -39,7 +39,7 @@ test('the exact clean H2C cancellation qualifies as terminal', () => {
   const required = { ...requirements, model: 'h2c' };
   assert.doesNotThrow(() => validatePrinterState(h2c(), required));
   for (const overrides of [
-    { fail_reason: undefined }, { fail_reason: 0 }, { fail_reason: 0x0300400d }, { print_error: 123 },
+    { fail_reason: undefined }, { fail_reason: 0 }, { fail_reason: 0x0300400d }, { print_error: 123 }, { print_error: TASK_CANCELLED },
     { subtask_name: '', gcode_file: '' }, { gcode_state: 'RUNNING' }, { hms: [{ attr: 1, code: 0x20001 }] },
   ]) assert.throws(() => validatePrinterState(h2c(overrides), required), JSON.stringify(overrides));
 });
@@ -48,7 +48,7 @@ test('the exact clean H2C cancellation qualifies as terminal', () => {
 // job: gcode_state FAILED, print_error 0, fail_reason 50348044 (0x0300400C), the stopped
 // job's subtask_name, and optionally a hidden H2D notice such as 0C00-0100-0002-001B.
 test('the exact clean H2D cancellation qualifies as terminal', () => {
-  assert.deepEqual([...CANCELLED_JOB_MODELS].sort(), ['h2c', 'h2d', 'x2d']);
+  assert.deepEqual([...CANCELLED_JOB_MODELS].sort(), ['h2c', 'h2d', 'p2s', 'x2d']);
   const h2d = overrides => ({
     ...fresh(canceled({ model: 'h2d', serial: '094CANCELTEST', ...overrides })),
     serial: '094CANCELTEST',
@@ -61,7 +61,7 @@ test('the exact clean H2D cancellation qualifies as terminal', () => {
     required,
   ), 'H2D stopped job with numeric fail_reason 50348044 and hidden notice 0C00-0100-0002-001B passes');
   for (const overrides of [
-    { fail_reason: undefined }, { fail_reason: 0 }, { fail_reason: 0x0300400d }, { print_error: 123 },
+    { fail_reason: undefined }, { fail_reason: 0 }, { fail_reason: 0x0300400d }, { print_error: 123 }, { print_error: TASK_CANCELLED },
     { subtask_name: '', gcode_file: '' }, { gcode_state: 'PAUSE' }, { gcode_state: 'RUNNING' },
     { hms: [{ attr: 1, code: 0x20001 }] }, { hms: undefined },
     { nozzle_diameter: ['0.6', '0.4'] }, { vir_slot: [{ id: 255, tray_type: 'PLA' }] },
@@ -71,22 +71,62 @@ test('the exact clean H2D cancellation qualifies as terminal', () => {
   assert.throws(() => validatePrinterState(stale, required), /fresh|stale/);
 });
 
+// P2S (serial prefix 22E, bambu-printer-mcp#210) after a user-stopped job: gcode_state FAILED,
+// print_error 50348044 (0x0300400C), fail_reason "50348044" (0x0300400C), the stopped job's
+// subtask_name, and optionally hidden P2S notices.
+test('the exact clean P2S cancellation qualifies as terminal', () => {
+  const p2sSerial = '22ECANCELTEST';
+  const p2s = (overrides = {}) => ({
+    connected: true, model: 'p2s', serial: p2sSerial, observedSerial: p2sSerial, status: overrides.gcode_state ?? 'FAILED',
+    raw: structuredClone({
+      model: 'p2s', serial: p2sSerial, gcode_state: 'FAILED',
+      print_error: TASK_CANCELLED, fail_reason: '50348044', hms: [],
+      gcode_file: '', subtask_name: 'previous-p2s-job', task_id: '7', subtask_id: '0', job_id: '0',
+      nozzle_diameter: '0.4', vt_tray: { tray_type: 'PLA' },
+      ...overrides,
+    }),
+    observation: { source: 'mqtt', requestedAt: Date.now() - 1, receivedAt: Date.now(), identitySource: 'report' },
+  });
+  const required = { model: 'p2s', nozzleDiameters: [0.4], materials: ['PLA'], useAMS: false };
+  assert.doesNotThrow(() => validatePrinterState(p2s(), required));
+  assert.doesNotThrow(() => validatePrinterState(
+    p2s({ print_error: 0, fail_reason: 50348044, hms: [{ attr: 0x05000100, code: 0x00020003 }] }),
+    required,
+  ), 'P2S stopped job with print_error 0 and hidden 22E notice passes');
+  assert.doesNotThrow(() => validatePrinterState(
+    p2s({ hms: [{ attr: 0x05000100, code: 0x00020003 }, { attr: 0x05000100, code: 0x00020008 }] }),
+    required,
+  ), 'P2S stopped job with print_error 0x0300400C and two hidden 22E notices passes');
+  for (const overrides of [
+    { fail_reason: undefined }, { fail_reason: null }, { fail_reason: '' }, { fail_reason: 0 }, { fail_reason: 0x0300400d },
+    { print_error: undefined }, { print_error: null }, { print_error: 123 }, { print_error: 0x03008013 },
+    { subtask_name: '', gcode_file: '' }, { gcode_state: 'PAUSE' }, { gcode_state: 'RUNNING' },
+    { hms: [{ attr: 1, code: 0x20001 }] }, { hms: [{ attr: 0x05000100, code: 0x0001000a }] }, { hms: undefined },
+    { nozzle_diameter: '0.6' }, { vt_tray: { tray_type: 'PETG' } },
+  ]) assert.throws(() => validatePrinterState(p2s(overrides), required), JSON.stringify(overrides));
+  const stale = p2s();
+  stale.observation.requestedAt -= 60_000;
+  assert.throws(() => validatePrinterState(stale, required), /fresh|stale/);
+});
+
 test('the same canceled report from models without hardware evidence stays blocked', () => {
   for (const [model, prefix, nozzles] of [['h2dpro', '239', ['0.4', '0.4']], ['h2s', '093', ['0.4']], ['p1s', '01P', ['0.4']]]) {
-    const status = { ...fresh(canceled({ model, nozzle_diameter: nozzles })), serial: `${prefix}CANCELTEST` };
-    const required = { ...requirements, model, nozzleDiameters: nozzles.map(Number) };
-    assert.throws(() => validatePrinterState(status, required), /Printer state FAILED is not safely idle/, model);
+    for (const print_error of [0, TASK_CANCELLED]) {
+      const status = { ...fresh(canceled({ model, print_error, nozzle_diameter: nozzles })), serial: `${prefix}CANCELTEST` };
+      const required = { ...requirements, model, nozzleDiameters: nozzles.map(Number) };
+      assert.throws(() => validatePrinterState(status, required), /Printer state FAILED is not safely idle/, `${model} (${print_error})`);
+    }
   }
 });
 
 
 test('terminal recovery keeps every observed job field bound through preflight', async () => {
   const {assertSameTerminalJob}=await import('../dist/safety/printer-state.js');
-  for(const model of ['x2d','h2c','h2d']) {
-    const initial=fresh(canceled({model}));
-    assert.doesNotThrow(()=>assertSameTerminalJob(initial,fresh(canceled({model})),model));
+  for(const [model, extra] of [['x2d', {}], ['h2c', {}], ['h2d', {}], ['p2s', { print_error: TASK_CANCELLED }]]) {
+    const initial=fresh(canceled({model, ...extra}));
+    assert.doesNotThrow(()=>assertSameTerminalJob(initial,fresh(canceled({model, ...extra})),model));
     for(const field of ['gcode_file','subtask_name','task_id','subtask_id','job_id'])
-      assert.throws(()=>assertSameTerminalJob(initial,fresh(canceled({model,[field]:'changed'})),model),/job changed/i,field);
-    assert.throws(()=>assertSameTerminalJob(fresh(canceled({model,gcode_state:'IDLE'})),initial,model),/job changed/i);
+      assert.throws(()=>assertSameTerminalJob(initial,fresh(canceled({model, ...extra, [field]:'changed'})),model),/job changed/i,field);
+    assert.throws(()=>assertSameTerminalJob(fresh(canceled({model, ...extra, gcode_state:'IDLE'})),initial,model),/job changed/i);
   }
 });

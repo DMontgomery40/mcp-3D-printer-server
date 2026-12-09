@@ -46,10 +46,22 @@ function storesAtFtpRoot(model: unknown, serial: string): boolean {
     (["h2s", "h2d", "h2c", "h2dpro"].includes(normalized ?? "") || ["093", "094", "31B", "239"].some(prefix => serial.startsWith(prefix)));
 }
 
-/** A listed /<name> denotes an H2 root file; bare names retain the cache/ alias. */
+/** A1 and A1 mini store print_3mf projects at the SD root (by model or 039/030 serial prefix). */
+function isA1Series(model: unknown, serial: string): boolean {
+  const normalized = normalizeModel(String(model ?? ""));
+  return normalized === "a1" || normalized === "a1mini" ||
+    (!normalized && (serial.startsWith("039") || serial.startsWith("030")));
+}
+
+/** Printers that place print_3mf or upload files at the FTP root, so listing and explicit /<name> lookups see them. */
+function usesRootFileAddressing(model: unknown, serial: string): boolean {
+  return storesAtFtpRoot(model, serial) || isA1Series(model, serial);
+}
+
+/** A listed /<name> denotes a root file on H2 and A1-series printers; bare names retain the cache/ alias. */
 function printerFilePath(filename: string, model: unknown, serial: string): string {
   const normalized = normalizedRemotePath(filename);
-  return /^\/[^/]+$/.test(filename) && storesAtFtpRoot(model, serial) ? filename.slice(1) : normalized;
+  return /^\/[^/]+$/.test(filename) && usesRootFileAddressing(model, serial) ? filename.slice(1) : normalized;
 }
 
 export interface BambuPrintOptionsInternal extends CallerPrintOptions {
@@ -736,7 +748,10 @@ export class BambuImplementation extends PrinterImplementation {
 
     const remoteFileName = uniquePrintName(options.filePath);
     const atRoot = storesAtFtpRoot(model, serial);
-    const remoteProjectPath = atRoot ? remoteFileName : `cache/${remoteFileName}`;
+    // A1 (firmware 01.08.01.00) and A1 mini (firmware 01.09.00.00, bambu-printer-mcp#209)
+    // upload print_3mf jobs to SD root and reference them via file:///sdcard/<name>.
+    const isA1 = model === "a1" || model === "a1mini";
+    const remoteProjectPath = atRoot || isA1 ? remoteFileName : `cache/${remoteFileName}`;
     try {
       await this.ftpUpload(host, token, options.filePath, `/${remoteProjectPath}`, options.onUploadProgress);
     } catch (error) {
@@ -1161,7 +1176,7 @@ export class BambuImplementation extends PrinterImplementation {
     try {
       await client.access(this.ftpsOptions(host, token));
       const root = await client.list("/");
-      if (storesAtFtpRoot(undefined, serial)) filesByDirectory["/"] = root.filter(entry => !entry.isDirectory && !entry.isSymbolicLink).map(entry => entry.name);
+      if (usesRootFileAddressing(undefined, serial)) filesByDirectory["/"] = root.filter(entry => !entry.isDirectory && !entry.isSymbolicLink).map(entry => entry.name);
       for (const directory of directories) {
         const present = root.some((entry) => entry.name === directory && (entry.isDirectory || entry.isSymbolicLink));
         filesByDirectory[directory] = present ? (await client.list(`/${directory}`)).map((entry) => entry.name) : [];

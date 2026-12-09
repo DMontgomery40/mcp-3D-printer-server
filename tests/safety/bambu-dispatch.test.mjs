@@ -532,6 +532,27 @@ test("counterpart dispatch truth brackets the raw G-code transport", async (t) =
   }
 });
 
+for (const [model,prefix,inputModel] of [['a1','039','a1'],['a1mini','030','a1mini'],['a1mini','030','Bambu Lab A1 mini']]) test(`A1 family print_3mf uploads to SD root with file:///sdcard URL (${inputModel})`,async t=>{
+  for (const [suffix, useAMS] of [['.gcode.3mf', false], ['.3mf', true]]) {
+    const file=await fixture(t,{model,gcode:'M104 S220\n'});
+    const targetPath=suffix==='.3mf'?file.replace(/\.gcode\.3mf$/,'.3mf'):file;
+    if(targetPath!==file) await fs.copyFile(file,targetPath);
+    const status=safetyStatus({model,nozzle:'0.4',...(useAMS?{ams:{ams:[{id:'0',tray:[{id:'1',tray_type:'PLA'}]}]}}:{})});
+    const {printer,events}=isolatedPrinter(status);
+    const result=await printer.print3mf(host,`${prefix}TEST`,token,{projectName:'job',filePath:targetPath,bambuModel:inputModel,useAMS,...(useAMS?{amsSlots:[1]}:{})});
+    const upload=events.find(e=>e.action==='upload');
+    assert.match(upload.remote,new RegExp(`^\\/checked-[a-f0-9-]+-job${suffix.replace(/\./g,'\\.')}$`));
+    const packet=events.find(e=>e.action==='publish').payload.print;
+    assert.equal(packet.command,'project_file');
+    assert.equal(packet.url,`file:///sdcard${upload.remote}`);
+    assert.equal(packet.use_ams,useAMS);
+    assert.equal(result.remoteProjectPath,upload.remote.slice(1));
+    assert.equal(packet.ams_mapping.length,5);
+    if(useAMS) assert.equal(packet.ams_mapping[0],1);
+    assert.equal(packet.ams_mapping2,undefined);
+  }
+});
+
 for (const [model,prefix] of [['h2s','093'],['h2d','094'],['h2c','31B'],['h2dpro','239']]) test(`H2 project uploads reference the root over FTP (${model})`,async t=>{
   const dual=model!=='h2s';
   const file=await fixture(t,{model,gcode:dual?'; filament_map = 1\n; physical_extruder_map = 0,1\nM104 S220\n':'M104 S220\n'});
@@ -555,7 +576,7 @@ for (const [model,prefix] of [['h2s','093'],['h2d','094'],['h2c','31B'],['h2dpro
   assert.equal(packet.file,upload.remote.slice(1));
 });
 
-for(const [prefix,model,root] of [['093','h2s',true],['31B','h2c',true],['01P','p1s',false],['20P','x2d',false]]) test(`explicit root remote starts preserve inspected copies and bare cache aliases (${model})`,async t=>{
+for(const [prefix,model,root] of [['093','h2s',true],['31B','h2c',true],['039','a1',true],['030','a1mini',true],['01P','p1s',false],['20P','x2d',false]]) test(`explicit root remote starts preserve inspected copies and bare cache aliases (${model})`,async t=>{
   const file=await fixture(t,{raw:true});
   const {printer}=isolatedPrinter();
   const downloaded=[];
