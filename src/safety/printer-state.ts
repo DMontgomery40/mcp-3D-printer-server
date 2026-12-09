@@ -129,14 +129,23 @@ export function finiteNumber(value: unknown): number | undefined {
   return Number.isFinite(number) ? number : undefined;
 }
 
-/** Models observed retaining FAILED with fail_reason 0300400C after a canceled job:
- * X2D, H2C (a fresh report after a Stop: FAILED, print_error 0, fail_reason
- * "50348044", the stopped job's name and file), and H2D (firmware 01.03.00.00,
- * bambu-printer-mcp#200: FAILED, print_error 0, fail_reason 50348044, the stopped
- * job's name). Add a model only with that hardware evidence. */
-export const CANCELLED_JOB_MODELS: ReadonlySet<string> = new Set(["x2d", "h2c", "h2d"]);
+export const TASK_CANCELLED = 0x0300400c;
+/** Models observed retaining FAILED with fail_reason 0300400C ("The task was canceled.")
+ * after a user-canceled job, mapped to the print_error values observed for that state:
+ * - X2D, H2C (FAILED, print_error 0, fail_reason "50348044", named job)
+ * - H2D (firmware 01.03.00.00, bambu-printer-mcp#200: FAILED, print_error 0, fail_reason 50348044, named job)
+ * - P2S (bambu-printer-mcp#210: FAILED, print_error 50348044 / 0x0300400C, fail_reason "50348044", named job;
+ *   also accepts print_error 0 when fail_reason is still 0300400C)
+ * Add a model or error value only with that hardware evidence. */
+const CANCELLED_JOB_PRINT_ERRORS: Readonly<Record<string, readonly number[]>> = {
+  x2d: [0],
+  h2c: [0],
+  h2d: [0],
+  p2s: [0, TASK_CANCELLED],
+};
+export const CANCELLED_JOB_MODELS: ReadonlySet<string> = new Set(Object.keys(CANCELLED_JOB_PRINT_ERRORS));
 /**
- * X2D, H2C and H2D retain FAILED after a canceled job even with no active print error.
+ * X2D, H2C, H2D and P2S retain FAILED after a canceled job.
  * Bambu Studio classifies FAILED as a finished job; its v02.08.02.61
  * hms_en_20P table (926a7192574bcb9b3a732e1ec59a46d79cb45466)
  * calls 0300400C "The task was canceled."
@@ -146,8 +155,11 @@ export const CANCELLED_JOB_MODELS: ReadonlySet<string> = new Set(["x2d", "h2c", 
  */
 export function isCancelledJob(raw: Record<string, any>, model: string): boolean {
   const normalized = normalizeModel(model);
-  return normalized !== undefined && CANCELLED_JOB_MODELS.has(normalized) && raw.gcode_state === "FAILED" &&
-    finiteNumber(raw.print_error) === 0 && finiteNumber(raw.fail_reason) === 0x0300400c &&
+  const allowedErrors = normalized !== undefined ? CANCELLED_JOB_PRINT_ERRORS[normalized] : undefined;
+  const printError = finiteNumber(raw.print_error);
+  return allowedErrors !== undefined && raw.gcode_state === "FAILED" &&
+    printError !== undefined && allowedErrors.includes(printError) &&
+    finiteNumber(raw.fail_reason) === TASK_CANCELLED &&
     [raw.gcode_file, raw.subtask_name].some(value => typeof value === "string" && value.trim().length > 0);
 }
 /** Models observed retaining FAILED for a named prior job while explicitly reporting
@@ -375,10 +387,11 @@ export function isPauseNotice(raw: Record<string, any>, requireIdle: boolean): b
 }
 function validateErrors(raw: Record<string,any>, requireIdle: boolean, serial: string, model: string) {
   const state = typeof raw.gcode_state === "string" ? raw.gcode_state.toUpperCase() : "UNKNOWN";
-  const terminal = isCancelledJob(raw, model) || isFinishedIdleJob(raw, model);
+  const cancelled = isCancelledJob(raw, model);
+  const terminal = cancelled || isFinishedIdleJob(raw, model);
   if (requireIdle && !["IDLE","FINISH"].includes(state) && !terminal) throw new PrinterRefusal("printer-not-ready", `Printer state ${state} is not safely idle.`);
   if (!requireIdle && !["IDLE","FINISH","RUNNING","PAUSE"].includes(state) && !terminal) throw new Error(`Printer state ${state} is unknown or failed.`);
-  if (finiteNumber(raw.print_error) !== 0 && !isPauseNotice(raw, requireIdle)) throw new Error("Printer reports a print error or did not report its error state.");
+  if (finiteNumber(raw.print_error) !== 0 && !isPauseNotice(raw, requireIdle) && !cancelled) throw new Error("Printer reports a print error or did not report its error state.");
   if (!Array.isArray(raw.hms)) throw new Error("Printer HMS error state is missing or malformed.");
   for (const reported of raw.hms) {
     const entry = hmsCode(reported);
