@@ -60,7 +60,7 @@ export function studioDownloadedText(kind: "hms" | "error", code: string, serial
 
 /** Prefer the same versioned text as the dedicated server. Local text is for display only. */
 export function studioMessage(kind: "hms" | "error", code: string, serial: string): string | undefined {
-  const entry = (kind === "hms" ? HMS_MESSAGES : PRINT_ERROR_MESSAGES)[code];
+  const entry = (kind === "hms" ? HMS_MESSAGES : PRINT_ERROR_MESSAGES)[code.toUpperCase()];
   const pinned = typeof entry === "string" ? entry : entry?.[serial.trim().toUpperCase().slice(0, 3)] ?? entry?.["*"];
   return pinned ?? studioDownloadedText(kind, code, serial);
 }

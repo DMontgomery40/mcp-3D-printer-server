@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { EventEmitter } from "node:events";
 import assert from "node:assert/strict";
 import { BambuImplementation, StringSequenceBambuClient as Client } from "../dist/printers/bambu.js";
 
@@ -82,7 +83,6 @@ test("status refreshes publish a request without accumulating ACK listeners", as
 });
 
 test("a socket close alone retires the session even when MQTT never sends a disconnect packet", async t => {
-  const { EventEmitter } = await import("node:events");
   const { connect, closed } = fixture(t);
   t.mock.method(Client.prototype, "connect", async function () { this.mqttClient = new EventEmitter(); });
   const first = await connect();
@@ -103,6 +103,7 @@ test("a stuck handshake has a deadline and cannot keep the next request waiting"
   let count = 0;
   t.mock.method(Client.prototype, "connect", async function () {
     if (count++ === 0) {
+      this.mqttClient = new EventEmitter();
       began();
       await new Promise(() => {});
     }
@@ -165,7 +166,6 @@ test("an interrupted status request cannot return a retired client's cached job 
 
 // Use the dependency's actual report parser, faking only the MQTT transport.
 async function subscribeFixture(t) {
-  const { EventEmitter } = await import("node:events");
   const { impl, connect, closed } = fixture(t);
   let subscribed;
   const waiting = new Promise(resolve => { subscribed = resolve; });
@@ -207,7 +207,6 @@ test("one accepted subscription delivers each report once and isolates malformed
 });
 
 test("a silent socket close fails an in-flight fresh status read and releases its listeners", async t => {
-  const { EventEmitter } = await import("node:events");
   const { readFreshPrinterStatus } = await import("../dist/safety/printer-state.js");
   const { connect } = fixture(t);
   t.mock.method(Client.prototype, "connect", async function () { this.mqttClient = new EventEmitter(); });
@@ -219,4 +218,51 @@ test("a silent socket close fails an in-flight fresh status read and releases it
   await assert.rejects(result, /disconnected/i);
   assert.equal(printer.listenerCount("rawMessage"), before);
   assert.notEqual(await connect(), printer);
+});
+
+test("a stale refresh returns the matching new status rather than the previous layer", async t => {
+  const { impl, connect } = fixture(t);
+  const printer = await connect();
+  const old = Date.now() - 310_000;
+  Object.assign(printer.data, { gcode_state: "RUNNING", layer_num: 4 });
+  const now = t.mock.method(Date, "now", () => old);
+  printer.emit("printer:dataUpdate", printer.data, printer.data);
+  now.mock.restore();
+  t.mock.method(printer, "publish", async () => {
+    setImmediate(() => {
+      printer.data.layer_num = 9;
+      printer.emit("printer:dataUpdate", printer.data, { command: "push_status", layer_num: 9 });
+    });
+  });
+  const result = await impl.getStatus("127.0.0.1", "8883", "01PTEST:test", true);
+  assert.equal(result.print.currentLayer, 9);
+  assert.ok(Date.parse(result.observedAt) > old);
+});
+
+test("progress resolves the selected printer rather than the default model for hidden notices", async t => {
+  const { CounterpartService } = await import("../dist/counterpart/service.js");
+  const { impl } = fixture(t);
+  const target = { type: "bambu", host: "127.0.0.1", port: "8883", apiKey: "20PTEST:test" };
+  const service = new CounterpartService(() => impl, {}, { name: "test", version: "0" });
+  impl.flightRecords.sample = async () => {};
+  const raw = { gcode_state: "IDLE", hms: [{ attr: 0x05000600, code: 0x00020070 }] };
+  impl.getStatus = async () => ({ connected: true, raw });
+  const previous = process.env.BAMBU_MODEL;
+  t.after(() => { if (previous === undefined) delete process.env.BAMBU_MODEL; else process.env.BAMBU_MODEL = previous; });
+  process.env.BAMBU_MODEL = "p1s";
+  assert.equal((await service.printProgress(target)).problems[0].severity, "info");
+  raw.model = "P1S";
+  assert.equal((await service.printProgress(target)).problems[0].severity, "error");
+});
+
+test("shutdown does not call disconnect on a handshake that never allocated a socket", async t => {
+  const { connect, impl, closed } = fixture(t);
+  let started;
+  const entering = new Promise(resolve => { started = resolve; });
+  t.mock.method(Client.prototype, "connect", () => { started(); return new Promise(() => {}); });
+  const opening = assert.rejects(connect(), /closed/);
+  await entering;
+  await impl.disconnectAll();
+  await opening;
+  assert.deepEqual(closed, []);
 });

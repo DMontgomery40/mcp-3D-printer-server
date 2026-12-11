@@ -417,6 +417,7 @@ export abstract class GenericPrinterImplementation extends PrinterImplementation
     this.assertReady(rechecked, "print");
     assertActive();
 
+    options.signal?.throwIfAborted();
     const summary = {
       status: "success",
       printRequested: true,
@@ -450,9 +451,11 @@ export abstract class GenericPrinterImplementation extends PrinterImplementation
       throw new Error(`${this.printerLabel} did not confirm the upload of ${remoteName}; the print was not started.`);
     }
     // Uploads can be long. Recheck state before the start command.
+    options.signal?.throwIfAborted();
     const dispatch = await this.readPrinterState(host, port, apiKey);
     this.assertReady(dispatch, "print");
     assertActive();
+    options.signal?.throwIfAborted();
     this.flightRecords.begin(this.operationKey(host,port),flight);
     markPrintCommandSent();
     const response = await this.rawStartJob(host, port, apiKey, remoteName);

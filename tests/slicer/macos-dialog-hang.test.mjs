@@ -30,7 +30,7 @@ async function slice(home, tempDir) {
     command: process.execPath, args: [path.join(ROOT, "dist/index.js")], cwd: tempDir, stderr: "pipe",
     env: { PATH: process.env.PATH, HOME: process.env.HOME, MCP_TRANSPORT: "stdio", PRINTER_TYPE: "octoprint", PRINTER_HOST: "127.0.0.1",
       SLICER_TYPE: "bambustudio", SLICER_PATH: STUDIO, SLICER_PROFILE: "", FILAMENT_PROFILE: "", SLICER_FILAMENT_PROFILE: "", BAMBU_MODEL: "",
-      BAMBU_PROFILES_ROOT: "", BAMBU_SLICER_PROFILE_DIRS: "", BAMBU_TEMPLATE_3MF_PATH: "", TEMP_DIR: tempDir, SLICE_CACHE: "off",
+      BAMBU_PROFILES_ROOT: "", BAMBU_SLICER_PROFILE_DIRS: "", BAMBU_TEMPLATE_3MF_PATH: "", TEMP_DIR: tempDir, TMPDIR: tempDir, SLICE_CACHE: "off",
       ...(home ? { CFFIXED_USER_HOME: home } : {}) },
   });
   transport.stderr?.on("data", chunk => { stderr += chunk; });

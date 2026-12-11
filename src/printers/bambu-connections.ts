@@ -103,7 +103,7 @@ export abstract class BambuConnections {
 
     const client = create();
     let active = true;
-    let started = false;
+    const transport = client as unknown as { mqttClient?: NodeJS.EventEmitter };
     let rejectClosed!: (error: Error) => void;
     const closed = new Promise<never>((_, reject) => { rejectClosed = reject; });
     const retire = async (error = new Error("Printer connection closed."), disconnect = true) => {
@@ -114,7 +114,8 @@ export abstract class BambuConnections {
       this.printers.delete(key);
       this.clearReports(key);
       rejectClosed(error);
-      if (disconnect && started) {
+      // bambu-node awaits mqttClient?.end(..., resolve) forever with no socket.
+      if (disconnect && transport.mqttClient) {
         try { await client.disconnect(true); } catch { /* the connection is already retired */ }
       }
     };
@@ -125,12 +126,10 @@ export abstract class BambuConnections {
     // Register before connecting, even if connect() emits an error synchronously.
     const open = async () => {
       if (!active) throw new Error("Printer connection closed.");
-      started = true;
       const handshake = client.connect();
       // With automatic reconnect disabled MQTT.js can close without emitting
       // "offline" or receiving a DISCONNECT packet (e.g. Wi-Fi goes away).
-      const mqtt = (client as unknown as { mqttClient?: NodeJS.EventEmitter }).mqttClient;
-      mqtt?.once("close", () => {
+      transport.mqttClient?.once("close", () => {
         // A socket can disappear without an MQTT DISCONNECT. Notify in-flight
         // fresh reads as well as retiring the cached client and its reports.
         if (active) client.emit("client:disconnect", false);

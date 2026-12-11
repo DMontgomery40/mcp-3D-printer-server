@@ -396,7 +396,7 @@ export function mapBambu(raw: any, observedAt: string, options: {
   if (printError !== 0 && printError !== BAMBU_CANCEL_ERROR) {
     problems.push({ code: hex(printError, 8), severity: "error", message: options.messageFor?.("error", hex(printError, 8)) ?? `Printer error ${hex(printError, 8)}` });
   }
-  const model = String(options.model ?? raw.model ?? "").trim().toLowerCase();
+  const model = (options.model?.trim() || String(raw.model ?? "").trim()).toLowerCase();
   const seen = new Set<string>();
   for (const reported of Array.isArray(raw.hms) ? raw.hms : []) {
     const entry = hmsCode(reported);

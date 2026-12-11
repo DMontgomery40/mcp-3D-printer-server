@@ -189,7 +189,9 @@ export class CounterpartService {
       const serial = target.apiKey.split(":")[0];
       const progress = mapBambu(status?.raw, status?.observedAt ?? new Date().toISOString(), {
         connected: status?.connected === true,
-        model: process.env.BAMBU_MODEL, serial,
+        // A status query can target a different printer from the default.
+        // Use the report first. A serial prefix is a display hint only.
+        model: status?.raw?.model?.trim?.() || modelFromSerial(serial), serial,
         messageFor: (kind, code) => studioMessage(kind, code, serial),
       });
       const physical = this.bambu(target).flightRecords.physicalForReport(

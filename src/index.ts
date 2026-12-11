@@ -3255,7 +3255,7 @@ class ThreeDPrinterMCPServer {
             if (args.print !== undefined && typeof args.print !== "boolean") {
               throw new Error("print must be a boolean.");
             }
-            const uploadOptions: PrintSafetyOptions = { material: optionalMaterialArg(args?.material) };
+            const uploadOptions: PrintSafetyOptions = { signal: extra.signal, material: optionalMaterialArg(args?.material) };
             if (type.toLowerCase() === "bambu" && args.print === true) {
               uploadOptions.bambuModel = await this.resolveBambuModel(args?.bambu_model as string | undefined);
             }
@@ -3274,7 +3274,7 @@ class ThreeDPrinterMCPServer {
             if (!args?.filename) {
               throw new Error("Missing required parameter: filename");
             }
-            const startOptions: PrintSafetyOptions = { material: optionalMaterialArg(args?.material) };
+            const startOptions: PrintSafetyOptions = { signal: extra.signal, material: optionalMaterialArg(args?.material) };
             if (type.toLowerCase() === "bambu") {
               startOptions.bambuModel = await this.resolveBambuModel(args?.bambu_model as string | undefined);
             }
@@ -3512,6 +3512,7 @@ class ThreeDPrinterMCPServer {
                     ? Boolean(args.vibration_calibration)
                     : undefined,
                 layerInspect: args?.layer_inspect !== undefined ? Boolean(args.layer_inspect) : undefined,
+                signal: extra.signal,
                 onUploadProgress: reportUpload,
                 timelapse: args?.timelapse !== undefined ? Boolean(args.timelapse) : undefined,
               });
@@ -3536,7 +3537,7 @@ class ThreeDPrinterMCPServer {
               filename,
               gcodePath,
               true, // Start printing immediately
-              { bambuModel: processModel, material: processMaterial, expectedPeaks }
+              { bambuModel: processModel, material: processMaterial, expectedPeaks, signal: extra.signal }
             );
 
             result = {
@@ -3893,6 +3894,7 @@ class ThreeDPrinterMCPServer {
                     filePath: threeMFPath,
                     plateIndex: printPlate,
                     ...printOptions, // Spread the final options
+                    signal: extra.signal,
                     onUploadProgress: reportUpload,
                 });
                 // Report what the printer did, not merely that a command was published.

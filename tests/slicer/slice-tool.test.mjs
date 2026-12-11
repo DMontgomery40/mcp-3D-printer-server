@@ -1030,7 +1030,8 @@ test("optional: installed BambuStudio slices P1S 0.4 into a 3MF with P1S plate G
   const root = await trackedMkdtemp(path.join(os.tmpdir(), "real-bambustudio-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const install = { root, executable: REAL_BAMBU_STUDIO };
-  const { call } = await startServer(t, install);
+  // Studio puts backup data in TMPDIR/bamboo_model even for a clean slice.
+  const { call } = await startServer(t, install, { TMPDIR: root });
   const result = await call("slice_stl", { stl_path: SAMPLE_STL, bambu_model: "p1s", nozzle_diameter: "0.4" });
   if (result.isError && /Printer profile .* was not found/.test(text(result))) {
     t.skip("Installed BambuStudio profiles do not include the P1S 0.4 preset");

@@ -1234,16 +1234,20 @@ export class STLManipulator extends EventEmitter {
       throw new Error('Pausing at a layer works on one plate at a time. Choose the plate with slice_plate.');
     }
     // The map replaces the project's own entries for this plate, so they are merged in.
+    if (signal?.aborted) throw cancelledSlice(slicerType, slicerPath);
     const project = threeMf ? await readProjectCustomGcodes(stlFilePath, plate) : undefined;
     const customGcodesFile = path.join(this.tempDir, `custom-gcodes-${crypto.randomUUID()}.json`);
     try {
       if (progressCallback) progressCallback(10, `Finding layer heights for the pause before layer ${layers.join(", ")}`);
       const plain = await once({ ...bambuOptions, pauseAtLayers: undefined, customGcodesFile: undefined });
+      if (signal?.aborted) throw cancelledSlice(slicerType, slicerPath);
       const plainGcode = await readPlateGcode(plain.path, plate);
       if (!plainGcode) throw new Error('The slicer wrote no plate G-code, so the pause layers cannot be placed.');
       const tops = layerTops(plainGcode);
       await fs.promises.writeFile(customGcodesFile, JSON.stringify(customGcodesWithPauses(tops, layers, project)));
+      if (signal?.aborted) throw cancelledSlice(slicerType, slicerPath);
       const result = await once({ ...bambuOptions, customGcodesFile });
+      if (signal?.aborted) throw cancelledSlice(slicerType, slicerPath);
       const gcode = await readPlateGcode(result.path, plate);
       const placed = gcode ? pausedLayers(gcode, machinePauseGcode(gcode)) : [];
       const missing = layers.filter(layer => !placed.includes(layer));
