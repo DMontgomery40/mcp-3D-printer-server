@@ -74,8 +74,11 @@ test("status refreshes publish a request without accumulating ACK listeners", as
   const frames = [];
   t.mock.method(printer, "publish", async frame => {
     frames.push(frame);
-    queueMicrotask(() => printer.emit("rawMessage", "device/01PTEST/report",
-      Buffer.from(JSON.stringify({ print: { command: "push_status", sequence_id: frame.pushing.sequence_id } }))));
+    queueMicrotask(() => {
+      const print = { command: "push_status", sequence_id: frame.pushing.sequence_id, gcode_state: "IDLE" };
+      printer.emit("rawMessage", "device/01PTEST/report", Buffer.from(JSON.stringify({ print })));
+      printer.emit("printer:dataUpdate", printer.data, print);
+    });
   });
   for (let i = 0; i < 3; i++) await impl.getStatus("127.0.0.1", "", "01PTEST:test");
   assert.equal(frames.length, 3);
@@ -220,7 +223,8 @@ test("a silent socket close fails an in-flight fresh status read and releases it
   assert.notEqual(await connect(), printer);
 });
 
-test("a stale refresh returns the matching new status rather than the previous layer", async t => {
+for (const stream of [true, false])
+test("simultaneous " + (stream ? "progress" : "direct") + " reads wait for one refreshed layer", async t => {
   const { impl, connect } = fixture(t);
   const printer = await connect();
   const old = Date.now() - 310_000;
@@ -228,14 +232,19 @@ test("a stale refresh returns the matching new status rather than the previous l
   const now = t.mock.method(Date, "now", () => old);
   printer.emit("printer:dataUpdate", printer.data, printer.data);
   now.mock.restore();
+  let requests = 0;
   t.mock.method(printer, "publish", async () => {
+    requests++;
     setImmediate(() => {
       printer.data.layer_num = 9;
       printer.emit("printer:dataUpdate", printer.data, { command: "push_status", layer_num: 9 });
     });
   });
-  const result = await impl.getStatus("127.0.0.1", "8883", "01PTEST:test", true);
+  const read = () => impl.getStatus("127.0.0.1", "8883", "01PTEST:test", stream);
+  const [result, concurrent] = await Promise.all([read(), read()]);
   assert.equal(result.print.currentLayer, 9);
+  assert.equal(concurrent.print.currentLayer, 9);
+  assert.equal(requests, 1);
   assert.ok(Date.parse(result.observedAt) > old);
 });
 

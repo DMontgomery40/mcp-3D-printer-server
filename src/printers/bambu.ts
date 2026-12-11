@@ -264,14 +264,45 @@ class BambuClientStore extends BambuConnections {
 
   /** The job each printer's last merged report described (report-merge.ts). */
   private jobIdentities: Map<string, Record<string, any>> = new Map();
-  private readonly reports = new Map<string, number>();
+  // Compare receipt objects, not clock values. Two pushes can land in the same millisecond.
+  private readonly reports = new Map<string, { at: number }>();
+  private readonly statusReads = new WeakMap<BambuClient, Promise<void>>();
   private readonly refreshes = new Map<string, number>();
 
-  observedAt(key: string): number | undefined { return this.reports.get(key); }
+  observedAt(key: string): number | undefined { return this.reports.get(key)?.at; }
+
+  /** Direct status reads and stale progress polls share one refresh on the same socket. */
+  async readStatus(printer: BambuClient, key: string, preferStream: boolean): Promise<void> {
+    const pending = this.statusReads.get(printer);
+    if (pending) return pending;
+    if (preferStream && printer.data?.gcode_state && !this.needsRefresh(key)) return;
+    const read = this.refreshStatus(printer, key);
+    this.statusReads.set(printer, read);
+    try { await read; }
+    finally { this.statusReads.delete(printer); }
+  }
+
+  private async refreshStatus(printer: BambuClient, key: string): Promise<void> {
+    const previous = this.reports.get(key);
+    try {
+      // PushAll replies on the report topic. executeCommand leaks a listener per call.
+      await requestStatusUpdate(printer);
+    } catch (error) {
+      console.warn("PushAllCommand failed, continuing with cached status", error);
+    }
+    // Wait through sparse hello packets and a cached layer. Preserve the
+    // original timestamp if no new status arrives before the deadline.
+    const deadline = performance.now() + 1500;
+    while ((typeof printer.data?.gcode_state !== "string" || this.reports.get(key) === previous)
+        && performance.now() < deadline) {
+      this.assertCurrent(printer);
+      await sleep(50);
+    }
+  }
 
   /** A P1 can lag under frequent pushall requests. Use the stream while it is current. */
-  needsRefresh(key: string): boolean {
-    const last = this.reports.get(key);
+  private needsRefresh(key: string): boolean {
+    const last = this.observedAt(key);
     if (last === undefined) return true;
     const now = Date.now();
     if (now - Math.max(last, this.refreshes.get(key) ?? 0) <= 300_000) return false;
@@ -285,7 +316,7 @@ class BambuClientStore extends BambuConnections {
    */
   reportMerged(key: string, host: string, serial: string, data: Record<string, any>, changed?: Record<string, any>): void {
     if (!data || !isStatusUpdate(changed ?? data)) return;
-    this.reports.set(key, Date.now());
+    this.reports.set(key, { at: Date.now() });
     if (changed && typeof changed === "object") {
       for (const field of newJobResets(this.jobIdentities.get(key), changed)) delete data[field];
       this.jobIdentities.set(key, jobIdentity(data));
@@ -619,29 +650,7 @@ export class BambuImplementation extends PrinterImplementation {
       const printer = await this.getPrinter(host, serial, token);
 
       const key = getPrinterKey(host, serial, token);
-      const previous = this.printerStore.observedAt(key);
-      const refreshing = preferStream && !!printer.data?.gcode_state && this.printerStore.needsRefresh(key);
-      if (!preferStream || !printer.data?.gcode_state || refreshing) {
-        try {
-          // PushAll replies on the report topic. executeCommand installs a permanent ACK listener per call.
-          await requestStatusUpdate(printer);
-        } catch (error) {
-          console.warn("PushAllCommand failed, continuing with cached status", error);
-        }
-      }
-      this.printerStore.assertCurrent(printer);
-
-      // The first push after connecting can be a sparse hello (model and
-      // modules); the full status follows. Returning before it merges reported
-      // status UNKNOWN, so wait for gcode_state within the same 1.5 s bound.
-      // A stale layer still has a gcode_state. Wait for a real report from
-      // the refresh, preserving the old timestamp if the printer stays quiet.
-      const deadline = performance.now() + 1500;
-      while ((typeof printer.data?.gcode_state !== "string" ||
-        (refreshing && this.printerStore.observedAt(key) === previous)) && performance.now() < deadline) {
-        this.printerStore.assertCurrent(printer);
-        await sleep(50);
-      }
+      await this.printerStore.readStatus(printer, key, preferStream);
 
       // The data-update callback records actual receipt time. Reading this cache
       // must not make an old report eligible for a new layer-bound camera frame.
