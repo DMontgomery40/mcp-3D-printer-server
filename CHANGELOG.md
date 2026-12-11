@@ -1,12 +1,12 @@
 # Changelog
 
-## Unreleased
+## [1.2.92] – 2026-12-11
 
 - Tell the design worker which prompts to load, including when to ask for guidance on fits and flexible parts. This works offline.
 - Show which spool is proposed and which one was selected for a single-colour model. The printer service checks a saved choice against a new report, including the slot, colour, material and filament ID. A changed spool requires a new choice.
 - Show the model label when a Bambu network announcement omits the printer’s name or repeats a firmware code such as C12. Keep distinct names like Workshop P1S.
 - Inspect Bambu Studio plates with a skip-object mask containing text such as `g0` or `g8`. The multi-printer server now accepts the same single base64 mask as the Bambu server. An extra command on that line still stops inspection.
-- Validation uses an existing P1S plate and offline tool tests. No job was sent.
+- Validation uses an existing P1S plate, simulated printer reports and local Bambu Studio slices of black PLA and teal PETG through both MCPs. No print was sent.
 
 ## [1.2.91] – 2026-12-11
 
