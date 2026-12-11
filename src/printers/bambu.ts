@@ -283,6 +283,7 @@ class BambuClientStore extends BambuConnections {
   }
 
   private async refreshStatus(printer: BambuClient, key: string): Promise<void> {
+    const hadState = typeof printer.data?.gcode_state === 'string';
     const previous = this.reports.get(key);
     try {
       // PushAll replies on the report topic. executeCommand leaks a listener per call.
@@ -293,7 +294,9 @@ class BambuClientStore extends BambuConnections {
     // Wait through sparse hello packets and a cached layer. Preserve the
     // original timestamp if no new status arrives before the deadline.
     const deadline = performance.now() + 1500;
-    while ((typeof printer.data?.gcode_state !== "string" || this.reports.get(key) === previous)
+    // The first transition from a sparse hello to a job state is itself
+    // a fresh answer. Only an already populated state needs a new receipt.
+    while ((typeof printer.data?.gcode_state !== "string" || (hadState && this.reports.get(key) === previous))
         && performance.now() < deadline) {
       this.assertCurrent(printer);
       await sleep(50);
