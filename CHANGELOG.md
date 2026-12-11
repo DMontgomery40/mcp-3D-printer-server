@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Inspect Bambu Studio plates with a skip-object mask containing text such as `g0` or `g8`. The multi-printer server now accepts the same single base64 mask as the Bambu server. An extra command on that line still stops inspection.
+- Validation uses an existing P1S plate and offline tool tests. No job was sent.
+
 ## [1.2.91] – 2026-12-11
 
 - Fix Linux CAD setup when the data folder is under `/tmp`. The sandbox now prevents writes beside a job on either temporary filesystem. Python can still create temporary files inside the job.
