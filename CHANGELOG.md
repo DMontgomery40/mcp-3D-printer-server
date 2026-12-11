@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Show the model label when a Bambu network announcement omits the printer’s name or repeats a firmware code such as C12. Keep distinct names like Workshop P1S.
 - Inspect Bambu Studio plates with a skip-object mask containing text such as `g0` or `g8`. The multi-printer server now accepts the same single base64 mask as the Bambu server. An extra command on that line still stops inspection.
 - Validation uses an existing P1S plate and offline tool tests. No job was sent.
 
