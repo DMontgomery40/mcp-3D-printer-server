@@ -186,6 +186,7 @@ test("an unreachable printer reports offline, and PrusaLink without an override 
   for (const type of ["klipper", "octoprint", "prusa"]) {
     const lost = (await call(client, "counterpart_printer_info", { type, port: unusedPort })).structuredContent;
     assert.equal(lost.live, false, type);
+    assert.equal(lost.capabilities.cameraStream, false, type);
   }
   const prusa = await mock(t, [["/api/v1/status", 200, { printer: { state: "IDLE" } }], ["/api/v1/info", 200, { name: "MK4", serial: "SN123" }]]);
   const info = (await call(client, "counterpart_printer_info", { type: "prusa", port: prusa.port })).structuredContent;
@@ -498,6 +499,11 @@ test("configuration-only printer info skips the network, even when a printer is 
   assert.equal(info.live, false);
   assert.equal(info.capabilities.diagnostics, true);
   assert.equal(info.capabilities.partMeshes, true);
+  assert.equal(info.capabilities.cameraStream, false);
+  const configured = await server(t, { PRINTER_TYPE: "prusa", PRINTER_PORT: printer.port,
+    PRINTER_CAMERA_SNAPSHOT_URL: "http://127.0.0.1:" + printer.port + "/still" });
+  const withCamera = (await call(configured.client, "counterpart_printer_info", { configured_only: true })).structuredContent;
+  assert.equal(withCamera.capabilities.cameraStream, await cameraNativeAvailable());
   assert.deepEqual(printer.requests, []);
   const live = (await call(client, "counterpart_printer_info")).structuredContent;
   assert.equal(live.live, true);

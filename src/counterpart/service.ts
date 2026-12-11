@@ -232,7 +232,7 @@ export class CounterpartService {
   }
 
   /** The answer from configuration alone: no printer traffic. */
-  private configuredPrinterInfo(target: PrinterTarget): CounterpartPrinterInfo {
+  private async configuredPrinterInfo(target: PrinterTarget): Promise<CounterpartPrinterInfo> {
     const kind = kindOf(target.type);
     const generic = this.generic(target);
     let identity: PrinterIdentity = {};
@@ -257,6 +257,9 @@ export class CounterpartService {
     if (cadEnabled()) capabilities.cad = CAD_CAPABILITY;
     capabilities.diagnostics = true;
     capabilities.partMeshes = true;
+    // A configured HTTP camera still works when the printer is offline.
+    // Never ask the printer to discover cameras on this path.
+    capabilities.cameraStream = (await this.cameraCandidates(target, true)).length > 0 && await cameraNativeAvailable();
     return compact({
       contract: COUNTERPART_CONTRACT,
       server: this.server,
@@ -437,8 +440,9 @@ export class CounterpartService {
     return JSON.stringify([kindOf(target.type), target.host, target.port, target.type.toLowerCase() === "bambu" ? target.apiKey.split(":")[0] : ""]);
   }
 
-  private async cameraCandidates(target: PrinterTarget): Promise<CameraCandidate[]> {
+  private async cameraCandidates(target: PrinterTarget, configuredOnly = false): Promise<CameraCandidate[]> {
     const override = overrideSnapshotUrl();
+    if (configuredOnly && !override) return [];
     const candidates: CameraCandidate[] = override ? [{url: override, source: "env-override", configured: true, transport: "http-snapshot"}]
       : await this.generic(target)?.cameraCandidates(target.host, target.port, target.apiKey) ?? [];
     // Choose one configured camera; unsupported formats cannot select another camera.
