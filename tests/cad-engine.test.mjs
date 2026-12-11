@@ -74,46 +74,86 @@ test("CAD confinement has no network or home mounts and refuses unsupported host
   await assert.rejects(cadSandbox("win32", roots), /confinement.*unavailable/i);
 });
 
-test("Linux CAD permits job scratch but rejects sibling writes when data is under /tmp", {
-  skip: process.platform !== "linux" && "requires Linux bubblewrap",
-}, async (t) => {
-  const { cadSandbox, runCadProcess } = await import("../dist/cad/process.js");
-  const data = await fs.mkdtemp("/tmp/cad-workspace-");
-  t.after(() => fs.rm(data, { recursive: true, force: true }));
-  const job = path.join(data, "verify-job");
-  const assets = path.join(data, "assets");
-  const scratch = path.join(job, "tmp");
-  const python = "/usr/bin/python3";
-  for (const folder of [assets, scratch, path.join(data, "runtime"), path.join(data, "python")])
-    await fs.mkdir(folder, { recursive: true });
-  const sandbox = await cadSandbox("linux", { data, job, assets, python, readonly: [] });
-  const check = `
+// Resolve paths synchronously, before any async work with the real sandbox.
+function temporaryDataDir(root) {
+  const previous = { XDG_DATA_HOME: process.env.XDG_DATA_HOME, CAD_DATA_DIR: process.env.CAD_DATA_DIR };
+  try {
+    delete process.env.CAD_DATA_DIR;
+    process.env.XDG_DATA_HOME = root;
+    const data = new module.CadEngine({ outputRoots: [root] }).dataDir;
+    assert.equal(path.dirname(path.dirname(data)), root);
+    process.env.CAD_DATA_DIR = data;
+    delete process.env.XDG_DATA_HOME;
+    assert.equal(new module.CadEngine({ outputRoots: [root] }).dataDir, data);
+    return data;
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+for (const setup of [true, false]) {
+  const layout = setup ? "setup data under /tmp" : "a /tmp job with separate data";
+  test(`Linux CAD confines writes to the job with ${layout}`, {
+    skip: process.platform !== "linux" && "requires Linux bubblewrap",
+  }, async (t) => {
+    const { cadSandbox, runCadProcess } = await import("../dist/cad/process.js");
+    const python = "/usr/bin/python3";
+    if (!(await fs.access(python, fs.constants.X_OK).then(() => true, () => false)))
+      return t.skip("requires system Python 3");
+    async function workspace(parent) {
+      const dir = await fs.mkdtemp(path.join(parent, "cad-workspace-"));
+      t.after(() => fs.rm(dir, { recursive: true, force: true }));
+      return dir;
+    }
+    const root = await workspace("/tmp");
+    const data = setup ? temporaryDataDir(root) : await workspace("/var/tmp");
+    const job = setup ? path.join(data, "verify-job") : path.join(root, "run-job");
+    const scratch = path.join(job, "tmp");
+    const assets = path.join(data, "assets");
+    const source = path.join(job, "script.py");
+    const input = path.join(root, "input.stl");
+    for (const folder of [assets, scratch, path.join(data, "runtime"), path.join(data, "python")])
+      await fs.mkdir(folder, { recursive: true });
+    for (const file of [source, input]) await fs.writeFile(file, "original");
+    const sandbox = await cadSandbox("linux", {
+      data, job, assets, python, readonly: [source, input], inputs: [input],
+    });
+    const check = `
 from pathlib import Path
-import errno, tempfile
+import errno, sys, tempfile
 with tempfile.NamedTemporaryFile() as f:
     assert Path(f.name).parent == Path.cwd() / "tmp"
     f.write(b"scratch")
 Path("output").write_text("ok")
-try:
-    Path("../beside").write_text("no")
-except OSError as error:
-    assert error.errno == errno.EROFS, error
-else:
-    raise AssertionError("job parent is writable")
+for file in (Path("script.py"), Path(sys.argv[1])):
+    assert file.read_text() == "original"
+for file in (Path("../beside"), Path(sys.argv[2]), Path("script.py"), Path(sys.argv[1])):
+    try:
+        file.write_text("no")
+    except OSError as error:
+        assert error.errno == errno.EROFS, error
+    else:
+        raise AssertionError(f"{file} is writable")
 `;
-  try {
-    await runCadProcess(sandbox.command, [...sandbox.args, python, "-I", "-c", check], {
-      timeoutMs: 10_000,
-      env: { PATH: process.env.PATH, TMPDIR: scratch },
-    });
-  } catch (error) {
-    if (error.code === "ENOENT" || /bwrap: (Creating new namespace failed|No permissions to create new namespace|setting up uid map)/i.test(error.message))
-      return t.skip("bubblewrap or unprivileged user namespaces unavailable");
-    throw error;
-  }
-  assert.equal(await fs.readFile(path.join(job, "output"), "utf8"), "ok");
-  await assert.rejects(fs.stat(path.join(data, "beside")), { code: "ENOENT" });
-});
+    try {
+      await runCadProcess(sandbox.command, [...sandbox.args, python, "-I", "-c", check, input, root + "-probe"], {
+        timeoutMs: 10_000,
+        env: { PATH: process.env.PATH, TMPDIR: scratch },
+      });
+    } catch (error) {
+      if (error.code === "ENOENT" ||
+          /bwrap: (Creating new namespace failed|No permissions to create new namespace|setting up uid map|(?:Can't mount proc|loopback: Failed RTM_NEWADDR).*Operation not permitted)/i.test(error.message))
+        return t.skip("bubblewrap or unprivileged user namespaces unavailable");
+      throw error;
+    }
+    assert.equal(await fs.readFile(path.join(job, "output"), "utf8"), "ok");
+    for (const file of [source, input]) assert.equal(await fs.readFile(file, "utf8"), "original");
+    await assert.rejects(fs.stat(path.join(job, "..", "beside")), { code: "ENOENT" });
+  });
+}
 
 test("CAD run refuses outputs outside configured roots and symlink escapes before execution", async (t) => {
   const { CadEngine } = await import("../dist/cad-engine.js");
