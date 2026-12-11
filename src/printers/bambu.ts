@@ -271,11 +271,19 @@ class BambuClientStore extends BambuConnections {
 
   observedAt(key: string): number | undefined { return this.reports.get(key)?.at; }
 
+  private hasState(printer: BambuClient): boolean {
+    const state = printer.data?.gcode_state;
+    return typeof state === "string" && !!state.trim();
+  }
+
   /** Direct status reads and stale progress polls share one refresh on the same socket. */
   async readStatus(printer: BambuClient, key: string, preferStream: boolean): Promise<void> {
     const pending = this.statusReads.get(printer);
     if (pending) return pending;
-    if (preferStream && printer.data?.gcode_state && !this.needsRefresh(key)) return;
+    if (preferStream && this.hasState(printer) && !this.needsRefresh(key)) return;
+    // All refreshes count toward the stream cooldown, including a direct
+    // request that a simultaneous progress poll joined.
+    this.refreshes.set(key, Date.now());
     const read = this.refreshStatus(printer, key);
     this.statusReads.set(printer, read);
     try { await read; }
@@ -283,7 +291,7 @@ class BambuClientStore extends BambuConnections {
   }
 
   private async refreshStatus(printer: BambuClient, key: string): Promise<void> {
-    const hadState = typeof printer.data?.gcode_state === 'string';
+    const hadState = this.hasState(printer);
     const previous = this.reports.get(key);
     try {
       // PushAll replies on the report topic. executeCommand leaks a listener per call.
@@ -296,7 +304,7 @@ class BambuClientStore extends BambuConnections {
     const deadline = performance.now() + 1500;
     // The first transition from a sparse hello to a job state is itself
     // a fresh answer. Only an already populated state needs a new receipt.
-    while ((typeof printer.data?.gcode_state !== "string" || (hadState && this.reports.get(key) === previous))
+    while ((!this.hasState(printer) || (hadState && this.reports.get(key) === previous))
         && performance.now() < deadline) {
       this.assertCurrent(printer);
       await sleep(50);
@@ -307,10 +315,7 @@ class BambuClientStore extends BambuConnections {
   private needsRefresh(key: string): boolean {
     const last = this.observedAt(key);
     if (last === undefined) return true;
-    const now = Date.now();
-    if (now - Math.max(last, this.refreshes.get(key) ?? 0) <= 300_000) return false;
-    this.refreshes.set(key, now);
-    return true;
+    return Date.now() - Math.max(last, this.refreshes.get(key) ?? 0) > 300_000;
   }
 
   /**
@@ -664,7 +669,7 @@ export class BambuImplementation extends PrinterImplementation {
       const chamber = packedTemperature(data.device?.ctc?.info?.temp);
 
       return {
-        status: data.gcode_state || "UNKNOWN",
+        status: typeof data.gcode_state === "string" && data.gcode_state.trim() || "UNKNOWN",
         ...(receivedAt !== undefined ? { observedAt: new Date(receivedAt).toISOString() } : {}),
         connected: true,
         temperatures: {

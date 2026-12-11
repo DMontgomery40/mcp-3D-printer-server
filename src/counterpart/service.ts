@@ -13,7 +13,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isAxiosError, type AxiosInstance } from "axios";
 import type { PrinterImplementation } from "../types.js";
-import { GenericPrinterImplementation, type SnapshotCandidate, type CameraCandidate } from "../printers/generic-base.js";
+import { GenericPrinterImplementation, missingIdentityEndpoint, type SnapshotCandidate, type CameraCandidate } from "../printers/generic-base.js";
 import {CameraStreams, cameraNativeAvailable, type FrameOptions} from "./camera-stream.js";
 import {openHttpCameraSource} from "./camera-sources.js";
 import {cameraNumber} from "./camera-tools.js";
@@ -291,7 +291,7 @@ export class CounterpartService {
       identity = await generic.counterpartIdentity(host, port, apiKey).catch(error => {
         // A legacy endpoint can be missing on a reachable printer. Only a
         // response from the device counts as evidence of a live connection.
-        if (!isAxiosError(error) || !error.response) throw error;
+        if (!missingIdentityEndpoint(error)) throw error;
         return {};
       });
       const [layers, pauseResume, camera] = await Promise.all([

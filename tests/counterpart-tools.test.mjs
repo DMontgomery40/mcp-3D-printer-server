@@ -529,3 +529,16 @@ test("the pinned Bambu Studio message is available without any local Studio inst
   const { studioMessage } = await import("../dist/studio-hms-text.js");
   assert.match(studioMessage("error", "0500C010", "20PTEST"), /USB flash drive/i);
 });
+
+test("failed authentication or a proxy failure never becomes a live printer", async t => {
+  let code = 401;
+  const printer = await mock(t, [["/api/settings", () => [code, {}]], ["/api/v1/info", () => [code, {}]]]);
+  const { client } = await server(t, { PRINTER_TYPE: "octoprint", PRINTER_PORT: printer.port,
+    PRINTER_CAMERA_SNAPSHOT_URL: "http://127.0.0.1:" + printer.port + "/still" });
+  for (code of [401, 403, 502, 503, 504]) for (const type of ["octoprint", "prusa"]) {
+    const info = (await call(client, "counterpart_printer_info", { type, port: printer.port })).structuredContent;
+    assert.equal(info.live, false, type + " " + code);
+    assert.equal(info.capabilities.cameraStream, await cameraNativeAvailable());
+  }
+  assert.equal(printer.requests.some(request => request.url === "/still"), false);
+});

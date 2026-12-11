@@ -1,7 +1,7 @@
 import fs from "fs";
 import FormData from "form-data";
 import { isAxiosError } from "axios";
-import { GenericPrinterImplementation, type GenericPrinterState, type HeaterComponent, type SnapshotCandidate, type CameraCandidate } from "./generic-base.js";
+import { GenericPrinterImplementation, missingIdentityEndpoint, type GenericPrinterState, type HeaterComponent, type SnapshotCandidate, type CameraCandidate } from "./generic-base.js";
 import type { CounterpartProblem, CounterpartProgress, PrinterIdentity } from "../counterpart/contract.js";
 import { nonEmptyText } from "../counterpart/contract.js";
 import { mapOctoPrint } from "../counterpart/progress.js";
@@ -243,8 +243,8 @@ export class OctoPrintImplementation extends GenericPrinterImplementation {
       this.apiClient.get(`${octoPrintBaseUrl(host, port)}/api/settings`, { headers }),
     ]);
     if (profileReply.status === "rejected" && settingsReply.status === "rejected") {
-      // Preserve a real HTTP response even if one optional endpoint timed out.
-      throw isAxiosError(profileReply.reason) && profileReply.reason.response ? profileReply.reason : settingsReply.reason;
+      // A missing optional endpoint must not hide a refusal from the other one.
+      throw missingIdentityEndpoint(profileReply.reason) ? settingsReply.reason : profileReply.reason;
     }
     const profiles = profileReply.status === "fulfilled" ? profileReply.value.data : undefined;
     const settings = settingsReply.status === "fulfilled" ? settingsReply.value.data : undefined;

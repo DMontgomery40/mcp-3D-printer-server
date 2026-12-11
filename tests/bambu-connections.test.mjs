@@ -149,7 +149,10 @@ test("Counterpart polls reuse a Bambu push report with its real timestamp and re
   assert.equal(progress.job.progress, 12);
   assert.equal(requests.length, 0);
   now += 310_000;
-  const stale = await service.printProgress(target);
+  // A direct refresh that a progress request joins also owns the cooldown.
+  const [, stale] = await Promise.all([
+    impl.getStatus(target.host, target.port, target.apiKey), service.printProgress(target),
+  ]);
   const again = await service.printProgress(target);
   assert.equal(stale.observedAt, progress.observedAt);
   assert.equal(again.observedAt, progress.observedAt);
@@ -235,6 +238,7 @@ test("simultaneous " + (stream ? "progress" : "direct") + " reads wait for one r
   let requests = 0;
   t.mock.method(printer, "publish", async () => {
     requests++;
+    printer.emit("printer:dataUpdate", printer.data, { command: "pause", result: "success", sequence_id: "42" });
     setImmediate(() => {
       printer.data.layer_num = 9;
       printer.emit("printer:dataUpdate", printer.data, { command: "push_status", layer_num: 9 });
@@ -274,4 +278,19 @@ test("shutdown does not call disconnect on a handshake that never allocated a so
   await impl.disconnectAll();
   await opening;
   assert.deepEqual(closed, []);
+});
+
+test("a blank state in a sparse hello does not finish a status read", async t => {
+  const {impl, connect} = fixture(t);
+  const printer = await connect();
+  t.mock.method(printer, "publish", async () => {
+    printer.data.gcode_state = "";
+    printer.emit("printer:dataUpdate", printer.data, { command: "push_status", gcode_state: "" });
+    setImmediate(() => {
+      printer.data.gcode_state = "RUNNING";
+      printer.emit("printer:dataUpdate", printer.data, { command: "push_status", gcode_state: "RUNNING" });
+    });
+  });
+  const result = await impl.getStatus("127.0.0.1", "8883", "01PTEST:test");
+  assert.equal(result.status, "RUNNING");
 });

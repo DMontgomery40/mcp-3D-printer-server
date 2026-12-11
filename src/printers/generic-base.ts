@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import type { AxiosInstance } from "axios";
+import { isAxiosError, type AxiosInstance } from "axios";
 import { PrinterImplementation } from "../types.js";
 import { cancelPendingPrinterOperations, withPrinterOperation } from "../safety/artifact.js";
 import { MAX_PRINT_FILE_BYTES } from "../safety/archive.js";
@@ -20,6 +20,11 @@ import {
 } from "../safety/gcode-thermal.js";
 import { markPrintCommandSent } from "../refusal.js";
 import type { CounterpartProgress, FilamentSlot, PrinterIdentity } from "../counterpart/contract.js";
+
+/** Some older printers lack an identity endpoint. Authentication and upstream failures are not evidence of a live printer. */
+export function missingIdentityEndpoint(error: unknown): boolean {
+  return isAxiosError(error) && (error.response?.status === 404 || error.response?.status === 405);
+}
 
 /** A camera snapshot URL as the firmware configures it, before resolution against the printer host. */
 export interface SnapshotCandidate {
@@ -108,7 +113,7 @@ export abstract class GenericPrinterImplementation extends PrinterImplementation
     return progress;
   }
 
-  /** Optional identity fields; failures are ignored by the caller. */
+  /** Optional identity fields. Only a missing legacy endpoint can be ignored. */
   async counterpartIdentity(_host: string, _port: string, _apiKey: string): Promise<PrinterIdentity> {
     return {};
   }
