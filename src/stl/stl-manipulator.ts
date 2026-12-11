@@ -1187,10 +1187,11 @@ export class STLManipulator extends EventEmitter {
     printerPreset?: string,
     filamentProfile?: string,
     bambuOptions?: BambuSliceOptions,
-    processOverrides?: ProcessOverrides
+    processOverrides?: ProcessOverrides,
+    signal?: AbortSignal
   ): Promise<string> {
     return (await this.sliceSTLWithResult(stlFilePath, slicerType, slicerPath, slicerProfile, progressCallback,
-      printerPreset, filamentProfile, bambuOptions, processOverrides)).path;
+      printerPreset, filamentProfile, bambuOptions, processOverrides, signal)).path;
   }
 
   /**
@@ -1207,10 +1208,12 @@ export class STLManipulator extends EventEmitter {
     printerPreset?: string,
     filamentProfile?: string,
     bambuOptions?: BambuSliceOptions,
-    processOverrides?: ProcessOverrides
+    processOverrides?: ProcessOverrides,
+    signal?: AbortSignal
   ): Promise<SliceOutput> {
+    signal?.throwIfAborted();
     const once = (options?: BambuSliceOptions) => this.sliceSTLOnce(stlFilePath, slicerType, slicerPath,
-      slicerProfile, progressCallback, printerPreset, filamentProfile, options, processOverrides);
+      slicerProfile, progressCallback, printerPreset, filamentProfile, options, processOverrides, signal);
     const layers = bambuOptions?.pauseAtLayers?.length ? bambuOptions.pauseAtLayers : undefined;
     const cli = STLManipulator.usesBambuCliPreparation(slicerType, printerPreset);
     // Without new pauses the CLI keeps the project's own pauses and colour changes itself: it loads a
@@ -1256,8 +1259,10 @@ export class STLManipulator extends EventEmitter {
     printerPreset?: string,
     filamentProfile?: string,
     bambuOptions?: BambuSliceOptions,
-    processOverrides?: ProcessOverrides
+    processOverrides?: ProcessOverrides,
+    signal?: AbortSignal
   ): Promise<SliceOutput> {
+    signal?.throwIfAborted();
     const operationId = this.generateOperationId();
     this.activeOperations.set(operationId, true);
     const bambuCli = STLManipulator.usesBambuCliPreparation(slicerType, printerPreset);
@@ -1437,6 +1442,7 @@ export class STLManipulator extends EventEmitter {
           args,
           timeoutMs: this.resolveSlicerTimeoutMs(),
           slicerType,
+          signal,
           isCancelled: () => !this.activeOperations.get(operationId),
           failureReason: cliOutputDir ? (exitCode) => bambuCliFailureReason(exitCode, cliOutputDir) : undefined,
           env: launch?.env,
@@ -1460,11 +1466,18 @@ export class STLManipulator extends EventEmitter {
           { slicerType, slicerPath, exitCode: 0 }, slicerResult);
       }
 
-      if (!this.activeOperations.get(operationId)) {
-        throw new SlicerError('execution', 'Slicing operation cancelled after process finished', { slicerType, slicerPath });
-      }
+      const checkCancelled = () => {
+        if (signal?.aborted || !this.activeOperations.get(operationId)) {
+          throw new SlicerError('execution', 'Slicing operation cancelled', { slicerType, slicerPath, cancelled: true, timedOut: false });
+        }
+      };
+      checkCancelled();
       // Kept only once its output has passed the checks, and before it moves out of the slicer's folder.
-      const keep = async () => { if (cacheKey && !restored) await keepSlice(cacheKey, cacheRun); };
+      const keep = async () => {
+        checkCancelled();
+        if (cacheKey && !restored) await keepSlice(cacheKey, cacheRun);
+        checkCancelled();
+      };
       try {
         if (bambuExport) {
           if (!fs.existsSync(bambuExport.producedPath)) {

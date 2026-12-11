@@ -282,3 +282,17 @@ test("Bambu: the progress is dropped only when a different job starts without it
     assert.deepEqual(newJobResets(running, update), [], JSON.stringify(update));
   }
 });
+
+test("Bambu progress refuses ambiguous V2 readings and decodes a zero CTC reading", () => {
+  for (const extruder of [
+    { state: 2, info: [{ id: 0, temp: 90 }, { id: 0, temp: 80 }] },
+    { state: 2 ** 32, info: [{ id: 0, temp: 90 }] },
+    { state: 2, info: [{ id: 0, temp: -10 }] },
+  ]) {
+    const raw = { gcode_state: "IDLE", nozzle_temper: 28, nozzle_target_temper: 0, chamber_temper: 42,
+      device: { extruder, ctc: { info: { temp: 50 << 16 } } } };
+    const progress = valid(mapBambu(raw, AT, { connected: true, model: "h2d" }));
+    assert.deepEqual(progress.temps.nozzle, { actual: 28, target: 0 });
+    assert.equal(progress.temps.chamber, 0);
+  }
+});

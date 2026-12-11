@@ -183,6 +183,10 @@ test("an unreachable printer reports offline, and PrusaLink without an override 
   const offline = (await call(client, "counterpart_print_progress", { port: unusedPort })).structuredContent;
   assert.equal(offline.state, "offline");
   assert.deepEqual(offline.problems, []);
+  for (const type of ["klipper", "octoprint", "prusa"]) {
+    const lost = (await call(client, "counterpart_printer_info", { type, port: unusedPort })).structuredContent;
+    assert.equal(lost.live, false, type);
+  }
   const prusa = await mock(t, [["/api/v1/status", 200, { printer: { state: "IDLE" } }], ["/api/v1/info", 200, { name: "MK4", serial: "SN123" }]]);
   const info = (await call(client, "counterpart_printer_info", { type: "prusa", port: prusa.port })).structuredContent;
   assert.deepEqual(info.printer, { kind: "prusa", host: "127.0.0.1", name: "MK4", serial: "SN123" });
@@ -446,4 +450,71 @@ test("counterpart_printer_info advertises counterpart_diagnostics", async (t) =>
   const { client } = await server(t, { PRINTER_TYPE: "bambu", BAMBU_SERIAL: "01PTESTSERIAL", BAMBU_TOKEN: "39af81c2", BAMBU_MODEL: "p1s", PRINTER_HOST: "127.0.0.1" });
   const info = (await call(client, "counterpart_printer_info")).structuredContent;
   assert.equal(info.capabilities.diagnostics, true);
+});
+
+test("Bambu progress reads Studio 2.9 text by printer, keeps warnings visible and falls back to the code", async (t) => {
+  const root = await trackedMkdtemp(path.join(os.tmpdir(), "studio-hms-"));
+  const previous = process.env.BAMBU_STUDIO_CONFIG;
+  t.after(() => {
+    if (previous === undefined) delete process.env.BAMBU_STUDIO_CONFIG;
+    else process.env.BAMBU_STUDIO_CONFIG = previous;
+  });
+  process.env.BAMBU_STUDIO_CONFIG = path.join(root, "BambuStudio.conf");
+  const folder = path.join(root, "hms");
+  for (const subdir of ["cloud", "local", ""]) {
+    await fs.mkdir(path.join(folder, subdir), { recursive: true });
+    await fs.writeFile(path.join(folder, subdir, "hms_en_22E.json"), JSON.stringify({ data: {
+      device_hms: { en: [
+        { ecode: "050002000003000A", intro: subdir || "legacy" },
+        { ecode: "050002000003000B", intro: "" },
+      ] },
+      device_error: { en: [{ ecode: "0500C010", intro: "print problem" }] },
+    } }));
+  }
+  const { BambuImplementation } = await import("../dist/printers/bambu.js");
+  const bambu = new BambuImplementation();
+  bambu.flightRecords.sample = async () => {};
+  bambu.getStatus = async () => ({ connected: true, raw: { gcode_state: "FAILED", print_error: 0x0500c010,
+    hms: [{ attr: 0x05000200, code: 0x0003000A }, { attr: 0x05000200, code: 0x0003000B }] } });
+  const service = new CounterpartService(() => bambu, axios.create(), { name: "test", version: "0" });
+  const read = async (serial = "22ETEST") => (await service.printProgress({
+    type: "bambu", host: "192.0.2.1", port: "8883", apiKey: serial + ":test",
+  })).problems;
+  for (const source of ["cloud", "local", "legacy"]) {
+    const problems = await read();
+    assert.equal(problems[0].message, "print problem");
+    assert.equal(problems[1].message, source);
+    assert.equal(problems[1].severity, "warning");
+    assert.equal(problems[2].message, "HMS 0500_0200_0003_000B");
+    assert.equal((await read("030TEST"))[1].message, "HMS 0500_0200_0003_000A");
+    if (source !== "legacy") await fs.rm(path.join(folder, source, "hms_en_22E.json"));
+  }
+});
+
+test("configuration-only printer info skips the network, even when a printer is reachable (#815)", async t => {
+  const printer = await mock(t, [["/api/v1/info", 200, { name: "MK4", serial: "SN123" }]]);
+  const { client } = await server(t, { PRINTER_TYPE: "prusa", PRINTER_PORT: printer.port });
+  const info = (await call(client, "counterpart_printer_info", { configured_only: true })).structuredContent;
+  assert.equal(info.live, false);
+  assert.equal(info.capabilities.diagnostics, true);
+  assert.equal(info.capabilities.partMeshes, true);
+  assert.deepEqual(printer.requests, []);
+  const live = (await call(client, "counterpart_printer_info")).structuredContent;
+  assert.equal(live.live, true);
+  assert.equal(live.printer.name, "MK4");
+});
+
+test("a failed Bambu connection never becomes live printer info", async () => {
+  const { BambuImplementation } = await import("../dist/printers/bambu.js");
+  const bambu = new BambuImplementation();
+  let requests = 0;
+  bambu.getStatus = async () => { requests++; return { connected: false, status: "error" }; };
+  const service = new CounterpartService(() => bambu, axios.create(), { name: "test", version: "0" });
+  const target = { type: "bambu", host: "192.0.2.1", port: "8883", apiKey: "030TEST:DUMMY" };
+  assert.equal((await service.printerInfo(target, true)).live, false);
+  assert.equal(requests, 0);
+  const info = await service.printerInfo(target);
+  assert.equal(info.live, false);
+  assert.equal(info.printer.serial, "030TEST");
+  assert.equal(requests, 1);
 });

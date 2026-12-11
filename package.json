@@ -1,11 +1,11 @@
 {
     "name": "mcp-3d-printer-server",
     "mcpName": "io.github.DMontgomery40/mcp-3d-printer-server",
-    "version": "1.2.88",
+    "version": "1.2.89",
     "description": "MCP server for connecting Claude with 3D printer management systems",
     "counterpart": {
         "contract": "counterpart/1",
-        "notes": "Refuses or flags a multi-colour slice the printer can't feed, saying how many times it would stop, and makes copies in one colour on a printer without an AMS.",
+        "notes": "Recovers from dropped Bambu connections, reports both nozzles and stops a cancelled slice promptly.",
         "autoUpdate": true
     },
     "main": "dist/index.js",
@@ -107,6 +107,9 @@
         "dist/studio-print-options.js",
         "dist/studio-print-options.d.ts",
         "src/studio-print-options.ts",
+        "dist/studio-hms-text.js",
+        "dist/studio-hms-text.d.ts",
+        "src/studio-hms-text.ts",
         "dist/upload-progress.js",
         "dist/upload-progress.d.ts",
         "src/upload-progress.ts",

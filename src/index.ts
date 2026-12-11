@@ -1161,7 +1161,7 @@ class ThreeDPrinterMCPServer {
   }
 
   /** Shared slice_stl / slice_with_template implementation. */
-  private async runSliceTool(toolName: string, args: Record<string, unknown> | undefined): Promise<SliceOutput> {
+  private async runSliceTool(toolName: string, args: Record<string, unknown> | undefined, signal: AbortSignal): Promise<SliceOutput> {
     if (!args?.stl_path) {
       throw new Error("Missing required parameter: stl_path");
     }
@@ -1244,7 +1244,8 @@ class ThreeDPrinterMCPServer {
       printerPreset,
       filamentProfile,
       options,
-      processOverrides
+      processOverrides,
+      signal
     );
   }
 
@@ -1329,7 +1330,7 @@ class ThreeDPrinterMCPServer {
    * print frame, and the job is recorded for a checked resume.
    */
   private async print3mfViaBambuNetwork(options: {
-    args: Record<string, any>; host: string; serial: string; token: string; threeMFPath: string;
+    args: Record<string, any>; host: string; serial: string; token: string; threeMFPath: string; signal?: AbortSignal;
     model: string; nozzleDiameters?: number[]; bedType: string; connectionType: string;
     ams: { useAMS: boolean; amsMapping?: number[]; amsSlots?: number[] };
     /** The zero-based plate print_3mf validated: inspected and dispatched as the same plate. */
@@ -1457,7 +1458,7 @@ class ThreeDPrinterMCPServer {
           validatePrinterState(dispatchStatus, requirements);
           assertSameTerminalJob(initialStatus, dispatchStatus, model);
         },
-        assertDispatchAllowed: (method: string) => { if (method === bridgeMethod || method === cloudFallbackMethod) { assertActive(); bambu.recordFlightDispatch(devIp,devId,remoteFileName,requirements,resumeFile); markPrintCommandSent(); } },
+        assertDispatchAllowed: (method: string) => { if (method === bridgeMethod || method === cloudFallbackMethod) { options.signal?.throwIfAborted(); assertActive(); bambu.recordFlightDispatch(devIp,devId,remoteFileName,requirements,resumeFile); markPrintCommandSent(); } },
         onDispatched: (method: string) => { if (method === bridgeMethod || method === cloudFallbackMethod) retainForDispatchedUpload(); },
       };
       let jobUpdates: BridgeJobUpdate[] = [];
@@ -1669,7 +1670,7 @@ class ThreeDPrinterMCPServer {
           },
           {
             name: "list_printer_files",
-            description: "List files available on the 3D printer",
+            description: "List files available on the 3D printer. Bambu reports absent folders in missingDirectories and includes SD root files as /<name> on H2, A1 and A1 mini.",
             inputSchema: {
               type: "object",
               properties: {
@@ -1854,7 +1855,9 @@ class ThreeDPrinterMCPServer {
           {
             name: "counterpart_printer_info",
             description: "Describe this printer for the counterpart/1 contract: server name and version, printer kind and identity, and which features work (progress, layers, camera, filaments, pause, resume, cancel, print_3mf, G-code), detected from the firmware. Read-only.",
-            inputSchema: { type: "object", properties: { ...PRINTER_TARGET_PROPERTIES } },
+            inputSchema: { type: "object", properties: { ...PRINTER_TARGET_PROPERTIES,
+              configured_only: { type: "boolean", description: "Return configuration and installed features immediately, without contacting the printer. The result has live=false." },
+            } },
             outputSchema: PRINTER_INFO_OUTPUT_SCHEMA,
           },
           {
@@ -3011,7 +3014,7 @@ class ThreeDPrinterMCPServer {
           case "camera_stream_stop":
             return structured(this.counterpart.cameraStreamStop(target));
           case "counterpart_printer_info":
-            return structured(await this.counterpart.printerInfo(target));
+            return structured(await this.counterpart.printerInfo(target, args?.configured_only === true));
 
           case "counterpart_print_assess":
             return flightRecordResult(this.counterpart.assessPrintRecord(target,visualSubmission(args)));
@@ -3317,7 +3320,7 @@ class ThreeDPrinterMCPServer {
             break;
             
           case "slice_stl": {
-            const sliced = await this.runSliceTool("slice_stl", args as Record<string, unknown> | undefined);
+            const sliced = await this.runSliceTool("slice_stl", args as Record<string, unknown> | undefined, extra.signal);
             // The text stays the sliced file's path; slicer_result is the slicer's own result.json, verbatim, and
             // slicer_report its verdict and words, so clients don't read the slicer's format. A warning about floating
             // regions comes with where they are and the rule that bounds chasing it (scan-to-make #859).
@@ -3346,7 +3349,7 @@ class ThreeDPrinterMCPServer {
             if (!args?.template_name || !String(args.template_name).trim()) {
               throw new Error("Missing required parameter: template_name");
             }
-            result = (await this.runSliceTool("slice_with_template", args as Record<string, unknown> | undefined)).path;
+            result = (await this.runSliceTool("slice_with_template", args as Record<string, unknown> | undefined, extra.signal)).path;
             break;
 
           case "list_templates":
@@ -3460,7 +3463,9 @@ class ThreeDPrinterMCPServer {
                     bedType: resolveBedType(args?.bed_type as string | undefined),
                     ...(resolveNozzleType(args?.nozzle_type) ? { nozzleType: resolveNozzleType(args?.nozzle_type) } : {}),
                   }
-                : undefined
+                : undefined,
+              undefined, // processOverrides
+              extra.signal
             );
 
             if (type.toLowerCase() === 'bambu' && gcodePath.toLowerCase().endsWith(".3mf")) {
@@ -3489,6 +3494,7 @@ class ThreeDPrinterMCPServer {
                 processModel
               );
 
+              extra.signal.throwIfAborted();
               result = await factoryImplementation.print3mf(host, bambuSerial, bambuToken, {
                 projectName: path.basename(gcodePath).replace(/\.3mf$/i, ''),
                 filePath: gcodePath,
@@ -3524,6 +3530,7 @@ class ThreeDPrinterMCPServer {
             // match, and reads fresh printer state.
             // A mismatch refuses before upload; nothing is only logged.
             const filename = path.basename(gcodePath);
+            extra.signal.throwIfAborted();
             const printResult = await this.uploadGcode(
               host, port, type, apiKey, bambuSerial, bambuToken,
               filename,
@@ -3800,7 +3807,9 @@ class ThreeDPrinterMCPServer {
                   printPreset,
                   filamentProfile || undefined,
                   // Slice for the plate and nozzle the print will be checked against.
-                  { bedType: printBedType, slicePlate: printPlate + 1, ...(pauseLayers ? { pauseAtLayers: pauseLayers } : {}), ...(resolveNozzleType(args?.nozzle_type) ? { nozzleType: resolveNozzleType(args?.nozzle_type) } : {}) }
+                  { bedType: printBedType, slicePlate: printPlate + 1, ...(pauseLayers ? { pauseAtLayers: pauseLayers } : {}), ...(resolveNozzleType(args?.nozzle_type) ? { nozzleType: resolveNozzleType(args?.nozzle_type) } : {}) },
+                  undefined, // processOverrides
+                  extra.signal
                 );
                 console.error("Auto-sliced to: " + threeMFPath);
               } catch (sliceErr: any) {
@@ -3863,9 +3872,10 @@ class ThreeDPrinterMCPServer {
                 throw new Error(`Failed during 3MF processing: ${(error as Error).message}`);
             }
                 
+            extra.signal.throwIfAborted();
             if (printConnection.mode === "bambu_network") {
               result = await this.print3mfViaBambuNetwork({
-                args: args as Record<string, any>, host, serial: bambuSerial, token: bambuToken, threeMFPath,
+                args: args as Record<string, any>, host, serial: bambuSerial, token: bambuToken, threeMFPath, signal: extra.signal,
                 model: printModel, nozzleDiameters: requestedPrintNozzles, bedType: printBedType,
                 connectionType: printConnection.type, plateIndex: printPlate,
                 ams: { useAMS: printOptions.useAMS, amsMapping: printOptions.amsMapping, amsSlots: printOptions.amsSlots },
@@ -4109,6 +4119,20 @@ class ThreeDPrinterMCPServer {
 
   // Delegating methods to printer implementations
   
+  /** Scope read defaults identically for resource URIs and tool calls. */
+  private printerReadTarget(host: string, port: string, type: string, apiKey?: string, bambuSerial?: string, bambuToken?: string) {
+    const implementation = this.printerFactory.getImplementation(type);
+    if (type.toLowerCase() === "bambu") {
+      const sameHost = isConfiguredDefaultHost(host, DEFAULT_HOST);
+      const serial = bambuSerial ?? (sameHost ? DEFAULT_BAMBU_SERIAL : "");
+      const token = bambuToken ?? (sameHost ? DEFAULT_BAMBU_TOKEN : "");
+      const model = sameHost && serial === DEFAULT_BAMBU_SERIAL ? DEFAULT_BAMBU_MODEL : undefined;
+      return { implementation, key: `${serial}:${token}`, model };
+    }
+    const sameTarget = isConfiguredDefaultTarget(host, port, DEFAULT_HOST, DEFAULT_PORT);
+    return { implementation, key: apiKey ?? (sameTarget ? DEFAULT_API_KEY : ""), model: undefined };
+  }
+
   async getPrinterStatus(
     host: string, 
     port = DEFAULT_PORT, 
@@ -4117,19 +4141,8 @@ class ThreeDPrinterMCPServer {
     bambuSerial?: string,
     bambuToken?: string
   ) {
-    const implementation = this.printerFactory.getImplementation(type);
-    const sameHost = isConfiguredDefaultHost(host, DEFAULT_HOST);
-    const sameHttpTarget = isConfiguredDefaultTarget(host, port, DEFAULT_HOST, DEFAULT_PORT);
-    const resolvedApiKey = apiKey ?? (sameHttpTarget ? DEFAULT_API_KEY : "");
-    const resolvedSerial = bambuSerial ?? (sameHost ? DEFAULT_BAMBU_SERIAL : "");
-    const resolvedToken = bambuToken ?? (sameHost ? DEFAULT_BAMBU_TOKEN : "");
-    
-    if (type.toLowerCase() === "bambu") {
-      const bambuApiKey = `${resolvedSerial}:${resolvedToken}`;
-      return implementation.getStatus(host, port, bambuApiKey);
-    }
-    
-    return implementation.getStatus(host, port, resolvedApiKey);
+    const { implementation, key } = this.printerReadTarget(host, port, type, apiKey, bambuSerial, bambuToken);
+    return implementation.getStatus(host, port, key);
   }
 
   async getPrinterFiles(
@@ -4140,19 +4153,9 @@ class ThreeDPrinterMCPServer {
     bambuSerial?: string,
     bambuToken?: string
   ) {
-    const implementation = this.printerFactory.getImplementation(type);
-    const sameHost = isConfiguredDefaultHost(host, DEFAULT_HOST);
-    const sameHttpTarget = isConfiguredDefaultTarget(host, port, DEFAULT_HOST, DEFAULT_PORT);
-    const resolvedApiKey = apiKey ?? (sameHttpTarget ? DEFAULT_API_KEY : "");
-    const resolvedSerial = bambuSerial ?? (sameHost ? DEFAULT_BAMBU_SERIAL : "");
-    const resolvedToken = bambuToken ?? (sameHost ? DEFAULT_BAMBU_TOKEN : "");
-    
-    if (type.toLowerCase() === "bambu") {
-      const bambuApiKey = `${resolvedSerial}:${resolvedToken}`;
-      return implementation.getFiles(host, port, bambuApiKey);
-    }
-    
-    return implementation.getFiles(host, port, resolvedApiKey);
+    const { implementation, key, model } = this.printerReadTarget(host, port, type, apiKey, bambuSerial, bambuToken);
+    if (implementation instanceof BambuImplementation) return implementation.getFiles(host, port, key, model);
+    return implementation.getFiles(host, port, key);
   }
 
   async getPrinterFile(
@@ -4164,19 +4167,9 @@ class ThreeDPrinterMCPServer {
     bambuSerial?: string,
     bambuToken?: string
   ) {
-    const implementation = this.printerFactory.getImplementation(type);
-    const sameHost = isConfiguredDefaultHost(host, DEFAULT_HOST);
-    const sameHttpTarget = isConfiguredDefaultTarget(host, port, DEFAULT_HOST, DEFAULT_PORT);
-    const resolvedApiKey = apiKey ?? (sameHttpTarget ? DEFAULT_API_KEY : "");
-    const resolvedSerial = bambuSerial ?? (sameHost ? DEFAULT_BAMBU_SERIAL : "");
-    const resolvedToken = bambuToken ?? (sameHost ? DEFAULT_BAMBU_TOKEN : "");
-    
-    if (type.toLowerCase() === "bambu") {
-      const bambuApiKey = `${resolvedSerial}:${resolvedToken}`;
-      return implementation.getFile(host, port, bambuApiKey, filename);
-    }
-    
-    return implementation.getFile(host, port, resolvedApiKey, filename);
+    const { implementation, key, model } = this.printerReadTarget(host, port, type, apiKey, bambuSerial, bambuToken);
+    if (implementation instanceof BambuImplementation) return implementation.getFile(host, port, key, filename, model);
+    return implementation.getFile(host, port, key, filename);
   }
 
   async uploadGcode(

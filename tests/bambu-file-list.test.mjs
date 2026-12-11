@@ -54,3 +54,15 @@ for (const prefix of ['093','094','31B','239','039','030']) test(`root files are
   assert.deepEqual(await printer.getFile('mock','990',key,'/root.gcode'),{name:'/root.gcode',exists:true});
   assert.deepEqual(await printer.getFile('mock','990',key,'root.gcode'),{name:'cache/root.gcode',exists:true});
 });
+
+test("A1 mini configured by model lists and finds SD root files even with an unknown serial prefix", async t => {
+  ftp(t, { "/": [dir("CACHE"), file("part.3mf")], "/CACHE": [file("other.3mf")], "/cache": [file("other.3mf")] });
+  const printer = new BambuImplementation();
+  const target = ["mock", "990", "NEWTEST:CODE"];
+  const result = await printer.getFiles(...target, "a1mini");
+  assert.deepEqual(result.files, ["/part.3mf", "cache/other.3mf"]);
+  assert.deepEqual(result.missingDirectories, ["timelapse", "logs"]);
+  assert.deepEqual(await printer.getFile(...target, "/part.3mf", "a1mini"), { name: "/part.3mf", exists: true });
+  assert.deepEqual(await printer.getFile(...target, "part.3mf", "a1mini"), { name: "cache/part.3mf", exists: false });
+  assert.deepEqual((await printer.getFiles("mock", "990", "01PTEST:CODE", "a1mini")).files, ["cache/other.3mf"]);
+});

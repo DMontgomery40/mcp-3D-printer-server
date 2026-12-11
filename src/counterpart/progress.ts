@@ -4,6 +4,7 @@
  * Sources are cited per mapper; rows marked "simulator" were also checked
  * against a running instance (see CHANGELOG evidence notes).
  */
+import { activeExtruder, packedTemperature, unsigned32 } from "../printers/extruders.js";
 import {
   type CounterpartJob,
   type CounterpartProblem,
@@ -375,7 +376,11 @@ export function bambuHmsSeverity(code: number): ProblemSeverity {
   }
 }
 
-export function mapBambu(raw: any, observedAt: string, options: { connected: boolean; model?: string }): CounterpartProgress {
+export function mapBambu(raw: any, observedAt: string, options: {
+  connected: boolean;
+  model?: string;
+  messageFor?: (kind: "hms" | "error", code: string) => string | undefined;
+}): CounterpartProgress {
   if (!options.connected || !raw || typeof raw !== "object") return progressResult(observedAt, "offline", { problems: [] });
   const gcodeState = typeof raw.gcode_state === "string" ? raw.gcode_state.toUpperCase() : "";
   const printError = bambuCode(raw.print_error) ?? 0;
@@ -387,7 +392,7 @@ export function mapBambu(raw: any, observedAt: string, options: { connected: boo
   const state: ProgressState = cancelled ? "cancelled" : states[gcodeState] ?? "busy";
   const problems: CounterpartProblem[] = [];
   if (printError !== 0 && printError !== BAMBU_CANCEL_ERROR) {
-    problems.push({ code: hex(printError, 8), severity: "error", message: `Printer error ${hex(printError, 8)}` });
+    problems.push({ code: hex(printError, 8), severity: "error", message: options.messageFor?.("error", hex(printError, 8)) ?? `Printer error ${hex(printError, 8)}` });
   }
   for (const entry of Array.isArray(raw.hms) ? raw.hms : []) {
     const attr = bambuCode(entry?.attr);
@@ -397,7 +402,7 @@ export function mapBambu(raw: any, observedAt: string, options: { connected: boo
     problems.push({
       code: key,
       severity: bambuHmsSeverity(code),
-      message: `HMS ${key}`,
+      message: options.messageFor?.("hms", key.replace(/_/g, "")) ?? `HMS ${key}`,
       url: `https://e.bambulab.com/index.php?e=${key.replace(/_/g, "")}&s=device_hms&lang=en`,
     });
   }
@@ -406,16 +411,12 @@ export function mapBambu(raw: any, observedAt: string, options: { connected: boo
   const model = String(options.model ?? raw.model ?? "").trim().toLowerCase();
   // V2 reports (H2/X2D) carry the active extruder's temperature and spool in device.extruder
   // (Bambu Studio DevExtruderSystem.cpp ParseV2_0); older reports use nozzle_temper and tray_now.
-  const extruder = raw.device?.extruder;
-  const extruders: any[] = Array.isArray(extruder?.info) ? extruder.info : [];
-  const activeId = finiteNumber(extruder?.state) !== undefined ? (finiteNumber(extruder.state)! >> 4) & 0xf : undefined;
-  const active = activeId !== undefined ? extruders.find((entry) => finiteNumber(entry?.id) === activeId) : undefined;
-  const packed = finiteNumber(active?.temp);
-  const nozzle = packed !== undefined ? heaterReading(packed & 0xffff, (packed >>> 16) & 0xffff) : heaterReading(raw.nozzle_temper, raw.nozzle_target_temper);
+  const active = activeExtruder(raw);
+  const nozzle = packedTemperature(active?.temp) ?? heaterReading(raw.nozzle_temper, raw.nozzle_target_temper);
   let activeFilament: CounterpartProgress["activeFilament"];
-  const dualNozzle = extruders.length > 1;
+  const dualNozzle = Array.isArray(raw.device?.extruder?.info) && raw.device.extruder.info.length > 1;
   if (active) {
-    const snow = finiteNumber(active.snow);
+    const snow = unsigned32(active.snow);
     if (snow !== undefined && snow !== 0xffff) activeFilament = bambuSpool(raw, snow >>> 8, snow & 0xff, dualNozzle);
   } else {
     const trayNow = finiteNumber(raw.ams?.tray_now);
@@ -437,7 +438,7 @@ export function mapBambu(raw: any, observedAt: string, options: { connected: boo
     temps: {
       nozzle,
       bed: heaterReading(raw.bed_temper, raw.bed_target_temper),
-      chamber: NO_CHAMBER_MODELS.has(model) ? undefined : finiteNumber(raw.chamber_temper),
+      chamber: NO_CHAMBER_MODELS.has(model) ? undefined : packedTemperature(raw.device?.ctc?.info?.temp)?.actual ?? finiteNumber(raw.chamber_temper),
     },
     activeFilament,
     problems,

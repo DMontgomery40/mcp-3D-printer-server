@@ -6,15 +6,20 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 // Runs the real, unpatched bambu-node 3.22.21 message parser in a child
 // process. No MQTT connection is opened and no printer is contacted.
 const root = fileURLToPath(new URL("../..", import.meta.url));
-const guard = pathToFileURL(`${root}/dist/printers/bambu-node-guard.js`).href;
+const guard = pathToFileURL(`${root}/dist/printers/bambu-connections.js`).href;
 
 function run(body) {
   const script = `
     import { BambuClient } from "bambu-node";
-    import { installBambuNodeRejectionGuard } from ${JSON.stringify(guard)};
-    installBambuNodeRejectionGuard();
+    import { subscribePrinterReports } from ${JSON.stringify(guard)};
+    async function report(client, packet) {
+      const topic = "device/" + client.config.serialNumber + "/report";
+      client.mqttClient = { subscribe: (name, ack) => ack(null, [{ topic: name, qos: 0 }]) };
+      await subscribePrinterReports(client);
+      client.emit("rawMessage", topic, Buffer.from(JSON.stringify(packet)));
+    }
     const client = new BambuClient({ host: "192.0.2.1", serialNumber: "094TESTONLY", accessToken: "unused" });
-    const topic = "device/094TESTONLY/report";
+    await report(client, { print: { command: "push_status", gcode_state: "IDLE" } });
     ${body}
     setTimeout(() => { console.log("alive"); process.exit(0); }, 100);
   `;
@@ -35,14 +40,14 @@ test("unpatched bambu-node terminates Node from its async parser for an H2D seri
   assert.doesNotMatch(result.stdout, /alive/);
 });
 
-test("the guard keeps the server alive for known bambu-node internal parser errors", () => {
+test("the report adapter keeps the server alive for known bambu-node internal parser errors", () => {
   const result = run(`
-    void client.onMessage(JSON.stringify({ info: { command: "get_version", module: [{ name: "ota", sn: "094TESTONLY" }] } }), topic);
+    await report(client, { info: { command: "get_version", module: [{ name: "ota", sn: "094TESTONLY" }] } });
     const noOta = new BambuClient({ host: "192.0.2.1", serialNumber: "01PTESTONLY", accessToken: "unused" });
-    void noOta.onMessage(JSON.stringify({ info: { command: "get_version", module: [{ name: "ams", sn: "X" }] } }), topic);
+    await report(noOta, { info: { command: "get_version", module: [{ name: "ams", sn: "X" }] } });
     const paused = new BambuClient({ host: "192.0.2.1", serialNumber: "01PTESTONLY", accessToken: "unused" });
     paused._printerStatus = "PAUSE";
-    void paused.onMessage(JSON.stringify({ print: { command: "push_status", gcode_state: "IDLE" } }), topic);
+    await report(paused, { print: { command: "push_status", gcode_state: "IDLE" } });
   `);
   assert.equal(result.status, 0, result.stderr.slice(-2000));
   assert.match(result.stdout, /alive/);
@@ -51,7 +56,7 @@ test("the guard keeps the server alive for known bambu-node internal parser erro
   }
 });
 
-test("the guard rethrows unrelated rejections and look-alike errors from outside bambu-node", () => {
+test("report handling leaves unrelated rejection policy to the process", () => {
   for (const body of [
     'void Promise.reject(new Error("unrelated failure"));',
     'void Promise.reject(new Error("Printer model not supported!"));',

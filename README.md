@@ -482,9 +482,13 @@ Read the printer's current status. The response is the backend's own status data
 }
 ```
 
+On Bambu printers, `temperatures.nozzle` follows the active extruder. Reports with two valid extruders also include `temperatures.nozzles` with each nozzle's actual and target temperatures and active flag. The printer's legacy temperature fields remain the fallback.
+
+For installed features without a live probe, call `counterpart_printer_info` with `configured_only: true`. A configuration-only answer has `live: false`. A normal call can also return that fallback if the printer is unavailable.
+
 #### list_printer_files
 
-List the files stored on the printer or its host software. On Bambu printers it lists the `cache/`, `timelapse/`, and `logs/` directories.
+List the files stored on the printer or its host software. On Bambu printers, `missingDirectories` distinguishes absent folders from empty ones. A1, A1 mini and H2 models also list SD-root files as `/<name>`. A bare name still refers to `cache/`.
 
 ```json
 {
@@ -511,7 +515,7 @@ Upload G-code to the printer, and optionally start it. Pass `gcode_path` for a l
 - Without `print`, the file is only uploaded and nothing is inspected or started.
 - With `print: true`, the exact uploaded bytes are inspected first (every `S` and `R` heater target, tool changes, and hardware and material ceilings), and the printer's state is checked before the job starts.
 - Printing needs a declared material: slicer metadata in the file (`; filament_type = PLA`) or the `material` argument, which must not contradict the file.
-- On Bambu printers, files go to `cache/` over FTPS, and printing also needs the model (`bambu_model` or `BAMBU_MODEL`). Automatic printing after upload supports `.gcode` only; print `.3mf` projects with `print_3mf`.
+- On Bambu printers, files go to `cache/` over FTPS (a missing cache is created after checking the root, and existing names are refused), and printing also needs the model (`bambu_model` or `BAMBU_MODEL`). Automatic printing after upload supports `.gcode` only; print `.3mf` projects with `print_3mf`.
 - The result's `jobName` is the remote file name. `counterpart_print_progress` reports the same name as `job.name` while that job runs.
 
 #### start_print
