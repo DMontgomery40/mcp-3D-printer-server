@@ -79,6 +79,7 @@ async function bambuBoundaries(t, { status = {}, slice, afterPublish } = {}) {
       log({ action: "slice", input, bambuOptions: rest[6] ?? null });
       ${slice === "fail" ? 'throw new Error("Simulated slicer failure");'
         : slice === "slicer-error" ? 'throw new SlicerError("execution", "BambuStudio exited with code 206", { slicerType: "bambustudio", exitCode: 206 });'
+        : slice === "aborted" ? 'throw new DOMException("Slice preparation cancelled", "AbortError");'
         : slice === "stalled" ? 'throw new SlicerStalled("Bambu Studio stopped slicing; nothing was sent to the printer.");'
         : `return ${JSON.stringify(slice ?? "")} || input;`}
     };
@@ -247,6 +248,17 @@ test("print_3mf never uploads the original project when auto-slicing fails or th
       assert.deepEqual((await events()).filter(({ action }) => action !== "slice"), [], "nothing may reach the printer");
     });
   }
+});
+
+test("print_3mf reports cancellation even when its message is read-only", async t => {
+  const file = await bambuProject(t, { plateEntry: null });
+  const { preload, events } = await bambuBoundaries(t, { slice: "aborted" });
+  const client = await server(t, bambuEnv, { preload, elicitation: accept });
+  const result = await client.callTool({ name: "print_3mf", arguments: { three_mf_path: file } });
+  assert.equal(result.isError, true);
+  assert.match(errorText(result), /Slice preparation cancelled/);
+  assert.equal(result.structuredContent?.printOutcome, "not-sent");
+  assert.deepEqual((await events()).filter(({ action }) => action !== "slice"), []);
 });
 
 test("print_3mf auto-slice failures keep slicer advice instead of printer-connectivity advice", async (t) => {

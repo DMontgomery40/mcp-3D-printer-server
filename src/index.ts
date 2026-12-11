@@ -3817,11 +3817,14 @@ class ThreeDPrinterMCPServer {
                 // Rethrow the original instance (for example a SlicerError) so
                 // structured slicer suggestions survive.
                 const prefix = "Auto-slicing failed; nothing was uploaded or started: ";
-                if (sliceErr instanceof SlicerError) {
-                  if (!sliceErr.message.startsWith(prefix)) sliceErr.message = `${prefix}${sliceErr.message}`;
+                if (sliceErr instanceof Error) {
+                  // Cancellation can arrive as a DOMException with a read-only message.
+                  if (Object.getOwnPropertyDescriptor(sliceErr, "message")?.writable && !sliceErr.message.startsWith(prefix)) {
+                    sliceErr.message = prefix + sliceErr.message;
+                  }
                   throw sliceErr;
                 }
-                throw Object.assign(new Error(prefix + (sliceErr instanceof Error ? sliceErr.message : String(sliceErr))), { cause: sliceErr });
+                throw new Error(prefix + String(sliceErr));
               }
             }
             // Compare the sliced file with an explicit or auto-slice nozzle request.
