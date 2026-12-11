@@ -557,8 +557,11 @@ test("both configured and live status-only printers suppress actions from a prev
     assert.deepEqual(c.slicing, {supports: false, copies: false, orient: false});
   };
   for (const [serial, model, name] of [["32XTEST", "p1s", "H3C"], ["331TEST", "h2c", "P3C"], ["", "N10", "H3C"], ["", "Bambu Lab P3C", "P3C"]]) {
-    process.env.BAMBU_MODEL = model;
-    const target = {type:"bambu", host:"127.0.0.1", port:"8883", apiKey:(serial || "ZZZTEST") + ":fixture"};
+    process.env.BAMBU_MODEL = "h3c";
+    const other = await service.printerInfo({type:"bambu", host:"127.0.0.2", port:"8883", apiKey:"01POTHER:fixture"}, true);
+    assert.equal(other.printer.displayName, "Bambu Lab P1S");
+    assert.equal(other.capabilities.print3mf, true);
+    const target = {type:"bambu", host:"127.0.0.1", port:"8883", bambuModel:model, apiKey:(serial || "ZZZTEST") + ":fixture"};
     let calls = 0;
     bambu.getStatus = async () => { calls++; return {connected:true,status:"IDLE",model:name,serial:serial || "ZZZTEST"}; };
     const config = await service.printerInfo(target, true);

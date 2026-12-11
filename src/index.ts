@@ -49,7 +49,7 @@ import { PrinterFactory } from "./printers/printer-factory.js";
 import { STLManipulator, SUPPORT_TYPES, type BambuSliceOptions, type ProcessOverrides, type SliceOutput } from "./stl/stl-manipulator.js";
 import { parsePauseLayers, readPlateGcode, pausedLayers, machinePauseGcode } from "./slicer/layer-pauses.js";
 import { PRINT_QUALITY_PROPERTIES, withPrintQuality } from "./slicer/print-quality.js";
-import { assertSupportedTarget, isStatusOnlyModel, statusOnlyModelValueMessage } from "./safety/status-only-models.js";
+import { assertSupportedTarget, isStatusOnlyModel, statusOnlyModelValueMessage, statusOnlyPrinterName } from "./safety/status-only-models.js";
 import { FilamentSlotsError, PrinterRefusal, withPrintDispatch, markPrintCommandSent, printOutcome } from "./refusal.js";
 import { uploadProgressReporter } from "./upload-progress.js";
 import { isBambuProjectSlicer, usesBambuCli } from "./slicer/capabilities.js";
@@ -599,9 +599,9 @@ const PRINTER_TARGET_PROPERTIES = {
 };
 
 // Reject known status-only targets before preparing a file, opening a transport
-// or choosing a native route. Stop and heater-off remain independent of identity.
+// or choosing a native route. Pause, stop and heater-off remain independent of identity.
 const BAMBU_WRITE_TOOLS = new Set([
-  "print_3mf", "upload_gcode", "start_print", "set_ams_slot", "pause_print", "resume_print",
+  "print_3mf", "upload_gcode", "start_print", "set_ams_slot", "resume_print",
   "process_and_print_stl",
 ]);
 
@@ -2986,12 +2986,14 @@ class ThreeDPrinterMCPServer {
       try {
         let result;
 
+        const configuredModel = sameDefaultHost && bambuSerial === DEFAULT_BAMBU_SERIAL ? DEFAULT_BAMBU_MODEL : undefined;
+        const requestedModel = typeof args?.bambu_model === "string" ? args.bambu_model.trim() : undefined;
         if (type.toLowerCase() === "bambu" &&
             (BAMBU_WRITE_TOOLS.has(name) || (name === "set_printer_temperature" && args?.temperature !== 0))) {
-          assertSupportedTarget(bambuSerial, sameDefaultHost && bambuSerial === DEFAULT_BAMBU_SERIAL ? DEFAULT_BAMBU_MODEL : undefined);
+          assertSupportedTarget(bambuSerial, configuredModel, requestedModel);
         }
         const target: PrinterTarget = {
-          type, host, port,
+          type, host, port, bambuModel: statusOnlyPrinterName(bambuSerial, configuredModel) || requestedModel || configuredModel,
           apiKey: type.toLowerCase() === "bambu" ? `${bambuSerial}:${bambuToken}` : apiKey,
         };
         // Bambu print controls go over the same connection as the print (resolveConnection);
@@ -3270,8 +3272,8 @@ class ThreeDPrinterMCPServer {
               throw new Error("print must be a boolean.");
             }
             const uploadOptions: PrintSafetyOptions = { signal: extra.signal, material: optionalMaterialArg(args?.material) };
-            if (type.toLowerCase() === "bambu" && args.print === true) {
-              uploadOptions.bambuModel = await this.resolveBambuModel(args?.bambu_model as string | undefined);
+            if (type.toLowerCase() === "bambu") {
+              uploadOptions.bambuModel = args.print === true ? await this.resolveBambuModel(requestedModel) : target.bambuModel;
             }
             const uploadFilename = String(args?.filename || path.basename(String(args.gcode_path)));
             const uploadGcodeSource = String(args?.gcode_path || args.gcode);

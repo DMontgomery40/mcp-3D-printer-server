@@ -1,4 +1,4 @@
-import { assertNotStatusOnly, assertSupportedTarget, reportedStatusOnlyName } from "../safety/status-only-models.js";
+import { assertNotStatusOnly, assertSupportedTarget, reportDisplayModel } from "../safety/status-only-models.js";
 import { decodeToolRack } from "./tool-rack.js";
 import { activeNozzleTemperature, nozzleTemperatures, packedTemperature } from "./extruders.js";
 import { BambuConnections, CONNECT_TIMEOUT_MS, getPrinterKey, isStatusUpdate, requestStatusUpdate, subscribePrinterReports } from "./bambu-connections.js";
@@ -670,9 +670,7 @@ export class BambuImplementation extends PrinterImplementation {
       const data: Record<string, any> = printer.data;
       const nozzles = nozzleTemperatures(data);
       // The rack is display data. It cannot validate a printable model or a feed.
-      const id = String(data.model_id ?? "").trim().toUpperCase();
-      const model = (Object.prototype.hasOwnProperty.call(MODEL_IDS, id) ? MODEL_IDS[id] : undefined)
-        ?? reportedStatusOnlyName(data, serial) ?? (data.model || "Unknown");
+      const model = reportDisplayModel(data, serial, MODEL_IDS);
       const toolRack = model === "H3C" ? decodeToolRack(data) : undefined;
       const chamber = packedTemperature(data.device?.ctc?.info?.temp);
 

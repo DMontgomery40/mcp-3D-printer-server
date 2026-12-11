@@ -95,3 +95,13 @@ test("a returned P1S model id takes precedence over a stale status-only serial f
   assert.equal(status.model, "P1S");
   assert.equal(status.toolRack, undefined);
 });
+
+test("a returned device model and P2S id also take precedence over a stale monitoring serial for display", async () => {
+  for (const [data, name] of [[{device:{devModel:"C12"}}, "P1S"], [{model_id:"N7"}, "P2S"], [{device:{dev_model:"N11"}}, "P3C"]]) {
+    const printer = new BambuImplementation();
+    printer.getPrinter = async () => ({data: {gcode_state:"IDLE", ...data}, publish:async()=>{}});
+    const status = await printer.getStatus("127.0.0.1", "8883", "32XTEST:TEST_TOKEN");
+    assert.equal(status.model, name);
+    assert.equal(status.toolRack, undefined);
+  }
+});

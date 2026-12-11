@@ -283,7 +283,11 @@ test("a status-only serial wins over a previous P1S setting before preparing any
   await client.connect(transport);
   const setup = await client.callTool({name:"counterpart_setup_fields", arguments:{serial:"32XTEST"}});
   assert.equal(setup.structuredContent.statusOnlyModel, "h3c");
-  for (const name of ["set_ams_slot","upload_gcode","pause_print","resume_print","start_print","print_3mf","process_and_print_stl"]) {
+  const explicit = await client.callTool({name:"upload_gcode", arguments:{
+    host:"127.0.0.2", bambu_serial:"ZZZTEST", bambu_model:"h3c", print:false,
+  }});
+  assert.match(explicit.content[0].text, /H3C.*status only/i);
+  for (const name of ["set_ams_slot","upload_gcode","resume_print","start_print","print_3mf","process_and_print_stl"]) {
     const reply = await client.callTool({name, arguments:{}});
     assert.equal(reply.isError, true, name);
     assert.match(reply.content[0].text, /H3C.*status only/i, name);

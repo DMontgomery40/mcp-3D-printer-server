@@ -76,20 +76,37 @@ export function statusOnlyPrinterName(serial: unknown, model: unknown): string |
 }
 
 /** A saved model or serial can restrict an operation, never authorize one. */
-export function assertSupportedTarget(serial: unknown, model?: unknown): void {
+export function assertSupportedTarget(serial: unknown, model?: unknown, requested?: unknown): void {
+  if (statusOnlyModel(requested)) throw new Error(statusOnlyModelValueMessage(requested));
   const name = statusOnlyPrinterName(serial, model);
   if (name) throw new Error(`The connection for Bambu Lab ${name} is status only. This operation is unavailable. Stop and heater-off still work.`);
 }
 
-/** The printer may send a model id, a name, or just a serial in a sparse report. */
-export function reportedStatusOnlyName(data: Record<string, any>, serial?: string): string | undefined {
-  return statusOnlyDisplayName(data.model_id) ?? statusOnlyDisplayName(data.model) ??
-    statusOnlyDisplayName(data.printer_type) ?? statusOnlyDisplayName(data.device?.devModel) ??
-    statusOnlyDisplayName(data.device?.dev_model) ?? statusOnlyDisplayNameFromSerial(data.serial) ??
-    statusOnlyDisplayNameFromSerial(data.serial_number) ?? statusOnlyDisplayNameFromSerial(data.sn) ??
-    statusOnlyDisplayNameFromSerial(data.device?.sn) ??
-    (typeof data.model === "string" && data.model.trim() && data.model.toLowerCase() !== "unknown"
-      ? undefined : statusOnlyDisplayNameFromSerial(serial));
+/** Additional IDs from Bambu Studio device definitions for discovery and display only. */
+export const ANNOUNCED_MODEL_IDS: Readonly<Record<string, string>> = { N1: "A1 Mini", N7: "P2S" };
+
+/**
+ * Display only. Firmware IDs take priority over a model inferred by the MQTT
+ * library. A configured serial is the last resort, never live safety evidence.
+ * N1 and N7 are the discovery IDs for A1 mini and P2S.
+ */
+export function reportDisplayModel(data: Record<string, any>, serial: string, modelIds: Readonly<Record<string, string>>): string {
+  for (const value of [data.model_id, data.device?.devModel, data.device?.dev_model, data.model, data.printer_type]) {
+    if (typeof value !== "string") continue;
+    const id = value.trim().toUpperCase();
+    if (Object.prototype.hasOwnProperty.call(modelIds, id)) return modelIds[id];
+    if (Object.prototype.hasOwnProperty.call(ANNOUNCED_MODEL_IDS, id)) return ANNOUNCED_MODEL_IDS[id];
+    const monitor = statusOnlyDisplayName(id);
+    if (monitor) return monitor;
+  }
+  for (const value of [data.model, data.device?.devModel, data.device?.dev_model, data.printer_type]) {
+    if (typeof value === "string" && value.trim() && value.trim().toLowerCase() !== "unknown") return value.trim();
+  }
+  for (const value of [data.serial, data.serial_number, data.sn, data.device?.sn, serial]) {
+    const monitor = statusOnlyDisplayNameFromSerial(value);
+    if (monitor) return monitor;
+  }
+  return "Unknown";
 }
 
 /** Whether a model id ("N10"), model name ("Bambu Lab H3C") or model value ("h3c") names a status-only printer. */

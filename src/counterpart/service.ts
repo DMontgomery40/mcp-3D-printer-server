@@ -66,6 +66,8 @@ const MAX_SNAPSHOT_BYTES = 16 * 1024 * 1024;
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "::1", "[::1]", "0.0.0.0"]);
 
 export interface PrinterTarget {
+  /** Scoped to this host and serial by the dispatcher. Never live identity. */
+  bambuModel?: string;
   type: string;
   host: string;
   port: string;
@@ -244,6 +246,8 @@ export class CounterpartService {
       identity: {model: statusOnly ?? model, displayName: bambuDisplayName(model, serial), serial},
       capabilities: {
         progress: true, layers: true, camera: overrideSnapshotUrl() ? "http-snapshot" : "none",
+        // The emergency pause tool remains ungated. Do not promise a tested
+        // pause/resume workflow in clients for a monitor.
         filaments: statusOnly ? "none" : "ams", pause: !statusOnly, resume: !statusOnly, cancel: true,
         print3mf: !statusOnly, gcode: !statusOnly,
         slicing: statusOnly ? {supports: false, copies: false, orient: false}
@@ -259,7 +263,7 @@ export class CounterpartService {
     let identity: PrinterIdentity = {};
     let capabilities: CounterpartCapabilities;
     if (!generic) {
-      const model = process.env.BAMBU_MODEL?.trim() || undefined;
+      const model = target.bambuModel || undefined;
       const serial = target.apiKey.split(":")[0] || undefined;
       ({identity, capabilities} = this.bambuInfo(model, serial));
     } else {
@@ -293,7 +297,7 @@ export class CounterpartService {
     if (!generic) {
       const status = await this.bambu(target).getStatus(target.host, target.port, target.apiKey);
       if (status?.connected !== true || status.status === "UNKNOWN") throw new Error("No live Bambu report.");
-      const model = typeof status?.model === "string" && status.model !== "Unknown" ? status.model : process.env.BAMBU_MODEL?.trim();
+      const model = typeof status?.model === "string" && status.model !== "Unknown" ? status.model : target.bambuModel;
       const serial = typeof status?.serial === "string" && status.serial ? status.serial : target.apiKey.split(":")[0] || undefined;
       ({identity, capabilities} = this.bambuInfo(model || undefined, serial));
     } else {
