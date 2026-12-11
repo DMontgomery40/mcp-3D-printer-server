@@ -101,7 +101,7 @@ Every receipt (`cad-result.json`) also carries `role`. It is `"design"` by defau
 
 `cad_examples` lists the engine's cookbook by purpose (each entry's `use_for` names the requests it suits) and returns one script by name; `cad_design` names each by that purpose in a line and has a worker name the bought product, choose an example by purpose, and only then choose a mechanism. Every example is modelled on a bought product, cites the published sizes it used, states its concept (what it is for, the mechanism, the load path, the print orientation and why) and comes back `valid` from `cad_run` with the number of bodies its concept names. The scripts live in `src/cad/examples/`; `tests/cad-examples.test.mjs` checks each record and, with `CAD_COOKBOOK_DATA_DIR` naming an installed runtime, builds every one through `cad_run` (about two minutes; run it on its own, since it holds the engine's one execution slot). They are patterns to adapt, not sizes to reuse.
 
-On Linux the sandbox's own root is mounted read-only (`--remount-ro /`), so only the run's job folder and `/tmp` take writes; bubblewrap 0.11 otherwise leaves the folders above each bind writable inside the sandbox, and setup's forbidden-write proof fails.
+On Linux, bubblewrap mounts both the sandbox root and its private `/tmp` read-only after binding the job folder. That folder remains writable. Python and the CAD libraries use a temporary directory inside it. This also works when `CAD_DATA_DIR` or `XDG_DATA_HOME` is under `/tmp`.
 
 ## Mesh experiments in the same environment
 

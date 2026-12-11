@@ -60,12 +60,59 @@ test("CAD confinement has no network or home mounts and refuses unsupported host
   const linux = await cadSandbox("linux", roots);
   assert.equal(linux.command, "bwrap");
   assert.ok(linux.args.includes("--unshare-all"));
-  // the sandbox's own root is read-only: only the job folder and /tmp take writes
-  assert.equal(linux.args[linux.args.indexOf("--remount-ro") + 1], "/");
-  assert.ok(linux.args.indexOf("--remount-ro") > linux.args.lastIndexOf("--bind"));
+  // /tmp is a separate mount. Both parents must be read-only after the
+  // runtime, the writable job and its read-only inputs have been bound.
+  const remounts = linux.args.flatMap((arg, index) =>
+    arg === "--remount-ro" ? [linux.args[index + 1]] : [],
+  );
+  assert.deepEqual(remounts, ["/", "/tmp"]);
+  const firstRemount = linux.args.indexOf("--remount-ro");
+  assert.ok(firstRemount > linux.args.lastIndexOf("--bind"));
+  assert.ok(firstRemount > linux.args.lastIndexOf("--ro-bind"));
   assert.ok(linux.args.includes("--die-with-parent"));
   assert.equal(linux.args.includes("/home"), false);
   await assert.rejects(cadSandbox("win32", roots), /confinement.*unavailable/i);
+});
+
+test("Linux CAD permits job scratch but rejects sibling writes when data is under /tmp", {
+  skip: process.platform !== "linux" && "requires Linux bubblewrap",
+}, async (t) => {
+  const { cadSandbox, runCadProcess } = await import("../dist/cad/process.js");
+  const data = await fs.mkdtemp("/tmp/cad-workspace-");
+  t.after(() => fs.rm(data, { recursive: true, force: true }));
+  const job = path.join(data, "verify-job");
+  const assets = path.join(data, "assets");
+  const scratch = path.join(job, "tmp");
+  const python = "/usr/bin/python3";
+  for (const folder of [assets, scratch, path.join(data, "runtime"), path.join(data, "python")])
+    await fs.mkdir(folder, { recursive: true });
+  const sandbox = await cadSandbox("linux", { data, job, assets, python, readonly: [] });
+  const check = `
+from pathlib import Path
+import errno, tempfile
+with tempfile.NamedTemporaryFile() as f:
+    assert Path(f.name).parent == Path.cwd() / "tmp"
+    f.write(b"scratch")
+Path("output").write_text("ok")
+try:
+    Path("../beside").write_text("no")
+except OSError as error:
+    assert error.errno == errno.EROFS, error
+else:
+    raise AssertionError("job parent is writable")
+`;
+  try {
+    await runCadProcess(sandbox.command, [...sandbox.args, python, "-I", "-c", check], {
+      timeoutMs: 10_000,
+      env: { PATH: process.env.PATH, TMPDIR: scratch },
+    });
+  } catch (error) {
+    if (error.code === "ENOENT" || /bwrap: (Creating new namespace failed|No permissions to create new namespace|setting up uid map)/i.test(error.message))
+      return t.skip("bubblewrap or unprivileged user namespaces unavailable");
+    throw error;
+  }
+  assert.equal(await fs.readFile(path.join(job, "output"), "utf8"), "ok");
+  await assert.rejects(fs.stat(path.join(data, "beside")), { code: "ENOENT" });
 });
 
 test("CAD run refuses outputs outside configured roots and symlink escapes before execution", async (t) => {
