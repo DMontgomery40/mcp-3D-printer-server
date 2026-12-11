@@ -3,7 +3,7 @@
  * environment variable names it reads (first canonical, then aliases). A client renders these fields, writes the values
  * to this server's .env and never needs its own printer or model tables. Pure: no printer traffic, no secrets returned.
  */
-import { statusOnlyChoices } from "../safety/status-only-models.js";
+import { statusOnlyChoices, statusOnlyModelFromSerial } from "../safety/status-only-models.js";
 import { normalizeModel } from "../safety/limits.js";
 import { SERIAL_MODELS } from "../safety/printer-state.js";
 import { COUNTERPART_CONTRACT, PRINTER_KINDS } from "./contract.js";
@@ -56,7 +56,7 @@ export type SlicerSetup = {
   profilesRoot?: string; profilesFound?: boolean;
   fields: SetupField[];
 };
-export type SetupFields = { contract: typeof COUNTERPART_CONTRACT; server: { name: string; version: string }; kinds: SetupKind[]; model?: string; slicer?: SlicerSetup };
+export type SetupFields = { contract: typeof COUNTERPART_CONTRACT; server: { name: string; version: string }; kinds: SetupKind[]; model?: string; statusOnlyModel?: string; slicer?: SlicerSetup };
 
 const SLICER_LABELS: Record<string, string> = {
   bambustudio: "Bambu Studio", orcaslicer: "OrcaSlicer", "orcaslicer-bambulab": "OrcaSlicer-bambulab (FULU)", "orca-slicer-api": "OrcaSlicer API (remote)",
@@ -108,6 +108,7 @@ const secret = (label: string, hint: string, required: boolean): SetupField => (
 /** Every PRINTER_TYPE this server drives (its PrinterFactory), with the settings it reads for each. */
 export function genericSetupFields(options: { server: { name: string; version: string }; models: readonly string[]; serial?: string; slicer?: SlicerSetup; defaultKind?: string }): SetupFields {
   const fromSerial = { prefixLength: 3, models: serialModelValues(options.models) };
+  const statusOnlyModel = statusOnlyModelFromSerial(options.serial);
   const model = options.serial ? fromSerial.models[options.serial.trim().slice(0, 3).toUpperCase()] : undefined;
   // cameraSnapshot: false for every kind. Bambu: camera_snapshot here reads only a PRINTER_CAMERA_SNAPSHOT_URL, which no
   // field writes (bambu-printer-mcp reads the printer's own camera). The others: a webcam is an add-on found through the
@@ -131,7 +132,7 @@ export function genericSetupFields(options: { server: { name: string; version: s
       kind("duet", "Duet", [host, port("Only if your Duet isn't on port 80"), secret("Password", "Only if your Duet has one set", false)]),
       kind("repetier", "Repetier", [host, port("Repetier-Server's port, often 3344"), secret("API key", "The key Repetier-Server shows in its settings", true)]),
     ],
-    ...(model ? { model } : {}),
+    ...(statusOnlyModel ? { statusOnlyModel } : model ? { model } : {}),
     ...(options.slicer ? { slicer: options.slicer } : {}),
   };
 }
@@ -162,7 +163,7 @@ export const SETUP_FIELDS_OUTPUT_SCHEMA = {
       cameraSnapshot: { type: "boolean", description: "Whether camera_snapshot reads this kind's camera with only the settings these fields write, so a setup check can ask for a picture too." },
       fields: { type: "array", items: field },
     }, required: ["kind", "label", "env", "cameraSnapshot", "fields"] } },
-    model: { type: "string" },
+    model: { type: "string" }, statusOnlyModel: { type: "string" },
     slicer: { type: "object", properties: {
       type: { type: "string" }, path: { type: "string" }, found: { type: "boolean" }, profilesRoot: { type: "string" }, profilesFound: { type: "boolean" },
       fields: { type: "array", items: field },

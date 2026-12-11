@@ -2,7 +2,7 @@
  * Printers this server recognises in printer status but cannot print, heat, resume or clear errors on yet.
  *
  * They are deliberately absent from MACHINE_LIMITS (limits.ts, so normalizeModel never returns them and no
- * temperature or file check can pass), from the bambu_model choices (VALID_BAMBU_MODELS), from the setup and
+ * temperature or file check can pass), from the bambu_model choices (VALID_BAMBU_MODELS), from printable setup and
  * discovery tables (SERIAL_MODELS, MODEL_IDS in printer-state.ts) and from every route set (dual-nozzle, H2 FTPS
  * root, cancelled-job, camera). Recognising one only names it: a fresh report that identifies one resolves to its
  * value here, and validatePrinterState and hardware-error clearing refuse it before anything is sent. Stop and
@@ -75,13 +75,21 @@ export function statusOnlyPrinterName(serial: unknown, model: unknown): string |
   return statusOnlyDisplayNameFromSerial(serial) ?? statusOnlyDisplayName(model);
 }
 
+/** A saved model or serial can restrict an operation, never authorize one. */
+export function assertSupportedTarget(serial: unknown, model?: unknown): void {
+  const name = statusOnlyPrinterName(serial, model);
+  if (name) throw new Error(`The connection for Bambu Lab ${name} is status only. This operation is unavailable. Stop and heater-off still work.`);
+}
+
 /** The printer may send a model id, a name, or just a serial in a sparse report. */
 export function reportedStatusOnlyName(data: Record<string, any>, serial?: string): string | undefined {
   return statusOnlyDisplayName(data.model_id) ?? statusOnlyDisplayName(data.model) ??
     statusOnlyDisplayName(data.printer_type) ?? statusOnlyDisplayName(data.device?.devModel) ??
     statusOnlyDisplayName(data.device?.dev_model) ?? statusOnlyDisplayNameFromSerial(data.serial) ??
     statusOnlyDisplayNameFromSerial(data.serial_number) ?? statusOnlyDisplayNameFromSerial(data.sn) ??
-    statusOnlyDisplayNameFromSerial(data.device?.sn) ?? statusOnlyDisplayNameFromSerial(serial);
+    statusOnlyDisplayNameFromSerial(data.device?.sn) ??
+    (typeof data.model === "string" && data.model.trim() && data.model.toLowerCase() !== "unknown"
+      ? undefined : statusOnlyDisplayNameFromSerial(serial));
 }
 
 /** Whether a model id ("N10"), model name ("Bambu Lab H3C") or model value ("h3c") names a status-only printer. */

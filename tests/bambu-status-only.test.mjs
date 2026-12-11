@@ -87,3 +87,11 @@ test("printer status leaves other printers' reports without a toolRack, even wit
     assert.equal(Object.hasOwn(status, "toolRack"), false, reportData.model_id);
   }
 });
+
+test("a returned P1S model id takes precedence over a stale status-only serial for display", async () => {
+  const printer = new BambuImplementation();
+  printer.getPrinter = async () => ({data: {gcode_state:"IDLE", model_id:"C12", model:"H3C", device:{holder:{stat:9}}}, publish:async()=>{}});
+  const status = await printer.getStatus("127.0.0.1", "8883", "32XTEST:TEST_TOKEN");
+  assert.equal(status.model, "P1S");
+  assert.equal(status.toolRack, undefined);
+});

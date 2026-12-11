@@ -9,13 +9,14 @@ import { createSocket, type Socket } from "node:dgram";
 import { isIPv4 } from "node:net";
 import { networkInterfaces } from "node:os";
 import { createInterface } from "node:readline";
+import { statusOnlyModelFromSerial, statusOnlyModel, statusOnlyDisplayName } from "../safety/status-only-models.js";
 import { normalizeModel } from "../safety/limits.js";
 import { MODEL_IDS, SERIAL_MODELS } from "../safety/printer-state.js";
 import { COUNTERPART_CONTRACT, PRINTER_KINDS } from "./contract.js";
 
 export type FoundPrinter = {
   kind: typeof PRINTER_KINDS[number]; source: "ssdp" | "bonjour"; name: string; host: string;
-  port?: number; serial?: string; model?: string; firmware?: string;
+  port?: number; serial?: string; model?: string; statusOnlyModel?: string; firmware?: string;
 };
 export type Discovery = { contract: typeof COUNTERPART_CONTRACT; network: "complete" | "unavailable"; printers: FoundPrinter[] };
 
@@ -58,9 +59,13 @@ export function parseBambuAdvert(packet: Buffer, address: string): FoundPrinter 
   const serial = headers.get("usn"), devModel = headers.get("devmodel.bambu.com");
   if (!serial || !/^[A-Za-z0-9]{1,64}$/.test(serial) || !devModel || devModel.length > 64) return undefined;
   const firmware = headers.get("devversion.bambu.com");
-  const model = modelFromDevModel(devModel) ?? modelFromSerial(serial);
+  // Keep the ordinary model field usable as a print-model argument by older clients.
+  const monitor = statusOnlyModel(devModel) ?? statusOnlyModelFromSerial(serial);
+  const model = monitor ? undefined : modelFromDevModel(devModel) ?? modelFromSerial(serial);
+  const fallback = monitor ? `${statusOnlyDisplayName(monitor)} (status only)` : devModel;
   return { kind: "bambu", source: "ssdp", host: address, serial: serial.toUpperCase(), ...(model ? { model } : {}),
-    name: (headers.get("devname.bambu.com") || devModel).slice(0, 128),
+    ...(monitor ? { statusOnlyModel: monitor } : {}),
+    name: (headers.get("devname.bambu.com") || fallback).slice(0, 128),
     ...(firmware && /^\d{2}\.\d{2}\.\d{2}\.\d{2}$/.test(firmware) ? { firmware } : {}) };
 }
 
@@ -191,7 +196,7 @@ export const DISCOVER_OUTPUT_SCHEMA = {
     network: { type: "string", enum: ["complete", "unavailable"] },
     printers: { type: "array", items: { type: "object", properties: {
       kind: { type: "string", enum: [...PRINTER_KINDS] }, source: { type: "string", enum: ["ssdp", "bonjour"] }, name: { type: "string" },
-      host: { type: "string" }, port: { type: "integer" }, serial: { type: "string" }, model: { type: "string" }, firmware: { type: "string" },
+      host: { type: "string" }, port: { type: "integer" }, serial: { type: "string" }, model: { type: "string" }, statusOnlyModel: { type: "string" }, firmware: { type: "string" },
     }, required: ["kind", "source", "name", "host"] } },
   },
   required: ["contract", "network", "printers"],

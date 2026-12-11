@@ -237,7 +237,6 @@ export class CounterpartService {
     return this.configuredPrinterInfo(target);
   }
 
-  /** The answer from configuration alone: no printer traffic. */
   /** Keep offline and connected replies on the same capability contract. */
   private bambuInfo(model: string | undefined, serial: string | undefined): {identity: PrinterIdentity; capabilities: CounterpartCapabilities} {
     const statusOnly = statusOnlyPrinterName(serial, model);
@@ -253,6 +252,7 @@ export class CounterpartService {
     };
   }
 
+  /** The answer from configuration alone: no printer traffic. */
   private async configuredPrinterInfo(target: PrinterTarget): Promise<CounterpartPrinterInfo> {
     const kind = kindOf(target.type);
     const generic = this.generic(target);

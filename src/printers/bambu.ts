@@ -1,4 +1,4 @@
-import { reportedStatusOnlyName } from "../safety/status-only-models.js";
+import { assertNotStatusOnly, assertSupportedTarget, reportedStatusOnlyName } from "../safety/status-only-models.js";
 import { decodeToolRack } from "./tool-rack.js";
 import { activeNozzleTemperature, nozzleTemperatures, packedTemperature } from "./extruders.js";
 import { BambuConnections, CONNECT_TIMEOUT_MS, getPrinterKey, isStatusUpdate, requestStatusUpdate, subscribePrinterReports } from "./bambu-connections.js";
@@ -26,6 +26,7 @@ import {
   manualHeatingRequirements,
   publishBambuCommand,
   readFreshPrinterStatus,
+  MODEL_IDS,
   SERIAL_MODELS,
   validatePrinterState,
   type PrinterStateRequirements,
@@ -669,7 +670,9 @@ export class BambuImplementation extends PrinterImplementation {
       const data: Record<string, any> = printer.data;
       const nozzles = nozzleTemperatures(data);
       // The rack is display data. It cannot validate a printable model or a feed.
-      const model = reportedStatusOnlyName(data, serial) ?? (data.model || "Unknown");
+      const id = String(data.model_id ?? "").trim().toUpperCase();
+      const model = (Object.prototype.hasOwnProperty.call(MODEL_IDS, id) ? MODEL_IDS[id] : undefined)
+        ?? reportedStatusOnlyName(data, serial) ?? (data.model || "Unknown");
       const toolRack = model === "H3C" ? decodeToolRack(data) : undefined;
       const chamber = packedTemperature(data.device?.ctc?.info?.temp);
 
@@ -1266,8 +1269,15 @@ export class BambuImplementation extends PrinterImplementation {
 
     const [serial, token] = this.extractBambuCredentials(apiKey);
     const remotePath = normalizedRemotePath(filename);
+    assertSupportedTarget(serial, options.bambuModel);
 
     if (!print) {
+      // A staging upload still writes to the printer. A supported model need not
+      // be configured for upload only, but the live identity must allow writes.
+      options.signal?.throwIfAborted();
+      const status = await this.getSafetyStatus(host, serial, token);
+      assertNotStatusOnly(status.model);
+      options.signal?.throwIfAborted();
       // Use direct FTP upload (bypasses bambu-js double-path bug)
       const atRoot = !filename.replace(/^\/+/, "").includes("/") && storesAtFtpRoot(options.bambuModel, serial);
       const destination = atRoot ? uniquePrintName(remotePath) : remotePath;
@@ -1448,11 +1458,13 @@ export class BambuImplementation extends PrinterImplementation {
     if (!serial.trim() || !token.trim()) {
       throw new Error("Bambu printer serial (bambu_serial) and LAN access code (bambu_token) are required. Configured environment credentials are only used with the configured default host.");
     }
+    assertSupportedTarget(serial);
     const readBackMs = options.readBackMs ?? AMS_SLOT_READBACK_MS;
     const intervalMs = options.readBackIntervalMs ?? AMS_SLOT_READBACK_INTERVAL_MS;
     return withPrinterOperation(host, serial, async assertActive => {
       const before = await this.getSafetyStatus(host, serial, token);
       const model = String(before?.model ?? "");
+      assertNotStatusOnly(model);
       // The fresh model decides too: a serial the X2D check did not recognise must not reach it over plain MQTT.
       if (normalizeModel(model) === "x2d") {
         throw new Error("set_ams_slot uses LAN MQTT and does not support the X2D.");

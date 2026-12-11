@@ -49,7 +49,7 @@ import { PrinterFactory } from "./printers/printer-factory.js";
 import { STLManipulator, SUPPORT_TYPES, type BambuSliceOptions, type ProcessOverrides, type SliceOutput } from "./stl/stl-manipulator.js";
 import { parsePauseLayers, readPlateGcode, pausedLayers, machinePauseGcode } from "./slicer/layer-pauses.js";
 import { PRINT_QUALITY_PROPERTIES, withPrintQuality } from "./slicer/print-quality.js";
-import { isStatusOnlyModel, statusOnlyModelValueMessage } from "./safety/status-only-models.js";
+import { assertSupportedTarget, isStatusOnlyModel, statusOnlyModelValueMessage } from "./safety/status-only-models.js";
 import { FilamentSlotsError, PrinterRefusal, withPrintDispatch, markPrintCommandSent, printOutcome } from "./refusal.js";
 import { uploadProgressReporter } from "./upload-progress.js";
 import { isBambuProjectSlicer, usesBambuCli } from "./slicer/capabilities.js";
@@ -597,6 +597,13 @@ const PRINTER_TARGET_PROPERTIES = {
   bambu_serial: { type: "string", description: "Serial number for Bambu Lab printers (default: value from env)" },
   bambu_token: { type: "string", description: "Access token for Bambu Lab printers (default: value from env)" },
 };
+
+// Reject known status-only targets before preparing a file, opening a transport
+// or choosing a native route. Stop and heater-off remain independent of identity.
+const BAMBU_WRITE_TOOLS = new Set([
+  "print_3mf", "upload_gcode", "start_print", "set_ams_slot", "pause_print", "resume_print",
+  "process_and_print_stl",
+]);
 
 /** Tools that declare an outputSchema: their errors carry no structuredContent, which clients would validate. */
 const OUTPUT_SCHEMA_TOOLS = new Set([
@@ -2959,7 +2966,7 @@ class ThreeDPrinterMCPServer {
         return {isError: true, content: [{type: "text", text: failure.message}], structuredContent: failure};
       }
       // Set default values for common parameters; scope environment credentials to the configured default host/port
-      const { host, port, apiKey, bambuSerial, bambuToken } = resolvePrinterHostCredentials({
+      const { host, port, apiKey, bambuSerial, bambuToken, sameDefaultHost } = resolvePrinterHostCredentials({
         requestedHost: args?.host,
         requestedPort: args?.port,
         requestedApiKey: args?.api_key,
@@ -2979,6 +2986,10 @@ class ThreeDPrinterMCPServer {
       try {
         let result;
 
+        if (type.toLowerCase() === "bambu" &&
+            (BAMBU_WRITE_TOOLS.has(name) || (name === "set_printer_temperature" && args?.temperature !== 0))) {
+          assertSupportedTarget(bambuSerial, sameDefaultHost && bambuSerial === DEFAULT_BAMBU_SERIAL ? DEFAULT_BAMBU_MODEL : undefined);
+        }
         const target: PrinterTarget = {
           type, host, port,
           apiKey: type.toLowerCase() === "bambu" ? `${bambuSerial}:${bambuToken}` : apiKey,

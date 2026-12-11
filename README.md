@@ -474,7 +474,7 @@ Every print start and positive heating command, on every backend, goes through a
 
 The [Bambu Lab H3C](https://github.com/bambulab/BambuStudio/blob/v02.09.02.65/resources/printers/N10.json) (`N10`, serial prefix `32X`) and [P3C](https://github.com/bambulab/BambuStudio/blob/v02.09.02.65/resources/printers/N11.json) (`N11`, `331`) support status only. The H3C can also report its `toolRack`, including docks, nozzles and rack AMS units. These readings come from Bambu Studio’s field definitions and simulated reports. Neither printer has been tested here.
 
-In Counterpart, a client that reads `counterpart_setup_fields` → model → `statusOnly` can add an H3C or P3C for monitoring. These entries stay separate from the printable `choices`. The printer reports progress and can be stopped. Printing, resume and spool selection stay unavailable. A recognized serial overrides a stale model setting in the capability display. It never authorizes an operation.
+In Counterpart, a client that reads `counterpart_setup_fields` → model → `statusOnly` can add an H3C or P3C for monitoring. These entries stay separate from the printable `choices`. The printer reports progress and can be stopped. Printing, resume and spool selection stay unavailable. A recognized serial overrides a stale model setting in the capability display. It never authorizes an operation. Discovery and setup return `statusOnlyModel` for a recognized monitor. The ordinary `model` field stays empty for that connection.
 
 Read the printer's current status. The response is the backend's own status data: Bambu returns temperatures, job state, progress, layers, time remaining, and AMS data; OctoPrint returns printer state and temperatures; Klipper returns the Moonraker host state only.
 
@@ -516,7 +516,7 @@ Upload G-code to the printer, and optionally start it. Pass `gcode_path` for a l
 }
 ```
 
-- Without `print`, the file is only uploaded and nothing is inspected or started.
+- Without `print`, the server uploads the file without starting it or inspecting its contents. On Bambu printers it checks the printer’s current identity over MQTT first. A status-only connection cannot receive an upload.
 - With `print: true`, the exact uploaded bytes are inspected first (every `S` and `R` heater target, tool changes, and hardware and material ceilings), and the printer's state is checked before the job starts.
 - Printing needs a declared material: slicer metadata in the file (`; filament_type = PLA`) or the `material` argument, which must not contradict the file.
 - On Bambu printers, files go to `cache/` over FTPS (a missing cache is created after checking the root, and existing names are refused), and printing also needs the model (`bambu_model` or `BAMBU_MODEL`). Automatic printing after upload supports `.gcode` only; print `.3mf` projects with `print_3mf`.
