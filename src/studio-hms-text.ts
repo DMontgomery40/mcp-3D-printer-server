@@ -1,3 +1,4 @@
+import { HMS_MESSAGES, PRINT_ERROR_MESSAGES } from "./safety/hms-messages.js";
 /**
  * HMS and print-error text from the user's own Bambu Studio download.
  * For display only. Bambu Studio downloads hms_en_<serial prefix>.json and
@@ -55,4 +56,11 @@ export function studioDownloadedText(kind: "hms" | "error", code: string, serial
     }
   }
   return undefined;
+}
+
+/** Prefer the same versioned text as the dedicated server. Local text is for display only. */
+export function studioMessage(kind: "hms" | "error", code: string, serial: string): string | undefined {
+  const entry = (kind === "hms" ? HMS_MESSAGES : PRINT_ERROR_MESSAGES)[code];
+  const pinned = typeof entry === "string" ? entry : entry?.[serial.trim().toUpperCase().slice(0, 3)] ?? entry?.["*"];
+  return pinned ?? studioDownloadedText(kind, code, serial);
 }

@@ -6,7 +6,7 @@ import path from "node:path";
 import JSZip from "jszip";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StdioClientTransport } from "./support/stdio.mjs";
 import { BambuImplementation, checkedFile } from "../dist/printers/bambu.js";
 import { FlightRecords, flightKey } from "../dist/counterpart/flight-record.js";
 const root = path.dirname(

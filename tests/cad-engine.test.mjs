@@ -513,6 +513,23 @@ test("a runtime that no longer matches requirements.lock still needs a real setu
   assert.equal(calls.length, 0, "nothing ran: a changed runtime is setup's job");
 });
 
+test("cancellation during smoke-test preparation leaves no proof or job, and a later call retries", async t => {
+  const { engine, root, calls } = await staleRuntime(t);
+  const controller = new AbortController();
+  const confined = engine.confined.bind(engine);
+  const cancel = t.mock.method(engine, "confined", (...args) => {
+    controller.abort(new Error("cancelled during preparation"));
+    return confined(...args);
+  });
+  await assert.rejects(engine.ensureReady(controller.signal), /cancelled during preparation/);
+  assert.equal(calls.length, 0, "do not dispatch a process after cancellation");
+  assert.equal((await engine.status()).ready, false);
+  assert.deepEqual((await fs.readdir(root)).filter(name => name.startsWith("verify-")), []);
+  cancel.mock.restore();
+  assert.equal((await engine.ensureReady()).ready, true);
+  assert.deepEqual((await fs.readdir(root)).filter(name => name.startsWith("verify-")), []);
+});
+
 test("a failed automatic re-check is reported once and not retried on every status call (#609)", async (t) => {
   const { engine, calls } = await staleRuntime(t, { smokeOk: false });
   const status = await engine.ensureReady();

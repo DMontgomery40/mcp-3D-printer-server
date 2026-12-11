@@ -296,3 +296,17 @@ test("Bambu progress refuses ambiguous V2 readings and decodes a zero CTC readin
     assert.equal(progress.temps.chamber, 0);
   }
 });
+
+test("a pinned hidden notice is informational only for the matching model and serial", () => {
+  const entry = { attr: 0x05000600, code: 0x00020070 };
+  const reported = (serial, model, hms) => valid(mapBambu({ gcode_state: "IDLE", hms }, AT,
+    { connected: true, serial, model })).problems;
+  const notices = reported("20PTEST", "x2d", [entry, entry]);
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].severity, "info");
+  assert.equal(reported("01PTEST", "x2d", [entry])[0].severity, "error");
+  assert.equal(reported("20PTEST", "p1s", [entry])[0].severity, "error");
+  assert.equal(reported("20PTEST", "x2d", [{...entry, code: 0x10070}])[0].severity, "fatal");
+  assert.equal(reported("20PTEST", "x2d", [{}])[0].code, "HMS_MALFORMED");
+  assert.equal(reported("22ETEST", "p2s", [{ attr: 0x05000200, code: 0x3000a }])[0].severity, "warning");
+});

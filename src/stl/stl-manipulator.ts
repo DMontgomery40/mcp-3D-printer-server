@@ -184,6 +184,10 @@ export type TransformationParams = {
   selectionBounds?: THREE.Box3;
 };
 
+function cancelledSlice(slicerType: SlicerType, slicerPath: string): SlicerError {
+  return new SlicerError('execution', 'Slicing operation cancelled', { slicerType, slicerPath, cancelled: true, timedOut: false });
+}
+
 export class STLManipulator extends EventEmitter {
   private tempDir: string;
   private activeOperations: Map<string, boolean> = new Map();
@@ -1211,7 +1215,7 @@ export class STLManipulator extends EventEmitter {
     processOverrides?: ProcessOverrides,
     signal?: AbortSignal
   ): Promise<SliceOutput> {
-    signal?.throwIfAborted();
+    if (signal?.aborted) throw cancelledSlice(slicerType, slicerPath);
     const once = (options?: BambuSliceOptions) => this.sliceSTLOnce(stlFilePath, slicerType, slicerPath,
       slicerProfile, progressCallback, printerPreset, filamentProfile, options, processOverrides, signal);
     const layers = bambuOptions?.pauseAtLayers?.length ? bambuOptions.pauseAtLayers : undefined;
@@ -1262,7 +1266,7 @@ export class STLManipulator extends EventEmitter {
     processOverrides?: ProcessOverrides,
     signal?: AbortSignal
   ): Promise<SliceOutput> {
-    signal?.throwIfAborted();
+    if (signal?.aborted) throw cancelledSlice(slicerType, slicerPath);
     const operationId = this.generateOperationId();
     this.activeOperations.set(operationId, true);
     const bambuCli = STLManipulator.usesBambuCliPreparation(slicerType, printerPreset);
@@ -1468,7 +1472,7 @@ export class STLManipulator extends EventEmitter {
 
       const checkCancelled = () => {
         if (signal?.aborted || !this.activeOperations.get(operationId)) {
-          throw new SlicerError('execution', 'Slicing operation cancelled', { slicerType, slicerPath, cancelled: true, timedOut: false });
+          throw cancelledSlice(slicerType, slicerPath);
         }
       };
       checkCancelled();

@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { performance } from "node:perf_hooks";
+import { setTimeout as delay } from "node:timers/promises";
 import { CadRefusal, cadFailure } from "./cad/refusal.js";
 import { writeCadProject3mf } from "./counterpart/make-3mf.js";
 import { listModelPlates } from "./counterpart/model-plates.js";
@@ -188,6 +189,7 @@ export class CadEngine {
       inputs: inputDirectories,
     });
     await fs.mkdir(path.join(job, "tmp"), { recursive: true, mode: 0o700 });
+    signal?.throwIfAborted();
     return this.system.run(
       sandbox.command,
       [
@@ -309,24 +311,16 @@ export class CadEngine {
       );
     }
     const job = await fs.mkdtemp(path.join(this.dataDir, "verify-"));
-    const request = path.join(job, "request.json");
-    await fs.writeFile(
-      request,
-      JSON.stringify({ output: job, home: os.homedir() }),
-      { mode: 0o600 },
-    );
-    const result = JSON.parse(
-      (
-        await this.confined(
-          "smoke",
-          request,
-          job,
-          [request],
-          180_000,
-          signal,
-        )
-      ).stdout,
-    );
+    let result;
+    try {
+      const request = path.join(job, "request.json");
+      await fs.writeFile(request, JSON.stringify({ output: job, home: os.homedir() }), { mode: 0o600 });
+      const smoke = await this.confined("smoke", request, job, [request], 180_000, signal);
+      result = JSON.parse(smoke.stdout);
+    } finally {
+      await fs.rm(job, { recursive: true, force: true });
+    }
+    signal?.throwIfAborted();
     if (
       result.build123d !== BUILD123D ||
       !result.watertight ||
@@ -415,7 +409,7 @@ export class CadEngine {
               error:
                 "Another CAD operation is running; this MCP re-checks its unchanged runtime by itself when that finishes. Ask again shortly.",
             };
-          await new Promise((resolve) => setTimeout(resolve, 500));
+          await delay(Math.min(500, Math.max(1, until - performance.now())), undefined, { signal: bounded });
         }
       }
     } catch (e) {

@@ -1,5 +1,5 @@
 import { activeNozzleTemperature, nozzleTemperatures, packedTemperature } from "./extruders.js";
-import { BambuConnections, getPrinterKey, isStatusUpdate, requestStatusUpdate, subscribePrinterReports } from "./bambu-connections.js";
+import { BambuConnections, CONNECT_TIMEOUT_MS, getPrinterKey, isStatusUpdate, requestStatusUpdate, subscribePrinterReports } from "./bambu-connections.js";
 import { directPrintOptionReport, resolveStudioPrintOptions, usedNozzleCount, type CallerPrintOptions } from "../studio-print-options.js";
 import {flightKey,type PrintGeometry} from "../counterpart/flight-record.js";
 import {geometryFromGcode,geometryFromFile} from "../counterpart/print-geometry.js";
@@ -299,7 +299,7 @@ class BambuClientStore extends BambuConnections {
   async getPrinter(host: string, serial: string, token: string): Promise<BambuClient> {
     const key = getPrinterKey(host, serial, token);
     return this.connectOnce(key, () => new StringSequenceBambuClient({
-      host, serialNumber: serial, accessToken: token, reconnectInterval: 0,
+      host, serialNumber: serial, accessToken: token, reconnectInterval: 0, connectTimeout: CONNECT_TIMEOUT_MS,
     }), (printer, current) => {
       printer.on("printer:dataUpdate", (data, changed) => {
         if (current()) this.reportMerged(key, host, serial, data, changed);
@@ -630,6 +630,7 @@ export class BambuImplementation extends PrinterImplementation {
       // status UNKNOWN, so wait for gcode_state within the same 1.5 s bound.
       const deadline = Date.now() + 1500;
       while (typeof printer.data?.gcode_state !== "string" && Date.now() < deadline) {
+        this.printerStore.assertCurrent(printer);
         await sleep(50);
       }
 

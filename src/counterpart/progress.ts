@@ -4,6 +4,7 @@
  * Sources are cited per mapper; rows marked "simulator" were also checked
  * against a running instance (see CHANGELOG evidence notes).
  */
+import { hmsCode, isHiddenNotice } from "../safety/printer-state.js";
 import { activeExtruder, packedTemperature, unsigned32 } from "../printers/extruders.js";
 import {
   type CounterpartJob,
@@ -379,6 +380,7 @@ export function bambuHmsSeverity(code: number): ProblemSeverity {
 export function mapBambu(raw: any, observedAt: string, options: {
   connected: boolean;
   model?: string;
+  serial?: string;
   messageFor?: (kind: "hms" | "error", code: string) => string | undefined;
 }): CounterpartProgress {
   if (!options.connected || !raw || typeof raw !== "object") return progressResult(observedAt, "offline", { problems: [] });
@@ -394,21 +396,29 @@ export function mapBambu(raw: any, observedAt: string, options: {
   if (printError !== 0 && printError !== BAMBU_CANCEL_ERROR) {
     problems.push({ code: hex(printError, 8), severity: "error", message: options.messageFor?.("error", hex(printError, 8)) ?? `Printer error ${hex(printError, 8)}` });
   }
-  for (const entry of Array.isArray(raw.hms) ? raw.hms : []) {
-    const attr = bambuCode(entry?.attr);
-    const code = bambuCode(entry?.code);
-    if (attr === undefined || code === undefined) continue;
-    const key = [attr >>> 16, attr & 0xffff, code >>> 16, code & 0xffff].map((part) => hex(part, 4)).join("_");
+  const model = String(options.model ?? raw.model ?? "").trim().toLowerCase();
+  const seen = new Set<string>();
+  for (const reported of Array.isArray(raw.hms) ? raw.hms : []) {
+    const entry = hmsCode(reported);
+    const key = entry ? entry.hex.match(/.{4}/g)!.join("_") : "HMS_MALFORMED";
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (!entry) {
+      problems.push({ code: key, severity: "error", message: "The printer reported an HMS entry that cannot be read." });
+      continue;
+    }
+    const hidden = isHiddenNotice(options.serial ?? "", model, entry);
     problems.push({
       code: key,
-      severity: bambuHmsSeverity(code),
-      message: options.messageFor?.("hms", key.replace(/_/g, "")) ?? `HMS ${key}`,
-      url: `https://e.bambulab.com/index.php?e=${key.replace(/_/g, "")}&s=device_hms&lang=en`,
+      severity: hidden ? "info" : bambuHmsSeverity(entry.code),
+      message: hidden
+        ? "Bambu lists this code for this printer without a description; the printer and Bambu Studio do not show it."
+        : options.messageFor?.("hms", entry.hex) ?? "HMS " + key,
+      url: "https://e.bambulab.com/index.php?e=" + entry.hex + "&s=device_hms&lang=en",
     });
   }
   const taskId = typeof raw.task_id === "number" ? String(raw.task_id) : nonEmptyText(raw.task_id);
   const totalLayers = layerNumber(raw.total_layer_num);
-  const model = String(options.model ?? raw.model ?? "").trim().toLowerCase();
   // V2 reports (H2/X2D) carry the active extruder's temperature and spool in device.extruder
   // (Bambu Studio DevExtruderSystem.cpp ParseV2_0); older reports use nozzle_temper and tray_now.
   const active = activeExtruder(raw);

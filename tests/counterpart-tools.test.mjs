@@ -13,7 +13,7 @@ import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import axios from "axios";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StdioClientTransport } from "./support/stdio.mjs";
 import { cameraNativeAvailable } from "../dist/counterpart/camera-stream.js";
 import { CounterpartService } from "../dist/counterpart/service.js";
 import { SELF_CHECK_OUTPUT_SCHEMA } from "../dist/counterpart/self-check.js";
@@ -468,13 +468,13 @@ test("Bambu progress reads Studio 2.9 text by printer, keeps warnings visible an
         { ecode: "050002000003000A", intro: subdir || "legacy" },
         { ecode: "050002000003000B", intro: "" },
       ] },
-      device_error: { en: [{ ecode: "0500C010", intro: "print problem" }] },
+      device_error: { en: [{ ecode: "0ABCFE01", intro: "print problem" }] },
     } }));
   }
   const { BambuImplementation } = await import("../dist/printers/bambu.js");
   const bambu = new BambuImplementation();
   bambu.flightRecords.sample = async () => {};
-  bambu.getStatus = async () => ({ connected: true, raw: { gcode_state: "FAILED", print_error: 0x0500c010,
+  bambu.getStatus = async () => ({ connected: true, raw: { gcode_state: "FAILED", print_error: 0x0abcfe01,
     hms: [{ attr: 0x05000200, code: 0x0003000A }, { attr: 0x05000200, code: 0x0003000B }] } });
   const service = new CounterpartService(() => bambu, axios.create(), { name: "test", version: "0" });
   const read = async (serial = "22ETEST") => (await service.printProgress({
@@ -517,4 +517,9 @@ test("a failed Bambu connection never becomes live printer info", async () => {
   assert.equal(info.live, false);
   assert.equal(info.printer.serial, "030TEST");
   assert.equal(requests, 1);
+});
+
+test("the pinned Bambu Studio message is available without any local Studio installation", async () => {
+  const { studioMessage } = await import("../dist/studio-hms-text.js");
+  assert.match(studioMessage("error", "0500C010", "20PTEST"), /USB flash drive/i);
 });

@@ -5,7 +5,7 @@ import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StdioClientTransport } from "./support/stdio.mjs";
 import { cadExamples, cadExampleLines, cadExamplesTool, CAD_EXAMPLE_ORDER } from "../dist/cad/examples.js";
 import { CAD_DESIGN_PROMPT } from "../dist/cad/contracts.js";
 import { designGuidance, FDM_FIT_GUIDANCE, FDM_FLEXURES, FDM_CORE } from "../dist/design-guidance.js";

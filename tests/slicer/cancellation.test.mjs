@@ -39,7 +39,7 @@ for (const mode of ["exit then abort", "abort before exit", "timeout", "owned gr
       timeoutMs: mode === "timeout" ? 2000 : 9000,
       ...(mode === "exit then abort" ? { isCancelled: () => controller.signal.aborted } : { signal: controller.signal }),
     }).then(() => assert.fail("cancelled slicer returned output"), error => error);
-    await until(() => existsSync(receipt));
+    await until(() => existsSync(receipt) && /^\d+,\d+$/.test(readFileSync(receipt, "utf8")));
     const [child, helper] = readFileSync(receipt, "utf8").split(",").map(Number);
     t.after(async () => {
       for (const pid of [child, helper]) {
@@ -65,4 +65,14 @@ for (const mode of ["exit then abort", "abort before exit", "timeout", "owned gr
 test("a previously cancelled request never starts the slicer", async () => {
   await assert.rejects(runSlicerProcess({ command: "no-such-executable", args: [], timeoutMs: 2000,
     slicerType: "fixture", signal: AbortSignal.abort() }), e => e instanceof SlicerError && e.details.cancelled === true);
+});
+
+test("an already cancelled automatic slice retains its structured execution error", async () => {
+  const { STLManipulator } = await import("../../dist/stl/stl-manipulator.js");
+  const root = await trackedMkdtemp(path.join(os.tmpdir(), "aborted-slice-"));
+  const manipulator = new STLManipulator(root);
+  await assert.rejects(
+    manipulator.sliceSTL("unused.3mf", "bambustudio", "unused-slicer", undefined, undefined, undefined,
+      undefined, undefined, undefined, AbortSignal.abort()),
+    e => e instanceof SlicerError && e.phase === "execution" && e.details.cancelled === true && !e.details.timedOut);
 });

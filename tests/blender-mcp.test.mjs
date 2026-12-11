@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StdioClientTransport } from "./support/stdio.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const fixture = path.join(root, "tests/fixtures/blender-mcp-server.mjs");
@@ -210,7 +210,9 @@ test("Blender validates large binary STLs in bounded memory and checks the final
   fs.writeSync(fd, header);
   fs.ftruncateSync(fd, bytes); // Sparse, finite triangles: no large test allocation.
   fs.closeSync(fd);
-  const request = { stl_path: input, operations: ["decimate:0.5"] };
+  // This is a 256 MiB geometry/heap test, not a deadline test. Allow CPU contention
+  // without changing its mesh size, heap ceiling, or final-triangle assertions.
+  const request = { stl_path: input, operations: ["decimate:0.5"], timeout_ms: 10000 };
   const preview = await peer.call("blender_mcp_edit_model", request);
   assert.equal(preview.isError, undefined, errorText(preview));
   const invalid = Buffer.alloc(4);

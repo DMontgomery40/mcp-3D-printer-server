@@ -8,7 +8,7 @@ export function getPrinterKey(host: string, serial: string, token: string): stri
 
 // Covers the MQTT handshake *and* subscription setup. The transport's own
 // timeout stops at CONNACK, before a printer has a usable report stream.
-const CONNECT_TIMEOUT_MS = 8_000;
+export const CONNECT_TIMEOUT_MS = 8_000;
 
 /** Version replies and command acknowledgements are not telemetry. */
 export function isStatusUpdate(change: Record<string, unknown>): boolean {
@@ -130,7 +130,11 @@ export abstract class BambuConnections {
       // With automatic reconnect disabled MQTT.js can close without emitting
       // "offline" or receiving a DISCONNECT packet (e.g. Wi-Fi goes away).
       const mqtt = (client as unknown as { mqttClient?: NodeJS.EventEmitter }).mqttClient;
-      mqtt?.once("close", () => { void retire(); });
+      mqtt?.once("close", () => {
+        // A socket can disappear without an MQTT DISCONNECT. Notify in-flight
+        // fresh reads as well as retiring the cached client and its reports.
+        if (active) client.emit("client:disconnect", false);
+      });
       await handshake;
       if (!active) throw new Error("Printer connection closed.");
       this.printers.set(key, client);

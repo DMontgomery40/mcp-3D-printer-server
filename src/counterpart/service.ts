@@ -32,7 +32,7 @@ import {
   type PrinterIdentity,
   type PrinterKind,
 } from "./contract.js";
-import { studioDownloadedText } from "../studio-hms-text.js";
+import { studioMessage } from "../studio-hms-text.js";
 import { mapBambu } from "./progress.js";
 import { isDualNozzleModel, normalizeModel } from "../safety/limits.js";
 import { feedFromBambuReport, UNKNOWN_FEED, type PrinterFeed } from "../slicer/filament-feed.js";
@@ -189,8 +189,8 @@ export class CounterpartService {
       const serial = target.apiKey.split(":")[0];
       const progress = mapBambu(status?.raw, status?.observedAt ?? new Date().toISOString(), {
         connected: status?.connected === true,
-        model: process.env.BAMBU_MODEL,
-        messageFor: (kind, code) => studioDownloadedText(kind, code, serial),
+        model: process.env.BAMBU_MODEL, serial,
+        messageFor: (kind, code) => studioMessage(kind, code, serial),
       });
       const physical = this.bambu(target).flightRecords.physicalForReport(
         flightKey(target.host, serial), status?.connected === true ? status.raw : undefined,
