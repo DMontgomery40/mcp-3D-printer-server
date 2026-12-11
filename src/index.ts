@@ -153,6 +153,7 @@ import { SETUP_FIELDS_OUTPUT_SCHEMA, genericSetupFields, slicerSetup, type Slice
 import { detectProfilesRoot, resolveBblFilamentProfile } from "./slicer/profile-flatten.js";
 import { buildAmsSlotRequest, filamentProfileFields, type FilamentProfileFields } from "./ams-slot.js";
 import { isConfiguredDefaultHost, isConfiguredDefaultTarget, resolvePrinterHostCredentials } from "./host-credentials.js";
+import { readSingleSpoolRequest } from "./counterpart/single-spool.js";
 import { PROPOSE_FILAMENTS_INPUT_PROPERTIES, PROPOSE_FILAMENTS_OUTPUT_SCHEMA, proposeFilaments, type ProposalTray } from "./counterpart/filaments.js";
 import { bambuColourNames } from "./printers/bambu-filaments.js";
 
@@ -791,7 +792,7 @@ function validateBambuModel(model: string): BambuModel {
 
 /** An inventory model hint: the argument, else BAMBU_MODEL; validated when present, never required. */
 function optionalBambuModelHint(value: unknown): string | undefined {
-  const requested = String(value ?? DEFAULT_BAMBU_MODEL ?? "").trim().toLowerCase();
+  const requested = String(value ?? "").trim().toLowerCase();
   return requested ? validateBambuModel(requested) : undefined;
 }
 
@@ -1933,7 +1934,7 @@ class ThreeDPrinterMCPServer {
           },
           {
             name: "counterpart_propose_filaments",
-            description: "Counterpart contract (counterpart/1): which loaded spool prints each of a model's colours, before slicing. Reads the printer's filaments once (Bambu: the AMS and external spools). trays lists the spools a person may choose (label like \"A2\" or \"External\", a person-readable name, colour, material, feed, and the filament profile slice_stl takes). proposal gives each filament its nearest spool in OKLab colour with the asked-for material preferred, and a verdict: same-colour, closest (that colour isn't loaded; note says so), no-colour or none. One print feeds from one source: the AMS or the external spool. Pass chosen to check the person's spools against what is loaded now; mapping then lists every filament slot's spool (painted slots included), and problems says why a choice can't print.",
+            description: "For one spool, send single with filaments: [] and read single.selection. Repeat with chosen at index 1 to check a prior spool. For multiple colours, use the model filaments. Counterpart contract (counterpart/1): which loaded spool prints each of a model's colours, before slicing. Reads the printer's filaments once (Bambu: the AMS and external spools). trays lists the spools a person may choose (label like \"A2\" or \"External\", a person-readable name, colour, material, feed, and the filament profile slice_stl takes). proposal gives each filament its nearest spool in OKLab colour with the asked-for material preferred, and a verdict: same-colour, closest (that colour isn't loaded; note says so), no-colour or none. One print feeds from one source: the AMS or the external spool. Pass chosen to check the person's spools against what is loaded now; mapping then lists every filament slot's spool (painted slots included), and problems says why a choice can't print.",
             inputSchema: {
               type: "object",
               properties: {
@@ -3075,9 +3076,11 @@ class ThreeDPrinterMCPServer {
               ...(typeof args?.serial === "string" ? { serial: args.serial } : {}) }));
 
           case "counterpart_propose_filaments": {
+            if (args?.single !== undefined) readSingleSpoolRequest(args);
             const bambu = type.toLowerCase() === "bambu";
             const inventory = await this.counterpart.filaments(target, bambu ? {
-              bambuModel: optionalBambuModelHint(args?.bambu_model),
+              freshSpools: args?.single !== undefined,
+              bambuModel: optionalBambuModelHint(target.bambuModel),
               nozzleDiameter: String(args?.nozzle_diameter || DEFAULT_NOZZLE_DIAMETER),
             } : {});
             const trays: ProposalTray[] = inventory.slots.flatMap(slot => {
@@ -3087,7 +3090,8 @@ class ThreeDPrinterMCPServer {
                 filamentId: slot.filamentId ?? "", feed: number >= 254 ? "external" : "ams", sliceable: Boolean(slot.profile),
                 ...(slot.profile ? { profile: slot.profile } : {}) }];
             });
-            const proposal = proposeFilaments({ trays, filaments: Array.isArray(args?.filaments) ? args.filaments : [],
+            const proposal = proposeFilaments({ trays, single: args?.single, currentSlot: inventory.current_slot ?? undefined,
+              ...(!bambu ? {fixedFeeds: inventory.slots} : {}), filaments: Array.isArray(args?.filaments) ? args.filaments : [],
               ...(Array.isArray(args?.painted) ? { painted: args.painted } : {}), ...(Array.isArray(args?.chosen) ? { chosen: args.chosen } : {}),
               sliced: args?.sliced === true, // Colour words ("White") come from Bambu Studio's colour table whatever the printer.
               names: bambuColourNames({ slicerType: DEFAULT_SLICER_TYPE, slicerPath: DEFAULT_SLICER_PATH || undefined }) });
@@ -3103,7 +3107,7 @@ class ThreeDPrinterMCPServer {
 
           case "get_printer_filaments": {
             const filamentOptions = type.toLowerCase() === "bambu" ? {
-              bambuModel: optionalBambuModelHint(args?.bambu_model),
+              bambuModel: optionalBambuModelHint(target.bambuModel),
               nozzleDiameter: String(args?.nozzle_diameter || DEFAULT_NOZZLE_DIAMETER),
             } : {};
             return structured(await this.counterpart.filaments(target, filamentOptions));

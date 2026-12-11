@@ -1,3 +1,4 @@
+import { checkedSpoolModel } from "./single-spool.js";
 import {snapshotFrame} from "./fresh-frame.js";
 import {physicalProblems} from "./visual-evidence.js";
 import type {VisualSubmission} from "./visual-evidence.js";
@@ -57,6 +58,7 @@ export type BambuControlRoute = (command: "stop" | "pause" | "resume") =>
 
 /** Bambu inventory hints: the model and nozzle select model-specific filament profiles. */
 export interface BambuFilamentOptions {
+  freshSpools?: boolean;
   bambuModel?: string;
   nozzleDiameter?: string;
 }
@@ -358,22 +360,25 @@ export class CounterpartService {
     const bambu = this.bambu(target);
     const source = this.bambuProfileSource();
     const read = async () => {
-      const status = await bambu.getStatus(target.host, target.port, target.apiKey);
+      const status = options.freshSpools
+        ? await bambu.getFreshFilamentStatus(target.host, target.apiKey)
+        : await bambu.getStatus(target.host, target.port, target.apiKey);
       if (status?.connected === false) throw new Error(`Could not read the printer's filament: ${status?.error ?? "not connected"}`);
       const name = statusOnlyPrinterName(target.apiKey.split(":")[0], status?.model);
       if (name) throw new Error(`Bambu Lab ${name} feeds are unavailable for slicing. Check get_printer_status for the printer's report.`);
-      return { status, inventory: normalizePrinterFilamentInventory(status, source, options.bambuModel, options.nozzleDiameter) };
+      const model = options.freshSpools ? checkedSpoolModel(status, options.bambuModel) : options.bambuModel;
+      return { status, model, inventory: normalizePrinterFilamentInventory(status, source, model, options.nozzleDiameter) };
     };
-    let { status, inventory } = await read();
+    let { status, model, inventory } = await read();
     if (inventory.trays.length === 0) {
       await new Promise((resolve) => setTimeout(resolve, 1500));
-      ({ status, inventory } = await read());
+      ({ status, model, inventory } = await read());
     }
-    const external = externalSpools(status, source, options.bambuModel, options.nozzleDiameter);
+    const external = externalSpools(status, source, model, options.nozzleDiameter);
     return { slots: counterpartSlots(inventory, external), ...inventory };
   }
 
-  async filaments(target: PrinterTarget, options: BambuFilamentOptions = {}): Promise<{ slots: FilamentSlot[] }> {
+  async filaments(target: PrinterTarget, options: BambuFilamentOptions = {}): Promise<{ slots: FilamentSlot[]; current_slot?: number | null }> {
     const generic = this.generic(target);
     if (!generic) return this.bambuFilaments(target, options);
     const slots = await generic.counterpartFilaments(target.host, target.port, target.apiKey);

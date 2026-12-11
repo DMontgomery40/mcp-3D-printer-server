@@ -1,0 +1,115 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { proposeFilaments, PROPOSE_FILAMENTS_INPUT_PROPERTIES, PROPOSE_FILAMENTS_OUTPUT_SCHEMA } from "../dist/counterpart/filaments.js";
+
+const pla = {slot: 0, label: "A1", feed: "ams", name: "Black PLA", colour: "#000000", material: "PLA",
+  filamentId: "GFA00", profile: "/profiles/black.json", sliceable: true};
+const petg = {slot: 2, label: "A3", feed: "ams", name: "Teal PETG", colour: "#008080", material: "PETG",
+  filamentId: "GFG01", profile: "/profiles/teal.json", sliceable: true};
+const choice = ({slot, colour, material, filamentId}) => ({index: 1, slot, colour, material, filamentId});
+const propose = (single = {}, extra = {}) => proposeFilaments({filaments: [], trays: [pla, petg], currentSlot: 2, single, ...extra});
+function blocked(answer, code) {
+  assert.equal(answer.single.needsChoice, true);
+  assert.equal(answer.problems[0].code, code);
+  assert.equal(answer.mapping, undefined);
+  assert.equal(answer.single.selection, undefined);
+  assert.equal(answer.single.profile, undefined);
+}
+
+test("one spool is opt-in, leaving existing multi-colour and empty requests alone", () => {
+  assert.ok(PROPOSE_FILAMENTS_INPUT_PROPERTIES.single);
+  assert.ok(PROPOSE_FILAMENTS_OUTPUT_SCHEMA.properties.single);
+  const previous = proposeFilaments({trays:[pla, petg], filaments:[]});
+  assert.equal(previous.single, undefined);
+  assert.equal(previous.mapping, undefined);
+  assert.deepEqual(previous.proposal, []);
+});
+
+test("the active profile wins within a preference, never just because a spool is loaded", () => {
+  assert.equal(propose().single.reason, "current");
+  assert.equal(propose().single.proposedSlot, 2);
+  const answer = propose({preferredMaterial:"pla"});
+  assert.equal(answer.single.proposedSlot, 0);
+  assert.equal(answer.single.reason, "preferred-material");
+  assert.deepEqual(answer.single.selection, {material:"PLA", useAms:true, amsSlots:[0], autoMatchAms:false});
+  assert.equal(answer.single.profile, pla.profile);
+  assert.equal(answer.single.colour, "#000000");
+  assert.deepEqual(answer.mapping, [{index:1, slot:0}]);
+  assert.equal(propose({}, {currentSlot:undefined}).single.reason, "first-loaded");
+  const alsoPetg = {...petg, slot: 1, label:"A2"};
+  assert.equal(propose({preferredMaterial:"PETG"}, {trays:[alsoPetg, petg]}).single.selectedSlot, 2);
+  blocked(propose({material:"ABS"}), "material-not-loaded");
+  blocked(propose({material:"PETG"}, {trays:[pla, {...petg, profile:undefined, sliceable:false}]}), "no-profile");
+});
+
+test("keep the explicit PETG choice even when PLA was proposed and repeat the check just before sending", () => {
+  const chosen = [choice(petg)];
+  const answer = propose({preferredMaterial:"PLA"}, {chosen});
+  assert.equal(answer.single.proposedSlot, 0);
+  assert.equal(answer.single.selectedSlot, 2);
+  assert.equal(answer.single.reason, "chosen");
+  assert.equal(answer.single.needsChoice, false);
+  assert.equal(answer.single.profile, petg.profile);
+  assert.deepEqual(answer.mapping, [{index:1, slot:2}]);
+  assert.deepEqual(answer.single.selection, {material:"PETG", useAms:true, amsSlots:[2], autoMatchAms:false});
+  for (const replaced of [{colour:"#FFFFFF"}, {filamentId:"GFG99"}, {material:"PLA"}, {slot:3}]) {
+    blocked(propose({preferredMaterial:"PLA"}, {chosen, trays:[pla, {...petg,...replaced}]}), "spool-changed");
+  }
+  blocked(propose({}, {chosen:[{index:1,slot:2}]}), "spool-identity-required");
+  blocked(propose({}, {chosen, trays:[pla, petg, {...petg}]}), "ambiguous-slot");
+  blocked(propose({}, {chosen, trays:[]}), "spool-changed");
+  blocked(propose({slot:0}, {chosen}), "conflicting-choices");
+});
+
+test("a single external spool has an explicit mapping, two externals require a choice", () => {
+  const left = {...petg, feed:"external", slot:254, label:"Left external"};
+  const right = {...pla, feed:"external", slot:255, label:"Right external"};
+  const answer = propose({feed:"external"}, {trays:[pla, left]});
+  assert.equal(answer.single.selectedSlot, 254);
+  assert.deepEqual(answer.single.selection, {material:"PETG", useAms:false, amsSlots:[254], autoMatchAms:false});
+  blocked(propose({feed:"external"}, {trays:[left, right]}), "choose-external");
+  assert.equal(propose({slot:255}, {trays:[left, right]}).single.selectedSlot, 255);
+  blocked(propose({feed:"ams"}, {trays:[right]}), "no-spools");
+  assert.equal(propose({slot:128}, {trays:[{...petg,slot:128}]}).single.selection.useAms, true);
+});
+
+test("an invalid single-spool request cannot be treated as an automatic choice", () => {
+  for (const single of [null, "PLA", true, [], {preferedMaterial:"ABS"}, {slot:-1}, {material:"  "}, {feed:"other"}]) {
+    assert.throws(() => propose(single), /single/i);
+  }
+  for (const extra of [{filaments:[{index:1}]}, {painted:[{index:2}]}, {sliced:true}, {chosen:[]}]) {
+    assert.throws(() => propose({}, extra), /single/i);
+  }
+});
+
+test("a saved spool needs the entire reported identity, including a syntactically valid colour", () => {
+  for (const colour of ["#008080garbage", "#0080809", "#008080  ", 123]) {
+    blocked(propose({}, {chosen:[{...choice(petg), colour}]}), "spool-identity-required");
+  }
+  assert.equal(propose({}, {chosen:[{...choice(petg), colour:"#008080FF"}]}).single.selectedSlot, 2);
+  for (const extra of [{filaments:true}, {painted:42}, {sliced:"true"}, {chosen:null}, {chosen:"0"}])
+    assert.throws(() => propose({}, extra), /single/i);
+});
+
+test("a fixed feed distinguishes a profile from a configured material and rejects ambiguous reports", () => {
+  const fixed = (single, ...fixedFeeds) => propose(single, {trays:[], fixedFeeds});
+  const live = {material:"PETG", profile:"teal.json"};
+  assert.deepEqual(fixed({preferredMaterial:"PLA"}, live).single.selection, {material:"PETG"});
+  assert.equal(fixed({}, live).single.profile, live.profile);
+  assert.equal(fixed({preferredMaterial:"PLA"}).single.reason, "configured");
+  assert.equal(fixed({preferredMaterial:"PLA"}).single.profile, undefined);
+  blocked(fixed({material:"PLA"}, live), "material-not-loaded");
+  blocked(fixed({feed:"ams"}, live), "spool-changed");
+  blocked(fixed({preferredMaterial:"PLA"}, live, live), "ambiguous-feed");
+  blocked(fixed({preferredMaterial:"PLA"}, {material:"PETG"}), "no-profile");
+});
+
+test("a fresh report cannot turn a missing, fractional or ambiguous AMS address into a physical slot", async () => {
+  const { checkedSpoolModel } = await import("../dist/counterpart/single-spool.js");
+  for (const [unit, id] of [[null, 2], [undefined, 2], [0, ""], [0, 1.2], [0, "02"], [128, 1], [254,0], [1, [2]], [" 1", 0]]) {
+    const ams = {ams:[{id:unit, tray:[{id, state:11, tray_info_idx:"GFA00"}]}]};
+    for (const report of [{raw:{ams}}, {ams}])
+      assert.throws(() => checkedSpoolModel({model:"P1S", ...report}), /ambiguous/);
+  }
+  assert.throws(() => checkedSpoolModel({model:"P1S"}, "x1c"), /does not match/);
+});
