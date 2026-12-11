@@ -56,7 +56,8 @@ test(
       return;
     }
     const original = await call("cad_run", {
-      script: source,
+      // Python must still get a writable temporary directory inside the job.
+      script: "import tempfile\nwith tempfile.TemporaryFile() as scratch:\n scratch.write(b'ok')\n" + source,
       output_dir: dir,
       name: "part.v1",
       timeout_ms: 180000,
@@ -373,16 +374,11 @@ test(
       );
       assert.equal(r.isError, true, JSON.stringify(r));
       assert.equal(r.structuredContent.code, "cad-failed");
-      // On Linux the sandbox has its own empty /tmp: a write beside a job folder under the host's /tmp lands
-      // there and vanishes with the sandbox, so it raises nothing. The host file's absence below is the proof.
-      const privateTmp =
-        process.platform === "linux" && i === 3 && dir.startsWith("/tmp/");
-      if (!privateTmp)
-        assert.match(
-          r.content[0].text,
-          // macOS's sandbox denies; Linux's mount tree is read-only where it is bound and lacks everything else
-          /permitted|denied|reachable|Network|Permission|Read-only file system|No such file or directory/i,
-        );
+      assert.match(
+        r.content[0].text,
+        // Even when the data and job live under /tmp, writes outside the job must fail.
+        /permitted|denied|reachable|Network|Permission|Read-only file system|No such file or directory/i,
+      );
     }
     assert.equal(
       await fs.stat(path.join(dir, "outside.txt")).then(

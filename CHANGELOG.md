@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.2.91] – 2026-12-11
+
+- Fix Linux CAD setup when the data folder is under `/tmp`. The sandbox now prevents writes beside a job on either temporary filesystem. Python can still create temporary files inside the job.
+- Validation uses bubblewrap 0.11.1 on Linux and the pinned build123d 0.13.0 runtime. Setup, restarts, STEP and STL exports, and rendering pass with temporary storage. The previous behavior affected the sandbox’s own temporary filesystem. Files on the host stayed unchanged.
+
 ## [1.2.90] – 2026-12-11
 
 - Report H3C and P3C connections as status only in Counterpart. A saved P1S setting can no longer make an H3C serial advertise P1S printing, resume or AMS spool choices. Keep the stop action available.

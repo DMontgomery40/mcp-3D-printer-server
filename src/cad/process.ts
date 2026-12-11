@@ -207,9 +207,10 @@ ${r.readonly
       (file) => !(r.inputs ?? []).includes(file),
     ))
       args.push("--ro-bind", file, file);
-    // bubblewrap makes the folders above each bind on its own root tmpfs; left writable (bubblewrap 0.11), a script
-    // could create files beside the job folder (never on the host) and setup's forbidden-write proof fails
-    args.push("--remount-ro", "/");
+    // /tmp is a separate tmpfs. After creating the binds, make both parents
+    // read-only so setup can verify a job under /tmp too. The job bind stays
+    // writable, including its own TMPDIR for Python and CAD libraries.
+    args.push("--remount-ro", "/", "--remount-ro", "/tmp");
     args.push("--chdir", r.job);
     return { command: "bwrap", args };
   }
