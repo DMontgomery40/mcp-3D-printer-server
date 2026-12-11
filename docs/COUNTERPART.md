@@ -28,6 +28,12 @@ Both MCPs expose the same `counterpart/1` and `cad/1` contracts:
 - Printer and job contract: `counterpart_printer_info`, `counterpart_print_progress`, `counterpart_discover_printers`, `counterpart_setup_fields`, `counterpart_propose_filaments`, `counterpart_make_3mf`, `counterpart_part_meshes`, `counterpart_print_record`, `counterpart_print_assess`, `counterpart_diagnostics`, and `counterpart_self_check` (plus `counterpart_print_route` on Bambu for LAN/Cloud route selection).
 - Headless CAD and guidance contract: `cad_status`, `cad_setup`, `cad_run`, `cad_examples`, `cad_check_fit`, `design_guidance`, and the `cad_design` and `fdm_*` prompts.
 
+### Load design guidance
+
+Call `counterpart_printer_info` with `configured_only: true`. Its `designPrompts` field supplies the names for `prompts/get`. Read `design` and `slicing` for a design pass. Read `cad` for a code design when available. Use `cad_status` to check whether the engine is ready.
+
+Each item in `onDemand` has a `name` and a `when` condition. Pass those instructions to the worker with access to `design_guidance`. For a clip fitted over an existing part, the worker reads both the fit and flexure topics. The tool accepts one name per call. This works without a live printer.
+
 ### Choose one spool for an unsliced model
 
 Call `counterpart_propose_filaments` with `{"filaments": [], "single": {"preferredMaterial": "PLA"}}`. The server checks the loaded spools and their slicing profiles. It prefers a matching material when available, then the current spool within that group, then the first usable spool. Use `material` for a required material. A spool can be loaded without being selected.

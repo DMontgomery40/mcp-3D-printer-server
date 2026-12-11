@@ -1,3 +1,4 @@
+import { designPrompts } from "../design-guidance.js";
 import { checkedSpoolModel } from "./single-spool.js";
 import {snapshotFrame} from "./fresh-frame.js";
 import {physicalProblems} from "./visual-evidence.js";
@@ -285,6 +286,7 @@ export class CounterpartService {
     return compact({
       contract: COUNTERPART_CONTRACT,
       server: this.server,
+      designPrompts: designPrompts(cadEnabled()),
       printer: { kind, host: target.host, ...identity },
       capabilities,
       live: false,
@@ -330,6 +332,7 @@ export class CounterpartService {
     return compact({
       contract: COUNTERPART_CONTRACT,
       server: this.server,
+      designPrompts: designPrompts(cadEnabled()),
       printer: { kind, host: target.host, ...identity },
       capabilities,
     }) as CounterpartPrinterInfo;

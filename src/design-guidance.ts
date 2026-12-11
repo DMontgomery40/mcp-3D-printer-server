@@ -343,9 +343,10 @@ export const FDM_FIT_URI = "guidance://fdm/fit-by-function";
 export const FDM_FIT_RESOURCE = { uri: FDM_FIT_URI, name: "FDM fit by function", mimeType: "text/markdown",
   description: "How to choose each fit where a printed part meets a real object or another part: by what the interface has to do, with why filament prints fit the way they do, mechanisms that absorb size uncertainty, and cited starting points" };
 
+const DESIGN_PROMPT_NAME = "fdm_design";
 export const DESIGN_PROMPTS: DesignPrompt[] = [
   CAD_DESIGN_PROMPT,
-  { name: "fdm_design", title: "Design for FDM printing", text: FDM_CORE,
+  { name: DESIGN_PROMPT_NAME, title: "Design for FDM printing", text: FDM_CORE,
     description: "Persistent instructions for every design or model-editing task: plan how the object prints as part of the design, using the actual printer, filaments and slice." },
   { name: "fdm_fit", title: "Choosing a fit by function", text: FDM_FIT_GUIDANCE,
     description: "Add whenever a part meets a real object or another part: choose each fit by what that interface has to do, with why filament prints fit the way they do, mechanisms that absorb size uncertainty, and cited starting points. The same text is the fit-by-function resource." },
@@ -418,5 +419,29 @@ export function slicingGuidance(slicerType: string, capabilities: { supports: bo
 
 export const FDM_SLICING_PROMPT = { name: "fdm_slicing", title: "How this MCP slices",
   description: "Add to every design or model-editing task: how this server's slicer orients a model and generates supports, and how to check a choice with a checkpoint slice." };
+
+/** Names for a design pass, even when the printer is offline. Attach the core
+ * prompts once. Workers can fetch the longer, task-specific topics as needed. */
+export function designPrompts(cad: boolean) {
+  return {
+    design: DESIGN_PROMPT_NAME,
+    slicing: FDM_SLICING_PROMPT.name,
+    ...(cad ? {cad: CAD_DESIGN_PROMPT.name} : {}),
+    onDemand: Object.entries(GUIDANCE_TOPICS).map(([name, {when}]) => ({name, when})),
+  };
+}
+
+const promptName = {type: "string", minLength: 1} as const;
+export const DESIGN_PROMPTS_SCHEMA = {
+  type: "object",
+  properties: {
+    design: promptName, slicing: promptName, cad: promptName,
+    onDemand: {type: "array", items: {
+      type: "object", properties: {name: promptName, when: {type: "string", minLength: 1}},
+      required: ["name", "when"],
+    }},
+  },
+  required: ["design", "slicing", "onDemand"],
+} as const;
 
 export const SERVER_INSTRUCTIONS = "When designing or editing a model to print, apply the fdm_design prompt and the fdm_slicing prompt. Add fdm_fit whenever a part meets a real object or another part, to choose each fit by what that interface has to do. Add fdm_flexures whenever a part must flex, grip, snap, clip, spring, or hold something by bending. Add fdm_multicolor when several colours or support materials share a print, fdm_assembly when a split, joint or printed fastener could help, and fdm_after_slice as a separate review turn after a candidate has been sliced, before presenting the manufacturing recommendation. Read " + FDM_CAPABILITY_URI + " when a bridge or overhang is consequential and there is no sufficiently specific measured capability available. Read " + FDM_FIT_URI + " for the same fit guidance as the fdm_fit prompt, in resource form. A worker that has tools but not prompts reads the same guidance with the design_guidance tool (fdm_fit, fdm_flexures, fdm_assembly, fdm_multicolor, fdm_after_slice, fdm_capability).";
