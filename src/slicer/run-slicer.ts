@@ -12,6 +12,8 @@ export interface SlicerRunOptions {
   slicerType: string;
   /** Polled while the slicer runs; returning true kills it. */
   isCancelled?: () => boolean;
+  /** Cancellation of this MCP request, including during startup. */
+  signal?: AbortSignal;
   /** The slicer's own reason for a nonzero exit, read before its output directory is removed. */
   failureReason?: (exitCode: number | null) => string | undefined;
   /** The slicer's environment (src/slicer/slicer-launch.ts); this server's when omitted. */
@@ -59,21 +61,28 @@ function describeOutput(stdoutTail: string, stderrTail: string): string {
  */
 export function runSlicerProcess(options: SlicerRunOptions): Promise<SlicerRunResult> {
   const { command, args, timeoutMs, slicerType, isCancelled, failureReason, env, stallSeconds = 0 } = options;
+  const request = options.signal;
+  if (request?.aborted || isCancelled?.()) {
+    return Promise.reject(new SlicerError("execution", "Slicing operation cancelled before launch",
+      { slicerType, slicerPath: command, cancelled: true, timedOut: false }));
+  }
   return new Promise((resolve, reject) => {
     const stdout = new TailBuffer();
     const stderr = new TailBuffer();
     let settled = false;
-    let timedOut = false;
-    let cancelled = false;
-    let stalled = false;
-
-    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], ...(env ? { env } : {}) });
+    let stopped: "timeout" | "cancel" | "stall" | undefined;
+    let abandon: NodeJS.Timeout | undefined;
+    // The child leads a new POSIX process group. Never signal the server's own group.
+    const group = process.platform !== "win32";
+    const child = spawn(command, args, { detached: group, stdio: ["ignore", "pipe", "pipe"], ...(env ? { env } : {}) });
     child.stdout?.on("data", (chunk: Buffer) => stdout.push(chunk));
     child.stderr?.on("data", (chunk: Buffer) => stderr.push(chunk));
 
     const cleanup = () => {
       clearTimeout(timeoutHandle);
       clearInterval(cancelHandle);
+      clearTimeout(abandon);
+      request?.removeEventListener("abort", abort);
       stopStallWatch();
     };
     const settle = (callback: () => void) => {
@@ -83,24 +92,32 @@ export function runSlicerProcess(options: SlicerRunOptions): Promise<SlicerRunRe
       callback();
     };
 
-    const timeoutHandle = setTimeout(() => {
-      timedOut = true;
-      try { child.kill("SIGKILL"); } catch { /* reported through close/error */ }
-    }, timeoutMs);
-    const cancelHandle = setInterval(() => {
-      if (isCancelled?.()) {
-        cancelled = true;
-        try { child.kill("SIGKILL"); } catch { /* reported through close/error */ }
+    const stop = (cause: NonNullable<typeof stopped>) => {
+      if (settled || stopped) return;
+      stopped = cause;
+      try {
+        if (group && child.pid !== undefined && child.pid > 1) process.kill(-child.pid, "SIGKILL");
+        else child.kill("SIGKILL");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") console.error("Could not stop slicer", error);
       }
-    }, 500);
-    // A slicer waiting on a dialog (no CPU, no output) is stopped and reported as such, not at the long timeout.
-    const stopStallWatch = watchForStall(child, stallSeconds, () => {
-      stalled = true;
-      console.error(`${slicerType} used no CPU and wrote nothing for ${stallSeconds} s; stopping it as waiting on a dialog.`);
-      try { child.kill("SIGKILL"); } catch { /* reported through close/error */ }
-    });
+      // 'exit' can precede cancellation. A detached helper outside the group
+      // can still own stdout/err and prevent 'close' indefinitely (#765).
+      // Allow the final diagnostics to drain, then release only our pipes.
+      abandon = setTimeout(() => {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        finish(child.exitCode, child.signalCode);
+      }, 1000);
+    };
+    const abort = () => stop("cancel");
+    const timeoutHandle = setTimeout(() => stop("timeout"), timeoutMs);
+    const cancelHandle = isCancelled ? setInterval(() => { if (isCancelled()) abort(); }, 500) : undefined;
+    const stopStallWatch = watchForStall(child, stallSeconds, () => stop("stall"));
+    request?.addEventListener("abort", abort, { once: true });
 
     child.on("error", (error) => {
+      if (stopped) return; // A failed kill must not replace its original reason.
       settle(() => reject(new SlicerError(
         "execution",
         `Could not start slicer "${command}": ${error.message}. Check SLICER_PATH/slicer_path.`,
@@ -108,11 +125,14 @@ export function runSlicerProcess(options: SlicerRunOptions): Promise<SlicerRunRe
       )));
     });
 
-    child.on("close", (code, signal) => {
+    function finish(code: number | null, signal: NodeJS.Signals | null) {
+      if (settled) return;
+      const timedOut = stopped === "timeout";
+      const cancelled = stopped === "cancel";
       const stdoutTail = stdout.text();
       const stderrTail = stderr.text();
       // A slicer that finished cleanly as it was stopped finished; only a stopped one is reported as stalled.
-      if (stalled && !timedOut && !cancelled && (code !== 0 || signal)) {
+      if (stopped === "stall" && (code !== 0 || signal)) {
         settle(() => reject(stalledSlicerError(slicerType, stallSeconds)));
         return;
       }
@@ -142,6 +162,8 @@ export function runSlicerProcess(options: SlicerRunOptions): Promise<SlicerRunRe
           stderrTail: tailText(stderrTail),
         }
       )));
-    });
+    }
+    child.once("close", finish);
+
   });
 }

@@ -268,7 +268,8 @@ test("cad_check_fit waits for the engine like cad_run, and its own timeout ends 
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const model = path.join(root, "model.stl");
   await fs.writeFile(model, "fixture");
-  let release, running = 0, most = 0;
+  let release, entered, running = 0, most = 0;
+  const started = new Promise(resolve => (entered = resolve));
   const held = new Promise((resolve) => (release = resolve));
   const engine = new CadEngine({
     dataDir: path.join(root, "data"),
@@ -277,6 +278,7 @@ test("cad_check_fit waits for the engine like cad_run, and its own timeout ends 
       platform: "linux",
       run: async () => {
         most = Math.max(most, ++running);
+        entered();
         await held;
         running--;
         return { stdout: JSON.stringify({ clear: true }) };
@@ -286,12 +288,18 @@ test("cad_check_fit waits for the engine like cad_run, and its own timeout ends 
   engine.status = async () => ({ configured: true, ready: true, python: "stub", build123d: "0.13.0", platform: "linux" });
   // four at once, as a design worker sends them: none is refused
   const checks = [1, 2, 3, 4].map(() => engine.checkFit({ model, reference: model, timeout_ms: 10000 }));
+  // Initial filesystem work may reorder callers: establish the held lock before
+  // asking a later call to time out while queued.
+  const completed = Promise.all(checks);
+  completed.catch(() => {}); // Observe failures even before the held call is released.
+  t.after(() => release());
+  await started;
   await assert.rejects(
     engine.checkFit({ model, reference: model, timeout_ms: 150 }),
     (e) => e.code === "cad-queue-timeout" && /fit check's timeout expired while waiting/.test(e.message),
   );
   release();
-  const results = await Promise.all(checks);
+  const results = await completed;
   assert.deepEqual(results.map((r) => r.clear), [true, true, true, true]);
   assert.equal(most, 1, "one operation at a time");
   assert.ok(results.some((r) => r.queue_wait_ms >= 100), JSON.stringify(results.map((r) => r.queue_wait_ms)));
@@ -511,6 +519,23 @@ test("a runtime that no longer matches requirements.lock still needs a real setu
   assert.equal(status.ready, false);
   assert.match(status.error, /cad_setup with install: true/);
   assert.equal(calls.length, 0, "nothing ran: a changed runtime is setup's job");
+});
+
+test("cancellation during smoke-test preparation leaves no proof or job, and a later call retries", async t => {
+  const { engine, root, calls } = await staleRuntime(t);
+  const controller = new AbortController();
+  const confined = engine.confined.bind(engine);
+  const cancel = t.mock.method(engine, "confined", (...args) => {
+    controller.abort(new Error("cancelled during preparation"));
+    return confined(...args);
+  });
+  await assert.rejects(engine.ensureReady(controller.signal), /cancelled during preparation/);
+  assert.equal(calls.length, 0, "do not dispatch a process after cancellation");
+  assert.equal((await engine.status()).ready, false);
+  assert.deepEqual((await fs.readdir(root)).filter(name => name.startsWith("verify-")), []);
+  cancel.mock.restore();
+  assert.equal((await engine.ensureReady()).ready, true);
+  assert.deepEqual((await fs.readdir(root)).filter(name => name.startsWith("verify-")), []);
 });
 
 test("a failed automatic re-check is reported once and not retried on every status call (#609)", async (t) => {

@@ -1,11 +1,11 @@
 {
     "name": "mcp-3d-printer-server",
     "mcpName": "io.github.DMontgomery40/mcp-3d-printer-server",
-    "version": "1.2.88",
+    "version": "1.2.89",
     "description": "MCP server for connecting Claude with 3D printer management systems",
     "counterpart": {
         "contract": "counterpart/1",
-        "notes": "Refuses or flags a multi-colour slice the printer can't feed, saying how many times it would stop, and makes copies in one colour on a printer without an AMS.",
+        "notes": "Recovers from dropped Bambu connections, reports both nozzles and stops a cancelled slice promptly.",
         "autoUpdate": true
     },
     "main": "dist/index.js",
@@ -17,7 +17,7 @@
         "start:http": "MCP_TRANSPORT=streamable-http node dist/index.js",
         "dev": "nodemon src/index.ts --exec \"npm run build && npm start\"",
         "build": "tsc",
-        "test": "npm run build && node dist/test/stl-manipulator-test.js && node scripts/test-with-temp-guard.mjs --import ./tests/support/isolate-resume-records.mjs tests/*.test.mjs tests/slicer/*.test.mjs tests/safety/*.test.mjs",
+        "test": "npm run build && node scripts/test-with-temp-guard.mjs --before dist/test/stl-manipulator-test.js --import ./tests/support/isolate-resume-records.mjs tests/*.test.mjs tests/slicer/*.test.mjs tests/safety/*.test.mjs",
         "inspect": "npm run build && npx @modelcontextprotocol/inspector dist/index.js",
         "prepack": "npm run build",
         "test:package": "node scripts/test-package.mjs",
@@ -107,6 +107,9 @@
         "dist/studio-print-options.js",
         "dist/studio-print-options.d.ts",
         "src/studio-print-options.ts",
+        "dist/studio-hms-text.js",
+        "dist/studio-hms-text.d.ts",
+        "src/studio-hms-text.ts",
         "dist/upload-progress.js",
         "dist/upload-progress.d.ts",
         "src/upload-progress.ts",

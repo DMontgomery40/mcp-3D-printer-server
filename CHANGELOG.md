@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.2.89] – 2026-12-11
+
+- Wait for the printer to accept its MQTT report subscription. Share a pending connection only with the same host, serial and LAN code. Drop a closed socket and its reports together, ignore its late events, and let the next request reconnect. Keep one report parser per connection and preserve the time a status report arrived across polls, version replies and command acknowledgements.
+- Recognize an A1 or A1 mini by its configured model when a serial prefix is unknown on the configured printer. Keep explicit `/<file>` SD-root paths distinct from bare cache filenames. Thanks to [@kolyan94](https://github.com/kolyan94) for the A1 mini firmware report and root-path verification in [#209](https://github.com/DMontgomery40/bambu-printer-mcp/issues/209).
+- Show the active V2 extruder and both nozzle readings in `get_printer_status` where available. Reject ambiguous extruder IDs. Thanks to [Paolo Fedele](https://github.com/fedeleinformatico) for the H2D captures and analysis in [#212](https://github.com/DMontgomery40/bambu-printer-mcp/issues/212).
+- Distinguish missing folders from empty ones. Create a missing `/cache` only after checking the root, refuse filename collisions, and explain 553 storage refusals. Use the same pinned Bambu Studio descriptions and hidden-notice classification as the Bambu server. Consult local downloads for missing display text only. Thanks to [@chasemakes](https://github.com/chasemakes) for [the storage report](https://github.com/DMontgomery40/bambu-printer-mcp/issues/207) and [Studio lookup evidence](https://github.com/DMontgomery40/bambu-printer-mcp/issues/206).
+- Let `counterpart_printer_info` answer from configuration with `configured_only: true`. Treat failed authentication or an unavailable proxy as a failed identity check. Mark an unreachable printer's fallback as `live: false` and keep the stream capability of an explicitly configured HTTP camera.
+- Pass cancellation to the slicer and stop before print dispatch. Bound cancellation and timeout even if a child process keeps output pipes open.
+- Stop a cancelled CAD runtime re-check before starting its verification process, interrupt a busy wait at the call deadline and remove temporary verification files on success or failure.
+- Forward interrupted test runs to their child processes and wait for test servers to exit before checking temporary files.
+- Validation uses simulated reports, local MQTT and FTP over TLS, and local slicer processes. No physical print or firmware recovery was tested.
+
 ## [1.2.88] – 2026-12-09
 
 - Upload A1 and A1 mini direct `print_3mf` jobs to SD root (`/<file>`) and reference them via `file:///sdcard/<file>` with `project_file` ([bambu-printer-mcp#209](https://github.com/DMontgomery40/bambu-printer-mcp/issues/209), reported and verified on A1 mini firmware `01.09.00.00` by Mykola, @kolyan94), and expose A1/A1 mini root `/<file>` entries in `list_files`, file metadata lookup, and explicit `/<file>` paths while bare names keep referring to `cache/`. P1/X1 stay on `/cache/` and H2 stays on its root `ftp:///` route.

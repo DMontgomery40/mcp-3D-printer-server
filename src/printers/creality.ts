@@ -83,9 +83,13 @@ export class CrealityImplementation extends GenericPrinterImplementation {
     return moonraker ? this.moonraker.counterpartFilaments(host, moonraker, "") : super.counterpartFilaments(host, port, apiKey);
   }
 
-  async counterpartIdentity(host: string): Promise<PrinterIdentity> {
+  async counterpartIdentity(host: string, port: string, apiKey: string): Promise<PrinterIdentity> {
     const moonraker = await this.moonrakerPort(host);
-    return moonraker ? this.moonraker.counterpartIdentity(host, moonraker, "") : {};
+    if (moonraker) return this.moonraker.counterpartIdentity(host, moonraker, "");
+    // A failed Moonraker probe alone cannot distinguish stock firmware from
+    // an offline printer. Require a reply on the configured device route.
+    await this.getStatus(host, port, apiKey);
+    return {};
   }
 
   /** Pause and resume only through a detected Moonraker; the device API has no verified route. */

@@ -4,6 +4,8 @@
  * Sources are cited per mapper; rows marked "simulator" were also checked
  * against a running instance (see CHANGELOG evidence notes).
  */
+import { hmsCode, isHiddenNotice } from "../safety/printer-state.js";
+import { activeExtruder, packedTemperature, unsigned32 } from "../printers/extruders.js";
 import {
   type CounterpartJob,
   type CounterpartProblem,
@@ -375,7 +377,12 @@ export function bambuHmsSeverity(code: number): ProblemSeverity {
   }
 }
 
-export function mapBambu(raw: any, observedAt: string, options: { connected: boolean; model?: string }): CounterpartProgress {
+export function mapBambu(raw: any, observedAt: string, options: {
+  connected: boolean;
+  model?: string;
+  serial?: string;
+  messageFor?: (kind: "hms" | "error", code: string) => string | undefined;
+}): CounterpartProgress {
   if (!options.connected || !raw || typeof raw !== "object") return progressResult(observedAt, "offline", { problems: [] });
   const gcodeState = typeof raw.gcode_state === "string" ? raw.gcode_state.toUpperCase() : "";
   const printError = bambuCode(raw.print_error) ?? 0;
@@ -387,35 +394,39 @@ export function mapBambu(raw: any, observedAt: string, options: { connected: boo
   const state: ProgressState = cancelled ? "cancelled" : states[gcodeState] ?? "busy";
   const problems: CounterpartProblem[] = [];
   if (printError !== 0 && printError !== BAMBU_CANCEL_ERROR) {
-    problems.push({ code: hex(printError, 8), severity: "error", message: `Printer error ${hex(printError, 8)}` });
+    problems.push({ code: hex(printError, 8), severity: "error", message: options.messageFor?.("error", hex(printError, 8)) ?? `Printer error ${hex(printError, 8)}` });
   }
-  for (const entry of Array.isArray(raw.hms) ? raw.hms : []) {
-    const attr = bambuCode(entry?.attr);
-    const code = bambuCode(entry?.code);
-    if (attr === undefined || code === undefined) continue;
-    const key = [attr >>> 16, attr & 0xffff, code >>> 16, code & 0xffff].map((part) => hex(part, 4)).join("_");
+  const model = (options.model?.trim() || String(raw.model ?? "").trim()).toLowerCase();
+  const seen = new Set<string>();
+  for (const reported of Array.isArray(raw.hms) ? raw.hms : []) {
+    const entry = hmsCode(reported);
+    const key = entry ? entry.hex.match(/.{4}/g)!.join("_") : "HMS_MALFORMED";
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (!entry) {
+      problems.push({ code: key, severity: "error", message: "The printer reported an HMS entry that cannot be read." });
+      continue;
+    }
+    const hidden = isHiddenNotice(options.serial ?? "", model, entry);
     problems.push({
       code: key,
-      severity: bambuHmsSeverity(code),
-      message: `HMS ${key}`,
-      url: `https://e.bambulab.com/index.php?e=${key.replace(/_/g, "")}&s=device_hms&lang=en`,
+      severity: hidden ? "info" : bambuHmsSeverity(entry.code),
+      message: hidden
+        ? "Bambu lists this code for this printer without a description; the printer and Bambu Studio do not show it."
+        : options.messageFor?.("hms", entry.hex) ?? "HMS " + key,
+      url: "https://e.bambulab.com/index.php?e=" + entry.hex + "&s=device_hms&lang=en",
     });
   }
   const taskId = typeof raw.task_id === "number" ? String(raw.task_id) : nonEmptyText(raw.task_id);
   const totalLayers = layerNumber(raw.total_layer_num);
-  const model = String(options.model ?? raw.model ?? "").trim().toLowerCase();
   // V2 reports (H2/X2D) carry the active extruder's temperature and spool in device.extruder
   // (Bambu Studio DevExtruderSystem.cpp ParseV2_0); older reports use nozzle_temper and tray_now.
-  const extruder = raw.device?.extruder;
-  const extruders: any[] = Array.isArray(extruder?.info) ? extruder.info : [];
-  const activeId = finiteNumber(extruder?.state) !== undefined ? (finiteNumber(extruder.state)! >> 4) & 0xf : undefined;
-  const active = activeId !== undefined ? extruders.find((entry) => finiteNumber(entry?.id) === activeId) : undefined;
-  const packed = finiteNumber(active?.temp);
-  const nozzle = packed !== undefined ? heaterReading(packed & 0xffff, (packed >>> 16) & 0xffff) : heaterReading(raw.nozzle_temper, raw.nozzle_target_temper);
+  const active = activeExtruder(raw);
+  const nozzle = packedTemperature(active?.temp) ?? heaterReading(raw.nozzle_temper, raw.nozzle_target_temper);
   let activeFilament: CounterpartProgress["activeFilament"];
-  const dualNozzle = extruders.length > 1;
+  const dualNozzle = Array.isArray(raw.device?.extruder?.info) && raw.device.extruder.info.length > 1;
   if (active) {
-    const snow = finiteNumber(active.snow);
+    const snow = unsigned32(active.snow);
     if (snow !== undefined && snow !== 0xffff) activeFilament = bambuSpool(raw, snow >>> 8, snow & 0xff, dualNozzle);
   } else {
     const trayNow = finiteNumber(raw.ams?.tray_now);
@@ -437,7 +448,7 @@ export function mapBambu(raw: any, observedAt: string, options: { connected: boo
     temps: {
       nozzle,
       bed: heaterReading(raw.bed_temper, raw.bed_target_temper),
-      chamber: NO_CHAMBER_MODELS.has(model) ? undefined : finiteNumber(raw.chamber_temper),
+      chamber: NO_CHAMBER_MODELS.has(model) ? undefined : packedTemperature(raw.device?.ctc?.info?.temp)?.actual ?? finiteNumber(raw.chamber_temper),
     },
     activeFilament,
     problems,

@@ -11,7 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import JSZip from "jszip";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StdioClientTransport } from "../support/stdio.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const SERVER_ENTRY = path.join(REPO_ROOT, "dist", "index.js");
@@ -89,6 +89,11 @@ if (machine.from === "system" || machine.include || !machine.printer_settings_id
 }
 const out = path.join(args[args.indexOf("--outputdir") + 1], args[args.indexOf("--export-3mf") + 1]);
 fs.writeFileSync(${JSON.stringify(path.join(root, "launch.json"))}, JSON.stringify({ home: process.env.CFFIXED_USER_HOME ?? null, homeExists: !!process.env.CFFIXED_USER_HOME && fs.existsSync(process.env.CFFIXED_USER_HOME) }));
+if (mode === "cancel") {
+  fs.writeFileSync(${JSON.stringify(path.join(root, "slicer.pid"))}, String(process.pid));
+  setTimeout(() => {}, 20000);
+  return;
+}
 // "stall": Bambu Studio behind AppKit's modal "reopen windows?" alert logs once and then waits at 0% CPU.
 if (mode === "stall") { console.log("[trace]   Initializing StaticPrintConfigs"); setInterval(() => {}, 1 << 30); return; }
 // "busy": computes silently for 2.5 s, then writes its output.
@@ -1025,7 +1030,8 @@ test("optional: installed BambuStudio slices P1S 0.4 into a 3MF with P1S plate G
   const root = await trackedMkdtemp(path.join(os.tmpdir(), "real-bambustudio-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const install = { root, executable: REAL_BAMBU_STUDIO };
-  const { call } = await startServer(t, install);
+  // Studio puts backup data in TMPDIR/bamboo_model even for a clean slice.
+  const { call } = await startServer(t, install, { TMPDIR: root });
   const result = await call("slice_stl", { stl_path: SAMPLE_STL, bambu_model: "p1s", nozzle_diameter: "0.4" });
   if (result.isError && /Printer profile .* was not found/.test(text(result))) {
     t.skip("Installed BambuStudio profiles do not include the P1S 0.4 preset");
@@ -1237,4 +1243,28 @@ test("every extraction has its own path, even of the same project, and an operat
     throw new Error("slice failed");
   }), /slice failed/);
   assert.equal(await exists(during[0]), false, "removed when the operation fails too");
+});
+
+test("cancelling slice_stl over MCP stops the actual slicer and releases its folder", { skip: process.platform === "win32" }, async t => {
+  const install = await createFakeInstall(t);
+  const { client } = await startServer(t, install, { SLICER_STALL_SECONDS: "0" });
+  await install.setMode("cancel");
+  const controller = new AbortController();
+  const result = client.callTool({ name: "slice_stl", arguments: { stl_path: SAMPLE_STL, bambu_model: "p1s" } },
+    undefined, { signal: controller.signal, timeout: 15_000 }).catch(error => error);
+  const receipt = path.join(install.root, "slicer.pid");
+  const until = async (check, ms) => {
+    for (const end = Date.now() + ms; !check() && Date.now() < end;) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.ok(check());
+  };
+  await until(() => existsSync(receipt), 10_000);
+  const pid = Number(await fs.readFile(receipt, "utf8"));
+  assert.ok(Number.isSafeInteger(pid) && pid > 1);
+  const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  t.after(() => { if (alive()) try { process.kill(pid, "SIGKILL"); } catch {} });
+  const args = await install.args();
+  const folder = args[args.indexOf("--outputdir") + 1];
+  controller.abort();
+  assert.ok((await result) instanceof Error);
+  await until(() => !alive() && !existsSync(folder), 5000);
 });

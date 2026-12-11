@@ -282,3 +282,31 @@ test("Bambu: the progress is dropped only when a different job starts without it
     assert.deepEqual(newJobResets(running, update), [], JSON.stringify(update));
   }
 });
+
+test("Bambu progress refuses ambiguous V2 readings and decodes a zero CTC reading", () => {
+  for (const extruder of [
+    { state: 2, info: [{ id: 0, temp: 90 }, { id: 0, temp: 80 }] },
+    { state: 2 ** 32, info: [{ id: 0, temp: 90 }] },
+    { state: 2, info: [{ id: 0, temp: -10 }] },
+  ]) {
+    const raw = { gcode_state: "IDLE", nozzle_temper: 28, nozzle_target_temper: 0, chamber_temper: 42,
+      device: { extruder, ctc: { info: { temp: 50 << 16 } } } };
+    const progress = valid(mapBambu(raw, AT, { connected: true, model: "h2d" }));
+    assert.deepEqual(progress.temps.nozzle, { actual: 28, target: 0 });
+    assert.equal(progress.temps.chamber, 0);
+  }
+});
+
+test("a pinned hidden notice is informational only for the matching model and serial", () => {
+  const entry = { attr: 0x05000600, code: 0x00020070 };
+  const reported = (serial, model, hms) => valid(mapBambu({ gcode_state: "IDLE", hms }, AT,
+    { connected: true, serial, model })).problems;
+  const notices = reported("20PTEST", "x2d", [entry, entry]);
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].severity, "info");
+  assert.equal(reported("01PTEST", "x2d", [entry])[0].severity, "error");
+  assert.equal(reported("20PTEST", "p1s", [entry])[0].severity, "error");
+  assert.equal(reported("20PTEST", "x2d", [{...entry, code: 0x10070}])[0].severity, "fatal");
+  assert.equal(reported("20PTEST", "x2d", [{}])[0].code, "HMS_MALFORMED");
+  assert.equal(reported("22ETEST", "p2s", [{ attr: 0x05000200, code: 0x3000a }])[0].severity, "warning");
+});

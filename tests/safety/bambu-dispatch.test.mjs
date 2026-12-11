@@ -612,3 +612,23 @@ for(const prefix of ['093','094','31B','239','01P','20P']) test(`upload-only bar
   assert.equal(explicit.remotePath,'cache/job.gcode');
   assert.equal(events.filter(e=>e.action==='publish').length,0);
 });
+
+test("cancelling during FTPS never sends the print command", async t => {
+  const file = await fixture(t);
+  const { printer, events } = isolatedPrinter();
+  const controller = new AbortController();
+  printer.ftpUpload = async () => { controller.abort(); };
+  await assert.rejects(print3mf(printer, file, { signal: controller.signal }), { name: "AbortError" });
+  assert.equal(controller.signal.aborted, true);
+  assert.deepEqual(events.filter(({ action }) => action === "publish"), []);
+});
+
+test("a lost publish releases the dispatch report listener immediately", async t => {
+  const { EventEmitter } = await import("node:events");
+  const file = await fixture(t);
+  const { printer } = isolatedPrinter();
+  const socket = Object.assign(new EventEmitter(), { publish: async () => { throw new Error("socket closed"); } });
+  printer.getPrinter = async () => socket;
+  await assert.rejects(print3mf(printer, file), /socket closed/);
+  assert.equal(socket.listenerCount("rawMessage"), 0);
+});

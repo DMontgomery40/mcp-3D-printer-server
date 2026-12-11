@@ -1,7 +1,7 @@
 import fs from "fs";
 import FormData from "form-data";
 import { isAxiosError } from "axios";
-import { GenericPrinterImplementation, type GenericPrinterState, type HeaterComponent, type SnapshotCandidate, type CameraCandidate } from "./generic-base.js";
+import { GenericPrinterImplementation, missingIdentityEndpoint, type GenericPrinterState, type HeaterComponent, type SnapshotCandidate, type CameraCandidate } from "./generic-base.js";
 import type { CounterpartProblem, CounterpartProgress, PrinterIdentity } from "../counterpart/contract.js";
 import { nonEmptyText } from "../counterpart/contract.js";
 import { mapOctoPrint } from "../counterpart/progress.js";
@@ -238,10 +238,16 @@ export class OctoPrintImplementation extends GenericPrinterImplementation {
 
   async counterpartIdentity(host: string, port: string, apiKey: string): Promise<PrinterIdentity> {
     const headers = { "X-Api-Key": apiKey };
-    const [profiles, settings] = await Promise.all([
-      this.apiClient.get(`${octoPrintBaseUrl(host, port)}/api/printerprofiles`, { headers }).then((r) => r.data).catch(() => undefined),
-      this.apiClient.get(`${octoPrintBaseUrl(host, port)}/api/settings`, { headers }).then((r) => r.data).catch(() => undefined),
+    const [profileReply, settingsReply] = await Promise.allSettled([
+      this.apiClient.get(`${octoPrintBaseUrl(host, port)}/api/printerprofiles`, { headers }),
+      this.apiClient.get(`${octoPrintBaseUrl(host, port)}/api/settings`, { headers }),
     ]);
+    if (profileReply.status === "rejected" && settingsReply.status === "rejected") {
+      // A missing optional endpoint must not hide a refusal from the other one.
+      throw missingIdentityEndpoint(profileReply.reason) ? settingsReply.reason : profileReply.reason;
+    }
+    const profiles = profileReply.status === "fulfilled" ? profileReply.value.data : undefined;
+    const settings = settingsReply.status === "fulfilled" ? settingsReply.value.data : undefined;
     const all = Object.values(profiles?.profiles ?? {}) as any[];
     const profile = all.find((entry) => entry?.current) ?? all.find((entry) => entry?.default);
     return { model: nonEmptyText(profile?.model), name: nonEmptyText(settings?.appearance?.name) ?? nonEmptyText(profile?.name) };

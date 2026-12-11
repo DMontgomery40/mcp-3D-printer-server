@@ -7,6 +7,8 @@ export interface ExpectedPeakTemperatures {
 
 /** Caller-declared options for guarded print and heating mutations. */
 export interface PrintSafetyOptions {
+  /** Internal request lifetime. Never stop a job that already started on an RPC abort. */
+  signal?: AbortSignal;
   /** Bambu printer model (validated against the file and the live printer). */
   bambuModel?: string;
   /** Declared material for positive nozzle heating or G-code without slicer material metadata. */

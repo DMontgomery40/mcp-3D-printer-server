@@ -13,7 +13,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isAxiosError, type AxiosInstance } from "axios";
 import type { PrinterImplementation } from "../types.js";
-import { GenericPrinterImplementation, type SnapshotCandidate, type CameraCandidate } from "../printers/generic-base.js";
+import { GenericPrinterImplementation, missingIdentityEndpoint, type SnapshotCandidate, type CameraCandidate } from "../printers/generic-base.js";
 import {CameraStreams, cameraNativeAvailable, type FrameOptions} from "./camera-stream.js";
 import {openHttpCameraSource} from "./camera-sources.js";
 import {cameraNumber} from "./camera-tools.js";
@@ -32,6 +32,7 @@ import {
   type PrinterIdentity,
   type PrinterKind,
 } from "./contract.js";
+import { studioMessage } from "../studio-hms-text.js";
 import { mapBambu } from "./progress.js";
 import { isDualNozzleModel, normalizeModel } from "../safety/limits.js";
 import { feedFromBambuReport, UNKNOWN_FEED, type PrinterFeed } from "../slicer/filament-feed.js";
@@ -183,9 +184,19 @@ export class CounterpartService {
   async printProgress(target: PrinterTarget): Promise<CounterpartProgress> {
     const generic = this.generic(target);
     if (!generic) {
-      const status = await this.bambu(target).getStatus(target.host, target.port, target.apiKey);
+      const status = await this.bambu(target).getStatus(target.host, target.port, target.apiKey, true);
       this.physicalSample(target);
-      const progress=mapBambu(status?.raw, new Date().toISOString(), { connected: status?.connected === true, model: process.env.BAMBU_MODEL }),physical=this.bambu(target).flightRecords.physicalForReport(flightKey(target.host,target.apiKey.split(':')[0]),status?.connected===true?status.raw:undefined);
+      const serial = target.apiKey.split(":")[0];
+      const progress = mapBambu(status?.raw, status?.observedAt ?? new Date().toISOString(), {
+        connected: status?.connected === true,
+        // A status query can target a different printer from the default.
+        // Use the report first. A serial prefix is a display hint only.
+        model: status?.raw?.model?.trim?.() || modelFromSerial(serial), serial,
+        messageFor: (kind, code) => studioMessage(kind, code, serial),
+      });
+      const physical = this.bambu(target).flightRecords.physicalForReport(
+        flightKey(target.host, serial), status?.connected === true ? status.raw : undefined,
+      );
       return {...progress,physical,problems:[...physicalProblems(physical, progress.state === "finished"),...progress.problems]};
     }
     try {
@@ -203,12 +214,13 @@ export class CounterpartService {
    * What this MCP can do for the configured printer (scan-to-make #815). The printer is asked for its identity and live
    * capabilities (layers, pause, camera) within PRINTER_INFO_LIVE_MS (default 10000 ms); when it doesn't answer in time
    * the answer comes from configuration alone, with live: false, instead of waiting on the printer's own timeouts.
-   * Scan to Make's companion reads this once at connect with a 15 s timeout and keeps a successful answer, so the
-   * default leaves a slow but reachable printer time to answer live and still answers before that timeout.
+   * A caller checking installed features (diagnostics or slicing) can opt out of all live requests.
+   * Counterpart refreshes a configuration-only answer when it next checks printer readiness.
    */
-  async printerInfo(target: PrinterTarget): Promise<CounterpartPrinterInfo> {
+  async printerInfo(target: PrinterTarget, configuredOnly = false): Promise<CounterpartPrinterInfo> {
     const raw = Number(process.env.PRINTER_INFO_LIVE_MS?.trim() || 10_000);
     const bound = Number.isFinite(raw) && raw >= 0 && raw <= 60_000 ? raw : 10_000;
+    if (configuredOnly || bound === 0) return this.configuredPrinterInfo(target);
     const live = this.livePrinterInfo(target);
     let timer: NodeJS.Timeout | undefined;
     const late = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), bound); timer.unref?.(); });
@@ -220,7 +232,7 @@ export class CounterpartService {
   }
 
   /** The answer from configuration alone: no printer traffic. */
-  private configuredPrinterInfo(target: PrinterTarget): CounterpartPrinterInfo {
+  private async configuredPrinterInfo(target: PrinterTarget): Promise<CounterpartPrinterInfo> {
     const kind = kindOf(target.type);
     const generic = this.generic(target);
     let identity: PrinterIdentity = {};
@@ -245,6 +257,9 @@ export class CounterpartService {
     if (cadEnabled()) capabilities.cad = CAD_CAPABILITY;
     capabilities.diagnostics = true;
     capabilities.partMeshes = true;
+    // A configured HTTP camera still works when the printer is offline.
+    // Never ask the printer to discover cameras on this path.
+    capabilities.cameraStream = (await this.cameraCandidates(target, true)).length > 0 && await cameraNativeAvailable();
     return compact({
       contract: COUNTERPART_CONTRACT,
       server: this.server,
@@ -260,7 +275,8 @@ export class CounterpartService {
     let identity: PrinterIdentity = {};
     let capabilities: CounterpartCapabilities;
     if (!generic) {
-      const status = await this.bambu(target).getStatus(target.host, target.port, target.apiKey).catch(() => undefined);
+      const status = await this.bambu(target).getStatus(target.host, target.port, target.apiKey);
+      if (status?.connected !== true || status.status === "UNKNOWN") throw new Error("No live Bambu report.");
       const model = typeof status?.model === "string" && status.model !== "Unknown" ? status.model : process.env.BAMBU_MODEL?.trim();
       const serial = typeof status?.serial === "string" && status.serial ? status.serial : undefined;
       identity = { model: model || undefined, displayName: bambuDisplayName(model, serial), serial };
@@ -272,7 +288,12 @@ export class CounterpartService {
       };
     } else {
       const { host, port, apiKey } = target;
-      identity = await generic.counterpartIdentity(host, port, apiKey).catch(() => ({}));
+      identity = await generic.counterpartIdentity(host, port, apiKey).catch(error => {
+        // A legacy endpoint can be missing on a reachable printer. Only a
+        // response from the device counts as evidence of a live connection.
+        if (!missingIdentityEndpoint(error)) throw error;
+        return {};
+      });
       const [layers, pauseResume, camera] = await Promise.all([
         generic.reportsLayers(host, port, apiKey).catch(() => false),
         generic.supportsPauseResume(host, port, apiKey).catch(() => false),
@@ -419,8 +440,9 @@ export class CounterpartService {
     return JSON.stringify([kindOf(target.type), target.host, target.port, target.type.toLowerCase() === "bambu" ? target.apiKey.split(":")[0] : ""]);
   }
 
-  private async cameraCandidates(target: PrinterTarget): Promise<CameraCandidate[]> {
+  private async cameraCandidates(target: PrinterTarget, configuredOnly = false): Promise<CameraCandidate[]> {
     const override = overrideSnapshotUrl();
+    if (configuredOnly && !override) return [];
     const candidates: CameraCandidate[] = override ? [{url: override, source: "env-override", configured: true, transport: "http-snapshot"}]
       : await this.generic(target)?.cameraCandidates(target.host, target.port, target.apiKey) ?? [];
     // Choose one configured camera; unsupported formats cannot select another camera.

@@ -41,6 +41,7 @@ async function ftpsServer(t, rejectUpload) {
     control.write("220 Loopback FTPS ready\r\n");
     let buffer = "";
     let dataSocket;
+    let dataReady;
     let queue = Promise.resolve();
     control.on("data", (chunk) => {
       buffer += chunk.toString();
@@ -59,12 +60,16 @@ async function ftpsServer(t, rejectUpload) {
           else if (command === "CWD") control.write("250 Directory changed\r\n");
           else if (command === "MKD") control.write(`257 "${arg}" created\r\n`);
           else if (command === "EPSV") {
+            let ready;
+            dataReady = new Promise(resolve => { ready = resolve; });
             const dataServer = track(tls.createServer(credentials, (socket) => {
+              ready(socket);
               dataSocket = socket;
               received.dataProtocol = socket.getProtocol();
               received.resumed = socket.isSessionReused();
               socket.on("data", (data) => received.chunks.push(data));
               socket.on("end", () => {
+                if (socket.writableEnded) return;
                 socket.end();
                 if (!rejectUpload) control.write("226 Transfer complete\r\n");
               });
@@ -73,6 +78,11 @@ async function ftpsServer(t, rejectUpload) {
             dataServer.listen(0, "127.0.0.1");
             await once(dataServer, "listening");
             control.write(`229 Entering Extended Passive Mode (|||${dataServer.address().port}|)\r\n`);
+          } else if (command === "LIST" || command === "MLSD") {
+            control.write("150 Opening directory listing\r\n");
+            const socket = await dataReady;
+            socket.end();
+            control.write("226 Directory listed\r\n");
           } else if (command === "STOR") {
             if (rejectUpload) {
               control.write("552 Simulated full storage\r\n");
@@ -115,8 +125,9 @@ test("Bambu FTPS uses a resumed TLS 1.2 data session and preserves upload paths"
         assert.equal(peer.received.dataProtocol, "TLSv1.2");
         assert.equal(peer.received.resumed, true, "data socket must resume the control TLS session");
         assert.deepEqual(Buffer.concat(peer.received.chunks), payload);
-        assert.ok(peer.received.commands.includes("CWD cache"));
-        assert.ok(peer.received.commands.includes("STOR a file.gcode"));
+        assert.ok(peer.received.commands.some(command => /^(?:LIST|MLSD).*\/cache$/.test(command)));
+        assert.equal(peer.received.commands.some(command => command.startsWith("CWD ")), false);
+        assert.ok(peer.received.commands.includes("STOR /cache/a file.gcode"));
         assert.equal(peer.received.commands.some((command) => command.includes("cache/cache")), false);
       }
       assert.equal(client.closed, true);
