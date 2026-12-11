@@ -40,9 +40,12 @@ export function isDualNozzleModel(model: unknown): boolean {
   const normalized = normalizeModel(model);
   return normalized !== undefined && DUAL_NOZZLE_MODELS.has(normalized);
 }
+export function modelSpelling(value: string): string {
+  return value.trim().toLowerCase().replace(/^bambu\s*(?:lab\s*)?/, '').replace(/[\s_-]/g, '');
+}
 export function normalizeModel(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
-  let model = value.trim().toLowerCase().replace(/^bambu\s*(?:lab\s*)?/, '').replace(/[\s_-]/g, '');
+  let model = modelSpelling(value);
   if (model === 'x1carbon') model = 'x1c';
   return Object.prototype.hasOwnProperty.call(MACHINE_LIMITS, model) ? model : undefined;
 }

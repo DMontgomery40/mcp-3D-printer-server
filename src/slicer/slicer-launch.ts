@@ -91,8 +91,13 @@ async function cpuSeconds(pid: number): Promise<number | undefined> {
   });
 }
 
-/** CPU seconds under which a poll counts as idle: a slicing CLI uses far more, a blocked one none. */
-const IDLE_CPU_SECONDS = 0.05;
+/** Keep the standard 50 ms of CPU per two-second sample, even with a short stall budget.
+ * A fixed 50 ms per 250 ms poll used to kill a working slicer sharing a busy CPU. */
+const POLL_MS = 2_000;
+const CPU_PER_POLL = 0.05;
+export function slicerCpuActive(cpuSeconds: number, pollMs: number): boolean {
+  return cpuSeconds >= CPU_PER_POLL * (pollMs / POLL_MS);
+}
 
 /**
  * Calls onStall once when the child has used no CPU and written nothing to stdout or stderr for `seconds`, counted
@@ -103,7 +108,7 @@ const IDLE_CPU_SECONDS = 0.05;
 export function watchForStall(child: ChildProcess, seconds: number, onStall: () => void): () => void {
   if (!seconds || child.pid === undefined || process.platform === "win32") return () => {};
   const pid = child.pid;
-  const pollMs = Math.min(2_000, (seconds * 1000) / 4);
+  const pollMs = Math.min(POLL_MS, (seconds * 1000) / 4);
   const pollsNeeded = Math.ceil((seconds * 1000) / pollMs);
   let output = false, started = false, idlePolls = 0, lastCpu: number | undefined, stopped = false, polling = false;
   const sawOutput = () => { output = true; };
@@ -115,8 +120,8 @@ export function watchForStall(child: ChildProcess, seconds: number, onStall: () 
     try {
       const cpu = await cpuSeconds(pid);
       if (stopped || cpu === undefined) return;
-      const busy = output || lastCpu === undefined || cpu - lastCpu >= IDLE_CPU_SECONDS;
-      if (output || cpu >= IDLE_CPU_SECONDS) started = true;
+      const busy = output || lastCpu === undefined || slicerCpuActive(cpu - lastCpu, pollMs);
+      if (output || cpu >= CPU_PER_POLL) started = true;
       output = false;
       lastCpu = cpu;
       idlePolls = busy || !started ? 0 : idlePolls + 1;

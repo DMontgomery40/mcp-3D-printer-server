@@ -219,3 +219,17 @@ for(const changedAt of [2,3]) test(`FULU print rechecks the terminal job before 
   const calls=fs.existsSync(log)?fs.readFileSync(log,'utf8').trim().split('\n').map(JSON.parse):[];
   assert.equal(calls.some(call=>['net.start_local_print','net.start_local_print_with_record','net.start_print'].includes(call.method)),false);
 });
+
+test("a monitoring connection preserves emergency pause and does not label another P1S as an H3C", async t => {
+  const preload = `import { BambuImplementation } from ${JSON.stringify(new URL("../dist/printers/bambu.js", import.meta.url).href)};
+    BambuImplementation.prototype.getPrinter = async () => { throw new Error("No real connection expected"); };
+    BambuImplementation.prototype.pauseJob = async () => ({status:"success", action:"pause", message:"Test pause."});`;
+  const { client } = await server(t, {BAMBU_SERIAL:"32XTEST", BAMBU_MODEL:"h3c"}, {preload});
+  const paused = await client.callTool({name:"pause_print", arguments:{}});
+  assert.equal(paused.structuredContent?.action, "pause", JSON.stringify(paused));
+  const other = await client.callTool({name:"counterpart_printer_info", arguments:{
+    configured_only:true, host:"192.0.2.11", bambu_serial:"01POTHER", bambu_token:"other-test-token",
+  }});
+  assert.equal(other.structuredContent?.printer.displayName, "Bambu Lab P1S", JSON.stringify(other));
+  assert.equal(other.structuredContent.capabilities.print3mf, true);
+});

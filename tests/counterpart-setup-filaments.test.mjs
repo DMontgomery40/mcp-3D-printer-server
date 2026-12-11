@@ -187,6 +187,14 @@ test("with no printer configured, the server lists the three tools and answers s
   assert.equal(setup.isError, undefined);
   assert.equal(setup.structuredContent.model, "p1s");
   assert.equal(setup.structuredContent.server.name, "mcp-3d-printer-server");
+  const model = setup.structuredContent.kinds.find(k => k.kind === "bambu").fields.find(f => f.name === "model");
+  assert.deepEqual(model.statusOnly, [
+    {value: "h3c", label: "H3C (status only)", prefixes: ["32X"]},
+    {value: "p3c", label: "P3C (status only)", prefixes: ["331"]},
+  ]);
+  assert.equal(model.choices.some(({value}) => ["h3c", "p3c"].includes(value)), false);
+  assert.equal(model.fromSerial.models["32X"], undefined);
+  assert.equal(model.fromSerial.models["331"], undefined);
   assert.deepEqual(setup.structuredContent.kinds.filter(kind => kind.default).map(kind => kind.kind), ["octoprint"], "the server's own fallback, declared");
   // No Bambu Studio where this server would run it (the Linux desktop case, Nov 5): the client asks for it.
   validate(SETUP_FIELDS_OUTPUT_SCHEMA, setup.structuredContent);
@@ -246,4 +254,42 @@ test("the slicer section asks only for what isn't there", () => {
   assert.deepEqual(prusa.fields.map(field => [field.name, field.required]), [["slicer", false], ["slicer-path", true]], "no Bambu profiles for PrusaSlicer");
   assert.equal(prusa.fields[1].hint, "Where PrusaSlicer is installed.");
   assert.deepEqual(slicerSetup({ types, type: "orca-slicer-api", found: true, remote: true }).fields.map(field => field.name), ["slicer"]);
+});
+
+test("status-only discovery identifies a monitor without supplying a print model", () => {
+  for (const [serial, devModel, expected] of [["32XTEST", "N10", "h3c"], ["331TEST", "N11", "p3c"]]) {
+    const setup = genericSetupFields({server: {name:"test", version:"1"}, models:["p1s"], serial});
+    validate(SETUP_FIELDS_OUTPUT_SCHEMA, setup);
+    assert.equal(setup.model, undefined);
+    assert.equal(setup.statusOnlyModel, expected);
+    for (const [sn, id] of [[serial, devModel], ["ZZZTEST", devModel], [serial, "unknown"]]) {
+      const packet = Buffer.from(["NOTIFY * HTTP/1.1", "Location: 192.168.1.40", "USN: " + sn, "DevModel.bambu.com: " + id, "", ""].join("\r\n"));
+      const advert = parseBambuAdvert(packet, "192.168.1.40");
+      assert.equal(advert.statusOnlyModel, expected);
+      assert.equal(advert.model, undefined);
+      assert.equal(advert.name, expected.toUpperCase() + " (status only)");
+    }
+  }
+});
+
+test("a status-only serial wins over a previous P1S setting before preparing any write", async t => {
+  const directory = trackedMkdtempSync(path.join(os.tmpdir(), "counterpart-monitor-"));
+  const client = new Client({ name:"status-only-test", version:"1" });
+  t.after(async () => { await client.close(); fs.rmSync(directory, {recursive:true, force:true}); });
+  const transport = new StdioClientTransport({ command: process.execPath, args:[path.join(root,"dist/index.js")], cwd:directory,
+    env:{ PATH:process.env.PATH ?? "", HOME:directory, MCP_TRANSPORT:"stdio", PRINTER_TYPE:"bambu", PRINTER_HOST:"127.0.0.1",
+      BAMBU_MODEL:"p1s", BAMBU_SERIAL:"32XTEST", BAMBU_TOKEN:"" }, stderr:"pipe" });
+  transport.stderr?.on("data", () => {});
+  await client.connect(transport);
+  const setup = await client.callTool({name:"counterpart_setup_fields", arguments:{serial:"32XTEST"}});
+  assert.equal(setup.structuredContent.statusOnlyModel, "h3c");
+  const explicit = await client.callTool({name:"upload_gcode", arguments:{
+    host:"127.0.0.2", bambu_serial:"ZZZTEST", bambu_model:"h3c", print:false,
+  }});
+  assert.match(explicit.content[0].text, /H3C.*status only/i);
+  for (const name of ["set_ams_slot","upload_gcode","resume_print","start_print","print_3mf","process_and_print_stl"]) {
+    const reply = await client.callTool({name, arguments:{}});
+    assert.equal(reply.isError, true, name);
+    assert.match(reply.content[0].text, /H3C.*status only/i, name);
+  }
 });

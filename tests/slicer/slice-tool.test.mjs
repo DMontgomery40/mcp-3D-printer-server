@@ -840,6 +840,16 @@ test("watchForStall reports an idle child, not a computing or finished one", { s
   assert.equal(await run('console.log("done")', 10_000), false, "finished");
 });
 
+test("short stall settings do not classify a time-shared slicer as idle", async () => {
+  const { slicerCpuActive } = await import("../../dist/slicer/slicer-launch.js");
+  // One tick out of a quarter second and eight ticks out of two seconds are the same load.
+  assert.equal(slicerCpuActive(0.01, 250), true);
+  assert.equal(slicerCpuActive(0.08, 2000), true);
+  assert.equal(slicerCpuActive(0, 250), false);
+  assert.equal(slicerCpuActive(0.04, 2000), false);
+  assert.equal(slicerCpuActive(0.05, 2000), true);
+});
+
 test("slicer stall settings and CPU times parse as ps writes them", async () => {
   const { parseCpuTime, slicerStallSeconds } = await import("../../dist/slicer/slicer-launch.js");
   assert.equal(parseCpuTime("   0:03.11\n"), 3.11);

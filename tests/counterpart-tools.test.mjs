@@ -542,3 +542,37 @@ test("failed authentication or a proxy failure never becomes a live printer", as
   }
   assert.equal(printer.requests.some(request => request.url === "/still"), false);
 });
+
+test("both configured and live status-only printers suppress actions from a previous model (#892)", async t => {
+  const previous = process.env.BAMBU_MODEL;
+  t.after(() => { if (previous === undefined) delete process.env.BAMBU_MODEL; else process.env.BAMBU_MODEL = previous; });
+  const bambu = Object.create((await import("../dist/printers/bambu.js")).BambuImplementation.prototype);
+  const service = new CounterpartService(() => bambu, axios.create(), {name:"test",version:"1"});
+  const check = (info, name) => {
+    const {printer, capabilities: c} = info;
+    assert.equal(printer.displayName, "Bambu Lab " + name);
+    assert.equal(printer.model, name);
+    assert.deepEqual([c.print3mf, c.gcode, c.resume, c.pause, c.filaments], [false, false, false, false, "none"]);
+    assert.deepEqual([c.cancel, c.progress, c.layers], [true, true, true]);
+    assert.deepEqual(c.slicing, {supports: false, copies: false, orient: false});
+  };
+  for (const [serial, model, name] of [["32XTEST", "p1s", "H3C"], ["331TEST", "h2c", "P3C"], ["", "N10", "H3C"], ["", "Bambu Lab P3C", "P3C"]]) {
+    process.env.BAMBU_MODEL = "h3c";
+    const other = await service.printerInfo({type:"bambu", host:"127.0.0.2", port:"8883", apiKey:"01POTHER:fixture"}, true);
+    assert.equal(other.printer.displayName, "Bambu Lab P1S");
+    assert.equal(other.capabilities.print3mf, true);
+    const target = {type:"bambu", host:"127.0.0.1", port:"8883", bambuModel:model, apiKey:(serial || "ZZZTEST") + ":fixture"};
+    let calls = 0;
+    bambu.getStatus = async () => { calls++; return {connected:true,status:"IDLE",model:name,serial:serial || "ZZZTEST"}; };
+    const config = await service.printerInfo(target, true);
+    assert.equal(calls, 0);
+    assert.equal(config.live, false);
+    check(config, name);
+    const live = await service.printerInfo(target);
+    assert.notEqual(live.live, false);
+    assert.equal(calls, 1);
+    check(live, name);
+    assert.equal((await service.printerFeed(target, "p1s")).known, false);
+    await assert.rejects(service.bambuFilaments(target), /feeds are unavailable/);
+  }
+});

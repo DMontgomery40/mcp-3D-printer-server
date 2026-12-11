@@ -303,7 +303,7 @@ test("upload-and-print requires a model and .gcode, and upload-only keeps workin
   assertNoDispatch(events);
   const uploadOnly = await printer.uploadFile(host, "", apiKey, file, "plain.gcode", false);
   assert.equal(uploadOnly.remotePath, "cache/plain.gcode");
-  assert.deepEqual(events.map(({ action }) => action), ["upload"]);
+  assert.deepEqual(events.map(({ action }) => action), ["status", "upload"]);
 });
 
 for (const route of ["raw upload-and-print", "remote start"]) {
@@ -632,3 +632,17 @@ test("a lost publish releases the dispatch report listener immediately", async t
   await assert.rejects(print3mf(printer, file), /socket closed/);
   assert.equal(socket.listenerCount("rawMessage"), 0);
 });
+
+for (const [prefix, model] of [["32X", "h3c"], ["331", "p3c"]]) {
+  test(model + " refuses upload-only and AMS changes on the configured serial or a fresh identity", async t => {
+    const {buildAmsSlotRequest} = await import("../../dist/ams-slot.js");
+    const slot = buildAmsSlotRequest({ams_id:0, tray_id:0, clear:true});
+    const file = await fixture(t, {raw:true});
+    for (const [sn, observed] of [[prefix+"TEST","p1s"], [serial,model]]) {
+      const {printer, events} = isolatedPrinter(safetyStatus({model:observed}));
+      await assert.rejects(printer.uploadFile(host,"",sn+":"+token,file,"saved.gcode",false,{bambuModel:"p1s"}), /status only/i);
+      await assert.rejects(printer.setAmsSlot(host,sn,token,slot,{readBackMs:0}), /status only/i);
+      assertNoDispatch(events);
+    }
+  });
+}
