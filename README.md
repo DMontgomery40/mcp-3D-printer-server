@@ -472,6 +472,10 @@ Every print start and positive heating command, on every backend, goes through a
 
 #### get_printer_status
 
+The [Bambu Lab H3C](https://github.com/bambulab/BambuStudio/blob/v02.09.02.65/resources/printers/N10.json) (`N10`, serial prefix `32X`) and [P3C](https://github.com/bambulab/BambuStudio/blob/v02.09.02.65/resources/printers/N11.json) (`N11`, `331`) support status only. The H3C can also report its `toolRack`, including docks, nozzles and rack AMS units. These readings come from Bambu Studio’s field definitions and simulated reports. Neither printer has been tested here.
+
+In Counterpart, a client that reads `counterpart_setup_fields` → model → `statusOnly` can add an H3C or P3C for monitoring. These entries stay separate from the printable `choices`. The printer reports progress and can be stopped. Printing, resume and spool selection stay unavailable. A recognized serial overrides a stale model setting in the capability display. It never authorizes an operation.
+
 Read the printer's current status. The response is the backend's own status data: Bambu returns temperatures, job state, progress, layers, time remaining, and AMS data; OctoPrint returns printer state and temperatures; Klipper returns the Moonraker host state only.
 
 ```json

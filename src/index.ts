@@ -49,6 +49,7 @@ import { PrinterFactory } from "./printers/printer-factory.js";
 import { STLManipulator, SUPPORT_TYPES, type BambuSliceOptions, type ProcessOverrides, type SliceOutput } from "./stl/stl-manipulator.js";
 import { parsePauseLayers, readPlateGcode, pausedLayers, machinePauseGcode } from "./slicer/layer-pauses.js";
 import { PRINT_QUALITY_PROPERTIES, withPrintQuality } from "./slicer/print-quality.js";
+import { isStatusOnlyModel, statusOnlyModelValueMessage } from "./safety/status-only-models.js";
 import { FilamentSlotsError, PrinterRefusal, withPrintDispatch, markPrintCommandSent, printOutcome } from "./refusal.js";
 import { uploadProgressReporter } from "./upload-progress.js";
 import { isBambuProjectSlicer, usesBambuCli } from "./slicer/capabilities.js";
@@ -660,6 +661,7 @@ function parseProcessOverrides(args: Record<string, unknown> | undefined): Proce
 
 function validateSliceBambuModel(model: string): string {
   const normalized = model.trim().toLowerCase();
+  if (isStatusOnlyModel(normalized)) throw new Error(statusOnlyModelValueMessage(normalized));
   if (!(SLICE_BAMBU_MODELS as readonly string[]).includes(normalized)) {
     throw new Error(
       `Invalid bambu_model "${model}" for slicing. Valid models: ${SLICE_BAMBU_MODELS.join(", ")}`
@@ -771,6 +773,7 @@ function defaultSlicerPathFor(slicerType: SlicerType): string {
 
 function validateBambuModel(model: string): BambuModel {
   const normalized = model.trim().toLowerCase();
+  if (isStatusOnlyModel(normalized)) throw new Error(statusOnlyModelValueMessage(normalized));
   if (!(VALID_BAMBU_MODELS as readonly string[]).includes(normalized)) {
     throw new Error(
       `Invalid Bambu printer model "${model}". Valid models: ${VALID_BAMBU_MODELS.join(", ")}`

@@ -36,6 +36,7 @@ import { studioMessage } from "../studio-hms-text.js";
 import { mapBambu } from "./progress.js";
 import { isDualNozzleModel, normalizeModel } from "../safety/limits.js";
 import { feedFromBambuReport, UNKNOWN_FEED, type PrinterFeed } from "../slicer/filament-feed.js";
+import { statusOnlyPrinterName } from "../safety/status-only-models.js";
 import { SERIAL_MODELS } from "../safety/printer-state.js";
 import { modelFromSerial } from "./discovery.js";
 import {
@@ -108,7 +109,7 @@ const BAMBU_MODEL_NAMES = new Map(Object.values(SERIAL_MODELS).map((name) => [no
  * names the model first: bambu-node's own model reads the A1 and A1 mini prefixes the other way round.
  */
 export function bambuDisplayName(model: string | undefined, serial: string | undefined): string | undefined {
-  const name = BAMBU_MODEL_NAMES.get(modelFromSerial(serial) ?? normalizeModel(model));
+  const name = statusOnlyPrinterName(serial, model) ?? BAMBU_MODEL_NAMES.get(modelFromSerial(serial) ?? normalizeModel(model));
   return name ? `Bambu Lab ${name}` : undefined;
 }
 
@@ -144,12 +145,17 @@ export class CounterpartService {
     try {
       const bambu = this.bambu(target);
       let status = await bambu.getStatus(target.host, target.port, target.apiKey);
-      let feed = feedFromBambuReport(status?.raw, status?.connected === true, dual);
+      const readFeed = () => {
+        const name = statusOnlyPrinterName(serial, status?.model);
+        return name ? unknown(`Bambu Lab ${name} feeds are unavailable for slicing`)
+          : feedFromBambuReport(status?.raw, status?.connected === true, dual);
+      };
+      let feed = readFeed();
       // An idle printer's first push can be sparse; its AMS block follows. A printer that isn't connected isn't asked twice.
-      if (status?.connected === true && (!feed.known || feed.ams_slots === 0)) {
+      if (status?.connected === true && !statusOnlyPrinterName(serial, status.model) && (!feed.known || feed.ams_slots === 0)) {
         await new Promise(resolve => setTimeout(resolve, 1500));
         status = await bambu.getStatus(target.host, target.port, target.apiKey);
-        feed = feedFromBambuReport(status?.raw, status?.connected === true, dual);
+        feed = readFeed();
       }
       return feed;
     } catch {
@@ -232,6 +238,21 @@ export class CounterpartService {
   }
 
   /** The answer from configuration alone: no printer traffic. */
+  /** Keep offline and connected replies on the same capability contract. */
+  private bambuInfo(model: string | undefined, serial: string | undefined): {identity: PrinterIdentity; capabilities: CounterpartCapabilities} {
+    const statusOnly = statusOnlyPrinterName(serial, model);
+    return {
+      identity: {model: statusOnly ?? model, displayName: bambuDisplayName(model, serial), serial},
+      capabilities: {
+        progress: true, layers: true, camera: overrideSnapshotUrl() ? "http-snapshot" : "none",
+        filaments: statusOnly ? "none" : "ams", pause: !statusOnly, resume: !statusOnly, cancel: true,
+        print3mf: !statusOnly, gcode: !statusOnly,
+        slicing: statusOnly ? {supports: false, copies: false, orient: false}
+          : sliceCapabilities(this.bambuProfileSource().slicerType ?? "bambustudio", true),
+      },
+    };
+  }
+
   private async configuredPrinterInfo(target: PrinterTarget): Promise<CounterpartPrinterInfo> {
     const kind = kindOf(target.type);
     const generic = this.generic(target);
@@ -240,12 +261,7 @@ export class CounterpartService {
     if (!generic) {
       const model = process.env.BAMBU_MODEL?.trim() || undefined;
       const serial = target.apiKey.split(":")[0] || undefined;
-      identity = { model, displayName: bambuDisplayName(model, serial), serial };
-      capabilities = {
-        progress: true, layers: true, camera: overrideSnapshotUrl() ? "http-snapshot" : "none", filaments: "ams",
-        pause: true, resume: true, cancel: true, print3mf: true, gcode: true,
-        slicing: sliceCapabilities(this.bambuProfileSource().slicerType ?? "bambustudio", true),
-      };
+      ({identity, capabilities} = this.bambuInfo(model, serial));
     } else {
       // Unknown until the printer answers: reported as not available rather than guessed.
       capabilities = {
@@ -278,14 +294,8 @@ export class CounterpartService {
       const status = await this.bambu(target).getStatus(target.host, target.port, target.apiKey);
       if (status?.connected !== true || status.status === "UNKNOWN") throw new Error("No live Bambu report.");
       const model = typeof status?.model === "string" && status.model !== "Unknown" ? status.model : process.env.BAMBU_MODEL?.trim();
-      const serial = typeof status?.serial === "string" && status.serial ? status.serial : undefined;
-      identity = { model: model || undefined, displayName: bambuDisplayName(model, serial), serial };
-      // This server has no Bambu camera path; bambu-printer-mcp does.
-      capabilities = {
-        progress: true, layers: true, camera: overrideSnapshotUrl() ? "http-snapshot" : "none", filaments: "ams",
-        pause: true, resume: true, cancel: true, print3mf: true, gcode: true,
-        slicing: sliceCapabilities(this.bambuProfileSource().slicerType ?? "bambustudio", true),
-      };
+      const serial = typeof status?.serial === "string" && status.serial ? status.serial : target.apiKey.split(":")[0] || undefined;
+      ({identity, capabilities} = this.bambuInfo(model || undefined, serial));
     } else {
       const { host, port, apiKey } = target;
       identity = await generic.counterpartIdentity(host, port, apiKey).catch(error => {
@@ -346,6 +356,8 @@ export class CounterpartService {
     const read = async () => {
       const status = await bambu.getStatus(target.host, target.port, target.apiKey);
       if (status?.connected === false) throw new Error(`Could not read the printer's filament: ${status?.error ?? "not connected"}`);
+      const name = statusOnlyPrinterName(target.apiKey.split(":")[0], status?.model);
+      if (name) throw new Error(`Bambu Lab ${name} feeds are unavailable for slicing. Check get_printer_status for the printer's report.`);
       return { status, inventory: normalizePrinterFilamentInventory(status, source, options.bambuModel, options.nozzleDiameter) };
     };
     let { status, inventory } = await read();

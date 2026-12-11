@@ -1,3 +1,4 @@
+import { assertNotStatusOnly, statusOnlyModel, statusOnlyModelFromSerial } from "./status-only-models.js";
 import { PrinterRefusal } from "../refusal.js";
 import { HIDDEN_HMS } from "./hidden-hms.js";
 import type { BambuClient } from "bambu-node";
@@ -16,13 +17,20 @@ export const SERIAL_MODELS: Record<string, string> = {
 function object(value: unknown): value is Record<string, any> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
+/**
+ * A reported model id or name as this server's model value. A status-only printer (status-only-models.ts) resolves
+ * to its own value, so it is named and refused rather than unknown; it never becomes a printable model.
+ */
+function reportedModel(value: string): string | undefined {
+  return normalizeModel(MODEL_IDS[value.trim().toUpperCase()] ?? value) ?? statusOnlyModel(value);
+}
 function observedIdentity(raw: Record<string, any>, configuredSerial: string) {
   const recognizedModelFromModelId = typeof raw.model_id === "string" && raw.model_id.trim()
-    ? normalizeModel(MODEL_IDS[raw.model_id.trim().toUpperCase()] ?? raw.model_id)
+    ? reportedModel(raw.model_id)
     : undefined;
   const declarations = [raw.model, raw.printer_type, raw.device?.devModel, raw.device?.dev_model]
     .filter(value => typeof value === "string" && value.trim());
-  const models = declarations.map(value => normalizeModel(MODEL_IDS[value.trim().toUpperCase()] ?? value));
+  const models = declarations.map(reportedModel);
   if (models.some(model => !model)) throw new Error("Printer reported an unknown model identity; cannot verify this printer.");
   if (recognizedModelFromModelId) models.unshift(recognizedModelFromModelId);
   const hasReportedModel = models.length > 0;
@@ -33,7 +41,7 @@ function observedIdentity(raw: Record<string, any>, configuredSerial: string) {
     throw new Error("Printer-returned serial does not match the configured printer serial.");
   }
   for (const serial of serials) {
-    const model = normalizeModel(SERIAL_MODELS[serial.toUpperCase().slice(0, 3)] ?? "");
+    const model = normalizeModel(SERIAL_MODELS[serial.toUpperCase().slice(0, 3)] ?? "") ?? statusOnlyModelFromSerial(serial);
     if (model) models.push(model);
   }
   if (new Set(models).size > 1) throw new Error("Printer returned contradictory model identity information.");
@@ -453,6 +461,7 @@ export function validatePrinterState(status: any, requirements: PrinterStateRequ
   if (!object(status.raw)) throw new Error("Fresh raw printer report is missing.");
   const raw = status.raw;
   const identity = observedIdentity(raw, String(status.serial ?? ""));
+  assertNotStatusOnly(identity.model);
   const model = normalizeModel(requirements.model);
   if (!model || !identity.model || model !== identity.model) throw new Error(`Printer model identity mismatch: requested ${requirements.model}, observed ${identity.model ?? "unknown"}.`);
   validateErrors(raw, requirements.requireIdle !== false, identity.observedSerial ?? "", model);
@@ -530,6 +539,7 @@ export function validatePrinterState(status: any, requirements: PrinterStateRequ
 
 /** Manual M104 cannot remap filament slots. Validate the material already at the nozzle. */
 export function manualHeatingRequirements(status: any, model: string, nozzleDiameter: number, material: string): PrinterStateRequirements {
+  assertNotStatusOnly(status?.model);
   const normalized = normalizeModel(model);
   if (!normalized) throw new Error("A known printer model is required for manual nozzle heating.");
   const raw = status?.raw;

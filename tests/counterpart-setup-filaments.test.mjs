@@ -187,6 +187,14 @@ test("with no printer configured, the server lists the three tools and answers s
   assert.equal(setup.isError, undefined);
   assert.equal(setup.structuredContent.model, "p1s");
   assert.equal(setup.structuredContent.server.name, "mcp-3d-printer-server");
+  const model = setup.structuredContent.kinds.find(k => k.kind === "bambu").fields.find(f => f.name === "model");
+  assert.deepEqual(model.statusOnly, [
+    {value: "h3c", label: "H3C (status only)", prefixes: ["32X"]},
+    {value: "p3c", label: "P3C (status only)", prefixes: ["331"]},
+  ]);
+  assert.equal(model.choices.some(({value}) => ["h3c", "p3c"].includes(value)), false);
+  assert.equal(model.fromSerial.models["32X"], undefined);
+  assert.equal(model.fromSerial.models["331"], undefined);
   assert.deepEqual(setup.structuredContent.kinds.filter(kind => kind.default).map(kind => kind.kind), ["octoprint"], "the server's own fallback, declared");
   // No Bambu Studio where this server would run it (the Linux desktop case, Nov 5): the client asks for it.
   validate(SETUP_FIELDS_OUTPUT_SCHEMA, setup.structuredContent);

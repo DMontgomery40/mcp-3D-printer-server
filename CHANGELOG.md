@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.90] – 2026-12-11
+
+- Report H3C and P3C connections as status only in Counterpart. A saved P1S setting can no longer make an H3C serial advertise P1S printing, resume or AMS spool choices. Keep the stop action available.
+- Offer named status-only connections to compatible Add Printer forms, separate from printable models. A slicer or print request still needs a supported model and a fresh matching printer report.
+- Recognize the H3C and P3C model IDs and serial prefixes in status. Decode the H3C rack for display. Keep rack data out of filament routing, temperature limits and print approval.
+- Validation uses simulated MQTT reports and Bambu Studio [H3C](https://github.com/bambulab/BambuStudio/blob/v02.09.02.65/resources/printers/N10.json) and [P3C](https://github.com/bambulab/BambuStudio/blob/v02.09.02.65/resources/printers/N11.json) definitions. Neither printer has been tested on hardware.
+
 ## [1.2.89] – 2026-12-11
 
 - Wait for the printer to accept its MQTT report subscription. Share a pending connection only with the same host, serial and LAN code. Drop a closed socket and its reports together, ignore its late events, and let the next request reconnect. Keep one report parser per connection and preserve the time a status report arrived across polls, version replies and command acknowledgements.

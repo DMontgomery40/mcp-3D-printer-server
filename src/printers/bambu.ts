@@ -1,3 +1,5 @@
+import { reportedStatusOnlyName } from "../safety/status-only-models.js";
+import { decodeToolRack } from "./tool-rack.js";
 import { activeNozzleTemperature, nozzleTemperatures, packedTemperature } from "./extruders.js";
 import { BambuConnections, CONNECT_TIMEOUT_MS, getPrinterKey, isStatusUpdate, requestStatusUpdate, subscribePrinterReports } from "./bambu-connections.js";
 import { directPrintOptionReport, resolveStudioPrintOptions, usedNozzleCount, type CallerPrintOptions } from "../studio-print-options.js";
@@ -666,6 +668,9 @@ export class BambuImplementation extends PrinterImplementation {
       const receivedAt = this.printerStore.observedAt(key);
       const data: Record<string, any> = printer.data;
       const nozzles = nozzleTemperatures(data);
+      // The rack is display data. It cannot validate a printable model or a feed.
+      const model = reportedStatusOnlyName(data, serial) ?? (data.model || "Unknown");
+      const toolRack = model === "H3C" ? decodeToolRack(data) : undefined;
       const chamber = packedTemperature(data.device?.ctc?.info?.temp);
 
       return {
@@ -692,7 +697,8 @@ export class BambuImplementation extends PrinterImplementation {
           totalLayers: data.total_layer_num || 0,
         },
         ams: data.ams || null,
-        model: data.model || "Unknown",
+        model,
+        ...(toolRack ? {toolRack} : {}),
         serial,
         raw: data,
       };
