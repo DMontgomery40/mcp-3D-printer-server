@@ -69,6 +69,9 @@ async function server(t, env, files = {}) {
     stderr: "pipe",
   });
   const client = new Client({ name: "counterpart-tests", version: "1" });
+  // Repeated refused reads can fill the SDK's stderr stream on Node 18/20.
+  // Drain it so the child can close all its pipes before the test finishes.
+  transport.stderr?.resume();
   await client.connect(transport);
   t.after(() => client.close());
   await client.listTools(); // caches outputSchema validators
