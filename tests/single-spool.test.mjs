@@ -107,7 +107,10 @@ test("a fixed feed distinguishes a profile from a configured material and reject
   assert.equal(fixed({}, live).single.useSlicerDefault, undefined);
   blocked(fixed({preferredMaterial:"PLA"}, {profile:"/old-petg.ini"}), "no-profile");
   blocked(fixed({material:"PLA"}, live), "material-not-loaded");
-  blocked(fixed({feed:"ams"}, live), "spool-changed");
+  for (const feed of ["ams", "external"]) {
+    blocked(fixed({feed}, live), "spool-changed");
+    blocked(fixed({feed}, {source:"unknown"}), "spool-changed");
+  }
   blocked(fixed({preferredMaterial:"PLA"}, live, live), "ambiguous-feed");
   blocked(fixed({preferredMaterial:"PLA"}, {material:"PETG"}), "no-profile");
   blocked(fixed({preferredMaterial:"PLA"}, {material:"PLA"}), "no-profile");

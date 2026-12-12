@@ -1,6 +1,7 @@
 /** One unsliced model with one material. The full identity of a choice travels back in
  * chosen[0]. A slot by itself is useful for a new request, never proof of a prior spool. */
 import { isDualNozzleModel, normalizeModel } from "../safety/limits.js";
+import type { FilamentSlot } from "./contract.js";
 import type { ChosenSpool, FilamentProposal, PaintedFilament, ProposalFilament, ProposalTray } from "./filaments.js";
 
 type Request = { preferredMaterial?: string; material?: string; feed?: "ams" | "external"; slot?: number };
@@ -41,7 +42,7 @@ export type SingleSpoolContext = {
   single?: unknown;
   currentSlot?: number;
   /** Fixed feeds have no selectable tray. They can still report a profile and colour. */
-  fixedFeeds?: {source?: string; spoolId?: number; material?: string; profile?: string; color?: string}[];
+  fixedFeeds?: Partial<Pick<FilamentSlot, "source" | "spoolId" | "material" | "profile" | "color">>[];
   /** A match for preferredMaterial, never a default profile of unknown material. */
   preferredProfile?: string;
 };
@@ -92,11 +93,11 @@ export function proposeSingleSpool(input: SingleInput, contract: FilamentProposa
   if (input.fixedFeeds) {
     if (input.fixedFeeds.length > 1) return stop("ambiguous-feed", "More than one spool is reported for this feed. Check the active spool.");
     const fixed = input.fixedFeeds[0];
-    if (chosen || slot !== undefined || feed === "ams") return stop("spool-changed", "This printer has a single fixed feed. Check the loaded material.");
+    if (chosen || slot !== undefined || feed !== undefined) return stop("spool-changed", "This printer has a single fixed feed. Check the loaded material.");
     const actual = fixed?.material?.trim();
     // A fixed extruder with no sensor has no selectable spool. Only an unqualified
     // request can keep the existing preset. Never assume which material it contains.
-    if (fixed?.source === "unknown" && !actual && !required && !preferredMaterial && !feed)
+    if (fixed?.source === "unknown" && !actual && !required && !preferredMaterial)
       return {...base, problems:[], single:{reason:"slicer-default", useSlicerDefault:true, needsChoice:false,
         note:"Using the slicer’s preset. Check the loaded spool against that preset before printing."}};
     if (required && !actual)

@@ -92,8 +92,8 @@ export class KlipperImplementation extends GenericPrinterImplementation {
     try {
       const active = (await this.apiClient.get(`http://${host}:${port}/server/spoolman/spool_id`, this.authHeaders(apiKey))).data;
       const id = active?.result?.spool_id;
-      if (id === null) return unknown;
-      spoolId = finiteNumber(id);
+      if (!active?.error && id === null) return unknown;
+      if (!active?.error && typeof id === "number") spoolId = id;
     } catch (error) {
       if (isAxiosError(error) && error.response?.status === 404) return unknown;
       throw error;
@@ -108,7 +108,7 @@ export class KlipperImplementation extends GenericPrinterImplementation {
     // v1 responses return the spool directly; use_v2_response wraps it in {response, error}.
     const spool = proxied?.result?.response ?? proxied?.result;
     const filament = spool?.filament;
-    if (proxied?.result?.error || finiteNumber(spool?.id) !== spoolId || !nonEmptyText(filament?.material))
+    if (proxied?.error || proxied?.result?.error || spool?.id !== spoolId || !nonEmptyText(filament?.material))
       throw new Error("Spoolman did not confirm the active spool and its material. Check the loaded spool and try again.");
     const hex = nonEmptyText(filament.color_hex)?.replace(/^#/, "");
     return [{

@@ -12,6 +12,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import axios from "axios";
+import { CrealityImplementation } from "../dist/printers/creality.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "./support/stdio.mjs";
 import { cameraNativeAvailable } from "../dist/counterpart/camera-stream.js";
@@ -43,6 +44,16 @@ async function mock(t, routes) {
   http.listen(0, "127.0.0.1");
   await once(http, "listening");
   return { port: String(http.address().port), requests };
+}
+
+async function assertSlicerDefault(client) {
+  const proposal = (await call(client, "counterpart_propose_filaments", {filaments:[], single:{}})).structuredContent;
+  assert.deepEqual(proposal.problems, []);
+  assert.equal(proposal.single.useSlicerDefault, true);
+  assert.equal(proposal.single.needsChoice, false);
+  assert.equal(proposal.single.selection, undefined);
+  assert.equal(proposal.single.profile, undefined);
+  assert.deepEqual(proposal.trays, []);
 }
 
 async function server(t, env, files = {}) {
@@ -152,13 +163,7 @@ test("OctoPrint over MCP: info, progress, filaments and a Classic Webcam snapsho
   const reply = (await call(client, "counterpart_propose_filaments", {filaments:[], single:{material:"PLA", preferredMaterial:"PLA"}})).structuredContent;
   assert.equal(reply.problems[0].code, "material-unverified");
   assert.equal(reply.single.selection, undefined);
-  const proposal = (await call(client, "counterpart_propose_filaments", {filaments:[], single:{}})).structuredContent;
-  assert.deepEqual(proposal.problems, []);
-  assert.equal(proposal.single.useSlicerDefault, true);
-  assert.equal(proposal.single.needsChoice, false);
-  assert.equal(proposal.single.selection, undefined);
-  assert.equal(proposal.single.profile, undefined);
-  assert.deepEqual(proposal.trays, []);
+  await assertSlicerDefault(client);
   const savePath = path.join(temp, "frame.jpg");
   const frame = (await call(client, "camera_snapshot", { save_path: savePath, timeout_ms: 3000, bambu_model: "ignored" })).structuredContent;
   assert.equal(frame.format, "image/jpeg");
@@ -289,13 +294,7 @@ test("Moonraker without Spoolman reports an unknown slot", async (t) => {
   const reply = (await call(client, "counterpart_propose_filaments", {filaments:[], single:{material:"PLA", preferredMaterial:"PLA"}})).structuredContent;
   assert.equal(reply.problems[0].code, "material-unverified");
   assert.equal(reply.single.selection, undefined);
-  const proposal = (await call(client, "counterpart_propose_filaments", {filaments:[], single:{}})).structuredContent;
-  assert.deepEqual(proposal.problems, []);
-  assert.equal(proposal.single.useSlicerDefault, true);
-  assert.equal(proposal.single.needsChoice, false);
-  assert.equal(proposal.single.selection, undefined);
-  assert.equal(proposal.single.profile, undefined);
-  assert.deepEqual(proposal.trays, []);
+  await assertSlicerDefault(client);
 });
 
 test("a fixed feed can use the normal slicer preset only when no spool or material was requested", async t => {
@@ -307,7 +306,7 @@ test("a fixed feed can use the normal slicer preset only when no spool or materi
   assert.equal(answer.single.reason, "slicer-default");
   assert.match(answer.single.note, /check the loaded spool/i);
   assert.equal(answer.single.colour, undefined);
-  for (const request of [{material:"PLA"}, {slot:0}, {preferredMaterial:"Unknown material"}, {feed:"ams"}]) {
+  for (const request of [{material:"PLA"}, {slot:0}, {preferredMaterial:"Unknown material"}, {feed:"ams"}, {feed:"external"}]) {
     const refused = await propose(request);
     assert.equal(refused.single.needsChoice, true);
     assert.equal(refused.single.useSlicerDefault, undefined);
@@ -325,7 +324,7 @@ test("Moonraker distinguishes an unset spool from a failed read, including wrapp
   const propose = () => client.callTool({name:"counterpart_propose_filaments", arguments:{filaments:[], single:{}}});
   assert.equal((await propose()).structuredContent.single.useSlicerDefault, true);
   for (const reply of [[401, {}], [503, {}], [200, {}], [200, {result:{spool_id:"bad"}}],
-    [200, {result:{spool_id:-1}}], [200, {result:{spool_id:7}}]]) {
+    [200, {result:{spool_id:-1}}], [200, {result:{spool_id:null}, error:{message:"Unavailable"}}], [200, {result:{spool_id:7}}]]) {
     active = reply;
     const r = await propose();
     assert.equal(r.isError, true, JSON.stringify(reply));
@@ -334,10 +333,53 @@ test("Moonraker distinguishes an unset spool from a failed read, including wrapp
   const spool = {id:8, filament:{material:"PLA"}};
   details = {response:spool, error:null};
   assert.equal((await propose()).isError, true, "the active ID and the returned spool differ");
+  for (const id of ["7", "0x7", "7.0", "7e0"]) {
+    spool.id = 7;
+    active = [200, {result:{spool_id:id}}];
+    assert.equal((await propose()).isError, true, "invalid active ID " + id);
+    active = [200, {result:{spool_id:7}}];
+    spool.id = id;
+    assert.equal((await propose()).isError, true, "invalid returned ID " + id);
+  }
   spool.id = 7;
   const checked = (await call(client, "get_printer_filaments")).structuredContent.slots;
   assert.equal(checked[0].spoolId, 7);
   assert.equal(checked[0].material, "PLA");
+});
+
+test("a Creality Moonraker probe failure cannot look like an unmonitored fixed feed", async t => {
+  let reply = [401, {}];
+  const device = await mock(t, [
+    ["/server/info", () => reply],
+    ["/server/spoolman/spool_id", 200, {result:{spool_id:7}}],
+    ["/server/spoolman/proxy", 200, {result:{id:7, filament:{material:"PLA"}}}],
+  ]);
+  const stock = await mock(t, []);
+  const printer = new CrealityImplementation(axios.create({proxy:false}));
+  printer.moonrakerPorts = [device.port, stock.port];
+  const read = () => printer.counterpartFilaments("127.0.0.1", "80", "device-only-key");
+  assert.equal(await printer.reportsLayers("127.0.0.1"), false);
+  for (const failure of [[401, {}], [403, {}], [503, {}], [200, {error:{message:"Offline"}}], [200,{result:[]}]]) {
+    reply = failure;
+    await assert.rejects(read(), /Moonraker/);
+  }
+  reply = [404, {}];
+  assert.deepEqual(await read(), [{id:"ext", source:"unknown"}]);
+  reply = [200, {result:{klippy_connected:true}}];
+  assert.equal((await read())[0].spoolId, 7, "a fresh read can find a newly available Moonraker");
+  for (const {headers} of [...device.requests, ...stock.requests]) {
+    assert.equal(headers.authorization, undefined);
+    assert.ok(!headers["x-api-key"]);
+  }
+});
+
+test("Creality treats a closed optional port differently from a timeout", async () => {
+  let code = "ECONNABORTED";
+  const printer = new CrealityImplementation({get:async () => {throw new axios.AxiosError("probe", code);}});
+  const read = () => printer.counterpartFilaments("localhost", "80", "");
+  await assert.rejects(read(), /Moonraker/);
+  code = "ECONNREFUSED";
+  assert.equal((await read())[0].source, "unknown");
 });
 
 test("upload_gcode names the remote job (jobName)", async (t) => {
