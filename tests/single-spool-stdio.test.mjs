@@ -53,11 +53,16 @@ test("single-colour MCP calls use a new printer report and never ignore a malfor
       if (reads === 7) ams.ams[0].tray = [
         {id:"0",state:11,tray_info_idx:"EXTRA",tray_type:"ABS",tray_color:"313131FF"}
       ];
+      if (reads >= 13) {
+        ams.ams[0].id = reads === 13 ? "4" : reads === 14 ? "3" : "128";
+        ams.ams[0].tray = [{...ams.ams[0].tray[0], id:reads === 14 ? "3" : "0"}];
+        return {connected:true, model:"P1S", status:"IDLE", ams, raw:{ams}};
+      }
       if (reads >= 9) {
         ams.tray_now = "254";
         const spool = {...ams.ams[0].tray[0], id:"255", tray_color:"BB2200FF"};
-        const vir_slot = reads === 10 ? [spool, {...spool,id:"254"}] : [spool];
-        return {connected:true, model:reads === 11 ? "H2D" : "X1C", status:"IDLE", ams, raw:{ams, vir_slot, vt_tray:spool}};
+        const vir_slot = reads === 12 ? [spool, {id:255, tray_type:""}] : reads === 10 ? [spool, {...spool,id:"254"}] : [spool];
+        return {connected:true, model:reads >= 11 ? "H2D" : "X1C", status:"IDLE", ams, raw:{ams, vir_slot, vt_tray:spool}};
       }
       const vt_tray = reads === 6 ? {...ams.ams[0].tray[0], id:"254", tray_color:"BB2200FF"} : undefined;
       return {connected:true, model:"P1S", status:"IDLE", ams, raw:{ams,vt_tray}};
@@ -130,4 +135,14 @@ test("single-colour MCP calls use a new printer report and never ignore a malfor
   const dual = (await call({bambu_model:"h2d", bambu_serial:"094TEST", bambu_token:"test", single:{feed:"external", slot:255}})).structuredContent;
   assert.equal(dual.single.selectedSlot, 255);
   assert.equal(dual.trays.find(t => t.feed === "external").label, "Right external");
+  const duplicate = await call({bambu_model:"h2d", bambu_serial:"094TEST", bambu_token:"test", single:{feed:"external", slot:255}});
+  assert.equal(duplicate.isError, true);
+  assert.match(duplicate.content[0].text, /ambiguous/);
+  const outside = await call({});
+  assert.equal(outside.isError, true);
+  assert.match(outside.content[0].text, /ambiguous AMS/);
+  for (const slot of [15, 128]) {
+    const valid = await call({});
+    assert.deepEqual(valid.structuredContent?.single.selection?.amsSlots, [slot], valid.content[0].text);
+  }
 });

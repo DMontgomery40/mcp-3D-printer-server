@@ -113,10 +113,24 @@ test("a fixed feed distinguishes a profile from a configured material and reject
 
 test("a fresh report cannot turn a missing, fractional or ambiguous AMS address into a physical slot", async () => {
   const { checkedSpoolModel } = await import("../dist/counterpart/single-spool.js");
-  for (const [unit, id] of [[null, 2], [undefined, 2], [0, ""], [0, 1.2], [0, "02"], [128, 1], [254,0], [1, [2]], [" 1", 0]]) {
+  for (const [unit, id] of [[null, 2], [undefined, 2], [0, ""], [0, 1.2], [0, "02"], [4, 0], [15, 3], [128, 1], [254,0], [1, [2]], [" 1", 0]]) {
     const ams = {ams:[{id:unit, tray:[{id, state:11, tray_info_idx:"GFA00"}]}]};
     for (const report of [{raw:{ams}}, {ams}])
       assert.throws(() => checkedSpoolModel({model:"P1S", ...report}), /ambiguous/);
   }
   assert.throws(() => checkedSpoolModel({model:"P1S"}, "x1c"), /does not match/);
+});
+
+test("single-spool choices require distinct physical addresses, even when a duplicate is empty", async () => {
+  const { checkedSpoolModel } = await import("../dist/counterpart/single-spool.js");
+  const loaded = {id:"0", state:11, tray_info_idx:"GFA00", tray_type:"PLA"};
+  const empty = {id:0, state:0};
+  for (const units of [
+    [{id:1, tray:[empty, loaded]}],
+    [{id:"1", tray:[loaded]}, {id:1, tray:[empty]}],
+  ]) assert.throws(() => checkedSpoolModel({model:"P1S", ams:{ams:units}}), /ambiguous/);
+  assert.throws(() => checkedSpoolModel({model:"H2D", raw:{vir_slot:[{...loaded, id:"255"}, {id:255, tray_type:""}]}}), /ambiguous/);
+  for (const [unit, id] of [[3,"3"], [128,"0"], [253,0]]) {
+    assert.equal(checkedSpoolModel({model:"P1S", ams:{ams:[{id:unit, tray:[{...loaded, id}]}]}}), "p1s");
+  }
 });

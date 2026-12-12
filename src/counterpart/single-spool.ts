@@ -152,6 +152,13 @@ export function checkedSpoolModel(status: {model?: string; raw?: any; ams?: any}
   const external = status.raw?.vir_slot;
   if (!isDualNozzleModel(reported) && Array.isArray(external) && external.length > 1)
     throw new Error("The printer reported more than one external slot for a single nozzle. Check the loaded spool.");
+  // Check before filtering empty trays. A second, empty entry at the same
+  // address also makes the subsequent fresh print-time lookup ambiguous.
+  if (Array.isArray(external)) {
+    const ids = external.map(slot => Number(slot?.id)).filter(id => id === 254 || id === 255);
+    if (new Set(ids).size !== ids.length)
+      throw new Error("The printer reported an ambiguous external spool. Check the loaded spools before choosing.");
+  }
   const units = (status.raw?.ams ?? status.ams)?.ams;
   const numericId = (value: unknown) => (typeof value === "string" || typeof value === "number")
     && /^(?:0|[1-9]\d{0,2})$/.test(String(value));
@@ -160,8 +167,12 @@ export function checkedSpoolModel(status: {model?: string; raw?: any; ams?: any}
     for (const tray of unit.tray) {
       if (!tray?.tray_info_idx || Number(tray.state) === 0) continue;
       const unitId = Number(unit.id), trayId = Number(tray.id);
+      // Four ordinary units each own four slots (0–15). A single-tray
+      // AMS-HT uses its own unit id as the mapping value.
       if (!numericId(unit.id) || !numericId(tray.id) || trayId > 3 ||
-          !(unitId <= 15 || (unitId >= 128 && unitId < 254 && trayId === 0))) {
+          units.some(other => other !== unit && Number(other?.id) === unitId) ||
+          unit.tray.some((other: any) => other !== tray && Number(other?.id) === trayId) ||
+          !(unitId <= 3 || (unitId >= 128 && unitId < 254 && trayId === 0))) {
         throw new Error("The printer reported an ambiguous AMS slot. Check the loaded spools before choosing.");
       }
     }
