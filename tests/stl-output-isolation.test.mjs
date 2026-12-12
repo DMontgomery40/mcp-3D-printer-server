@@ -50,7 +50,7 @@ test("concurrent STL edits of same-named inputs write separate outputs", async (
 });
 
 test("scan sizing rotates an asymmetric STL using either advertised set of axis names", async (t) => {
-  const { client } = await openMeshTools(t);
+  const { client, temp } = await openMeshTools(t);
   const tool = (await client.listTools()).tools.find(({ name }) => name === "rotate_stl");
   const call = async (name, args) => {
     const result = await client.callTool({ name, arguments: args });
@@ -68,9 +68,27 @@ test("scan sizing rotates an asymmetric STL using either advertised set of axis 
       assert.equal(tool.inputSchema.properties[key]?.type, "number", key);
     }
   }
-  const conflict = await client.callTool({
-    name: "rotate_stl", arguments: { stl_path, angle_z: 0, rotate_z: 90 },
+  const moved = await call("translate_stl", { stl_path, translate_x: 37, translate_y: 4, translate_z: -9 });
+  const turned = await call("rotate_stl", {
+    stl_path: moved, angle_x: 90, angle_y: 90, rotate_y: 90, angle_z: 0,
   });
-  assert.equal(conflict.isError, true);
-  assert.match(conflict.content[0].text, /angle_z.*rotate_z/);
+  const { center, dimensions } = JSON.parse(await call("get_stl_info", { stl_path: turned })).boundingBox;
+  // Intrinsic XYZ quarter turns about X and Y send the original extents to Z, X, Y.
+  assert.deepEqual([dimensions.x, dimensions.y, dimensions.z], [10, 20, 30]);
+  assert.deepEqual([center.x, center.y, center.z], [37, 4, -9]);
+
+  const before = await fs.readdir(temp);
+  const original = await fs.readFile(stl_path);
+  for (const axes of [
+    { angle_z: 0, rotate_z: 90 }, { angle_z: null, rotate_z: 90 }, { angle_x: true },
+    { angle_x: "" }, { rotate_y: "  " }, { rotate_y: false }, { angle_y: [] }, { rotate_z: "90" },
+  ]) {
+    const result = await client.callTool({ name: "rotate_stl", arguments: { stl_path, ...axes } });
+    assert.equal(result.isError, true, JSON.stringify(axes));
+    assert.equal(result.structuredContent.retryable, false, result.content[0].text);
+    assert.match(result.content[0].text, /Invalid .*?(angle|rotate)_[xyz]/);
+    if (axes.angle_z === 0) assert.match(result.content[0].text, /angle_z.*rotate_z/);
+  }
+  assert.deepEqual(await fs.readdir(temp), before);
+  assert.deepEqual(await fs.readFile(stl_path), original);
 });

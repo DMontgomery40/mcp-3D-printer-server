@@ -708,11 +708,19 @@ function optionalFiniteNumber(args: Record<string, unknown> | undefined, key: st
 }
 
 // Counterpart sends angle_* to both servers. Preserve rotate_* for existing callers.
-function stlAngle(args: Record<string, unknown>, axis: "x" | "y" | "z"): number {
-  const angle = optionalFiniteNumber(args, `angle_${axis}`);
-  const rotate = optionalFiniteNumber(args, `rotate_${axis}`);
+function rotationDegrees(args: Record<string, unknown>, axis: "x" | "y" | "z"): number {
+  function degrees(key: string): number | undefined {
+    const value = args[key];
+    if (value === undefined) return undefined;
+    if (typeof value !== "number" || !Number.isFinite(value)) {
+      throw new Error(`Invalid ${key}: expected a finite number of degrees.`);
+    }
+    return value;
+  }
+  const angle = degrees(`angle_${axis}`);
+  const rotate = degrees(`rotate_${axis}`);
   if (angle !== undefined && rotate !== undefined && angle !== rotate) {
-    throw new Error(`Conflicting angle_${axis} and rotate_${axis} values.`);
+    throw new Error(`Invalid rotation: conflicting angle_${axis} and rotate_${axis} values.`);
   }
   return angle ?? rotate ?? 0;
 }
@@ -3644,9 +3652,9 @@ class ThreeDPrinterMCPServer {
             
             // Get rotation angles, defaulting to 0 for any undefined axis
             const rotationAngles: [number, number, number] = [
-              stlAngle(args, "x"),
-              stlAngle(args, "y"),
-              stlAngle(args, "z")
+              rotationDegrees(args, "x"),
+              rotationDegrees(args, "y"),
+              rotationDegrees(args, "z")
             ];
             
             result = await this.stlManipulator.rotateSTL(
