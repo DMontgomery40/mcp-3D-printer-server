@@ -359,6 +359,14 @@ test("get_printer_filaments: slots[].profile is the installed slicer profile for
   assert.deepEqual(preferredPla.single.selection, {material:"PLA"});
   const preferredPetg = await preferred(other.client, "PETG");
   assert.equal(preferredPetg.single.profile, petg);
+
+  // A matching out-of-tree preset stays usable when Spoolman comes online.
+  const known = await server(t, {PRINTER_TYPE:"klipper", PRINTER_PORT:printer.port, API_KEY:"",
+    SLICER_TYPE:"prusaslicer", FILAMENT_PROFILE:preset});
+  const actual = await preferred(known.client, "PETG");
+  assert.equal(actual.single.reason, "current");
+  assert.deepEqual(actual.single.selection, {material:"PLA"});
+  assert.equal(actual.single.profile, preset);
 });
 
 // printer-handoff (scan-to-make services/printer-handoff/src/print.ts) chooses a

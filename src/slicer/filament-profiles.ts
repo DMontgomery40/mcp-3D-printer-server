@@ -31,8 +31,6 @@ export interface FilamentProfileContext {
   slicerProfile?: string;
   /** What slice_stl loads when no filament is passed, in slot order. */
   configuredFilaments?: string[];
-  /** Also check the default preset against the requested material and machine. */
-  includeConfigured?: boolean;
   /** Tests replace the searched directories. */
   roots?: { system: string[]; user: string[] };
 }
@@ -194,7 +192,9 @@ export async function resolveFilamentProfile(material: string | undefined, conte
     if (!ORCA.has(context.slicerType) && !PRUSA.has(context.slicerType)) return undefined;
     const [index, printers] = await Promise.all([profileIndex(context), printerNames(context)]);
     const candidates: { entry: Entry; rank: number }[] = [];
-    const pathHint = context.includeConfigured && context.configuredFilaments?.map(item => item.trim()).find(Boolean);
+    // Match an explicit preset by the same rules whether the material came
+    // from the printer or from a preference. It may live outside the library.
+    const pathHint = context.configuredFilaments?.map(item => item.trim()).find(Boolean);
     const configured = pathHint ? await profileEntry(path.resolve(pathHint), true) : undefined;
     for (const entry of configured ? [configured, ...index.entries] : index.entries) {
       if (String(entry.config.instantiation ?? "true").toLowerCase() === "false" || /@base$/i.test(entry.name)) continue;
@@ -212,7 +212,7 @@ export async function resolveFilamentProfile(material: string | undefined, conte
         // A condition this server cannot evaluate ranks below a profile for every printer.
         rank = typeof condition === "string" && condition.trim() ? 2 : 1;
       }
-      if (entry === configured) return path.resolve(entry.file);
+      if (entry === configured && rank < 2) return path.resolve(entry.file);
       candidates.push({ entry, rank });
     }
     candidates.sort((a, b) => a.rank - b.rank || Number(b.entry.user) - Number(a.entry.user) || a.entry.file.localeCompare(b.entry.file));

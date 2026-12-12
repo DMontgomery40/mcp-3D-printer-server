@@ -3097,7 +3097,7 @@ class ThreeDPrinterMCPServer {
             // only usable if it matches the requested preference.
             const preferredProfile = !bambu && single?.preferredMaterial && !single.material
               && !inventory.slots.some(slot => slot.material?.trim())
-              ? await resolveFilamentProfile(single.preferredMaterial, {...defaultFilamentProfileContext(), includeConfigured: true})
+              ? await resolveFilamentProfile(single.preferredMaterial, defaultFilamentProfileContext())
               : undefined;
             const proposal = proposeFilaments({ trays, single: args?.single, currentSlot: inventory.current_source === "external" ? 254 : inventory.current_slot ?? undefined,
               ...(!bambu ? {fixedFeeds: inventory.slots, preferredProfile} : {}), filaments: Array.isArray(args?.filaments) ? args.filaments : [],
