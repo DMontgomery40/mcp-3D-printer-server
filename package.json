@@ -1,11 +1,11 @@
 {
     "name": "mcp-3d-printer-server",
     "mcpName": "io.github.DMontgomery40/mcp-3d-printer-server",
-    "version": "1.2.92",
+    "version": "1.2.93",
     "description": "MCP server for connecting Claude with 3D printer management systems",
     "counterpart": {
         "contract": "counterpart/1",
-        "notes": "Recovers from dropped Bambu connections, reports both nozzles and stops a cancelled slice promptly.",
+        "notes": "Keeps the slicer preset on fixed-feed printers without a sensor and checks the active Spoolman spool.",
         "autoUpdate": true
     },
     "main": "dist/index.js",

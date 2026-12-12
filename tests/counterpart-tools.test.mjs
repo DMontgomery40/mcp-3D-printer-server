@@ -152,6 +152,13 @@ test("OctoPrint over MCP: info, progress, filaments and a Classic Webcam snapsho
   const reply = (await call(client, "counterpart_propose_filaments", {filaments:[], single:{material:"PLA", preferredMaterial:"PLA"}})).structuredContent;
   assert.equal(reply.problems[0].code, "material-unverified");
   assert.equal(reply.single.selection, undefined);
+  const proposal = (await call(client, "counterpart_propose_filaments", {filaments:[], single:{}})).structuredContent;
+  assert.deepEqual(proposal.problems, []);
+  assert.equal(proposal.single.useSlicerDefault, true);
+  assert.equal(proposal.single.needsChoice, false);
+  assert.equal(proposal.single.selection, undefined);
+  assert.equal(proposal.single.profile, undefined);
+  assert.deepEqual(proposal.trays, []);
   const savePath = path.join(temp, "frame.jpg");
   const frame = (await call(client, "camera_snapshot", { save_path: savePath, timeout_ms: 3000, bambu_model: "ignored" })).structuredContent;
   assert.equal(frame.format, "image/jpeg");
@@ -260,7 +267,7 @@ test("Moonraker over MCP: webcam list, Spoolman slot, slicer-estimate remaining 
   await call(client, "counterpart_print_progress");
   assert.equal(printer.requests.filter((r) => r.url.startsWith("/server/files/metadata")).length, 1, "the estimate is cached between polls");
   assert.deepEqual((await call(client, "get_printer_filaments")).structuredContent.slots,
-    [{ label: "Spool", id: "ext", material: "PLA", color: "#FF8800", name: "KAN-216 Test PLA Orange", source: "spoolman" }]);
+    [{ label: "Spool", id: "ext", material: "PLA", color: "#FF8800", name: "KAN-216 Test PLA Orange", source: "spoolman", spoolId: 1 }]);
   assert.equal((await call(client, "camera_snapshot")).structuredContent.source, "moonraker-webcam");
   const info = (await call(client, "counterpart_printer_info")).structuredContent;
   assert.equal(info.printer.name, "voron");
@@ -282,6 +289,55 @@ test("Moonraker without Spoolman reports an unknown slot", async (t) => {
   const reply = (await call(client, "counterpart_propose_filaments", {filaments:[], single:{material:"PLA", preferredMaterial:"PLA"}})).structuredContent;
   assert.equal(reply.problems[0].code, "material-unverified");
   assert.equal(reply.single.selection, undefined);
+  const proposal = (await call(client, "counterpart_propose_filaments", {filaments:[], single:{}})).structuredContent;
+  assert.deepEqual(proposal.problems, []);
+  assert.equal(proposal.single.useSlicerDefault, true);
+  assert.equal(proposal.single.needsChoice, false);
+  assert.equal(proposal.single.selection, undefined);
+  assert.equal(proposal.single.profile, undefined);
+  assert.deepEqual(proposal.trays, []);
+});
+
+test("a fixed feed can use the normal slicer preset only when no spool or material was requested", async t => {
+  const { client } = await server(t, {PRINTER_TYPE:"octoprint", PRINTER_PORT:"1"});
+  const propose = async single => (await call(client, "counterpart_propose_filaments", {filaments:[], single})).structuredContent;
+  const answer = await propose({});
+  assert.deepEqual(answer.problems, []);
+  assert.equal(answer.single.useSlicerDefault, true);
+  assert.equal(answer.single.reason, "slicer-default");
+  assert.match(answer.single.note, /check the loaded spool/i);
+  assert.equal(answer.single.colour, undefined);
+  for (const request of [{material:"PLA"}, {slot:0}, {preferredMaterial:"Unknown material"}, {feed:"ams"}]) {
+    const refused = await propose(request);
+    assert.equal(refused.single.needsChoice, true);
+    assert.equal(refused.single.useSlicerDefault, undefined);
+  }
+});
+
+test("Moonraker distinguishes an unset spool from a failed read, including wrapped Spoolman replies", async t => {
+  let active = [200, {result:{spool_id:null}}];
+  let details = {response:null, error:{message:"Offline"}};
+  const printer = await mock(t, [
+    ["/server/spoolman/spool_id", () => active],
+    ["/server/spoolman/proxy", () => [200, {result:details}]],
+  ]);
+  const {client} = await server(t, {PRINTER_TYPE:"klipper", PRINTER_PORT:printer.port});
+  const propose = () => client.callTool({name:"counterpart_propose_filaments", arguments:{filaments:[], single:{}}});
+  assert.equal((await propose()).structuredContent.single.useSlicerDefault, true);
+  for (const reply of [[401, {}], [503, {}], [200, {}], [200, {result:{spool_id:"bad"}}],
+    [200, {result:{spool_id:-1}}], [200, {result:{spool_id:7}}]]) {
+    active = reply;
+    const r = await propose();
+    assert.equal(r.isError, true, JSON.stringify(reply));
+    assert.equal(r.structuredContent?.single?.useSlicerDefault, undefined);
+  }
+  const spool = {id:8, filament:{material:"PLA"}};
+  details = {response:spool, error:null};
+  assert.equal((await propose()).isError, true, "the active ID and the returned spool differ");
+  spool.id = 7;
+  const checked = (await call(client, "get_printer_filaments")).structuredContent.slots;
+  assert.equal(checked[0].spoolId, 7);
+  assert.equal(checked[0].material, "PLA");
 });
 
 test("upload_gcode names the remote job (jobName)", async (t) => {
@@ -365,6 +421,7 @@ test("get_printer_filaments: slots[].profile is the installed slicer profile for
     SLICER_TYPE:"prusaslicer", FILAMENT_PROFILE:preset});
   const actual = await preferred(known.client, "PETG");
   assert.equal(actual.single.reason, "current");
+  assert.equal(actual.single.spoolId, 1);
   assert.deepEqual(actual.single.selection, {material:"PLA"});
   assert.equal(actual.single.profile, preset);
 });

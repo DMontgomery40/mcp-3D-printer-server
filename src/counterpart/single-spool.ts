@@ -4,10 +4,13 @@ import { isDualNozzleModel, normalizeModel } from "../safety/limits.js";
 import type { ChosenSpool, FilamentProposal, PaintedFilament, ProposalFilament, ProposalTray } from "./filaments.js";
 
 type Request = { preferredMaterial?: string; material?: string; feed?: "ams" | "external"; slot?: number };
-const reasons = ["current", "preferred-material", "first-loaded", "requested-material", "chosen", "external", "configured", "choose"] as const;
+const reasons = ["current", "preferred-material", "first-loaded", "requested-material", "chosen", "external", "configured", "slicer-default", "choose"] as const;
 export type SingleDecision = {
   proposedSlot?: number; selectedSlot?: number; reason: typeof reasons[number]; note: string; needsChoice: boolean;
   selection?: { material: string; useAms?: boolean; amsSlots?: number[]; autoMatchAms?: false };
+  /** The fixed feed has no reported or requested material. Keep the person's normal slicer preset. */
+  useSlicerDefault?: true;
+  spoolId?: number;
   profile?: string; colour?: string;
 };
 
@@ -25,6 +28,7 @@ export const SINGLE_INPUT = {
 export const SINGLE_OUTPUT = {
   type: "object", properties: {
     proposedSlot: { type: "integer" }, selectedSlot: { type: "integer" }, reason: { type: "string", enum: reasons },
+    useSlicerDefault: { type: "boolean", const: true }, spoolId: { type: "integer", minimum: 1 },
     note: { type: "string" }, needsChoice: { type: "boolean" }, profile: { type: "string" }, colour: { type: "string" },
     selection: { type: "object", properties: {
       material: { type: "string" }, useAms: { type: "boolean" }, autoMatchAms: {type:"boolean", const:false},
@@ -37,7 +41,7 @@ export type SingleSpoolContext = {
   single?: unknown;
   currentSlot?: number;
   /** Fixed feeds have no selectable tray. They can still report a profile and colour. */
-  fixedFeeds?: {material?: string; profile?: string; color?: string}[];
+  fixedFeeds?: {source?: string; spoolId?: number; material?: string; profile?: string; color?: string}[];
   /** A match for preferredMaterial, never a default profile of unknown material. */
   preferredProfile?: string;
 };
@@ -90,12 +94,18 @@ export function proposeSingleSpool(input: SingleInput, contract: FilamentProposa
     const fixed = input.fixedFeeds[0];
     if (chosen || slot !== undefined || feed === "ams") return stop("spool-changed", "This printer has a single fixed feed. Check the loaded material.");
     const actual = fixed?.material?.trim();
+    // A fixed extruder with no sensor has no selectable spool. Only an unqualified
+    // request can keep the existing preset. Never assume which material it contains.
+    if (fixed?.source === "unknown" && !actual && !required && !preferredMaterial && !feed)
+      return {...base, problems:[], single:{reason:"slicer-default", useSlicerDefault:true, needsChoice:false,
+        note:"Using the slicer’s preset. Check the loaded spool against that preset before printing."}};
     if (required && !actual)
       return stop("material-unverified", "The printer cannot verify the requested material. Check the loaded spool.");
     if (required && actual && material(required) !== material(actual))
       return stop("material-not-loaded", `The printer reports ${actual}. Check the loaded spool before choosing ${required}.`);
     if (actual && fixed?.profile) return {...base, problems:[], single: {
       reason:"current", note:`The printer reports ${actual}.`, needsChoice:false, selection:{material:actual}, profile:fixed.profile,
+      ...(fixed.spoolId !== undefined ? {spoolId:fixed.spoolId} : {}),
       ...(fixed.color ? {colour:fixed.color} : {}),
     }};
     if (!actual && preferredMaterial && input.preferredProfile)

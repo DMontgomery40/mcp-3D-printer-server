@@ -97,6 +97,14 @@ test("a fixed feed distinguishes a profile from a configured material and reject
   assert.deepEqual(fixed({preferredMaterial:"PLA"}, live).single.selection, {material:"PETG"});
   assert.equal(fixed({}, live).single.profile, live.profile);
   blocked(fixed({preferredMaterial:"PLA"}), "no-profile");
+  blocked(fixed({}, {material:"PLA"}), "no-profile");
+  blocked(fixed({}, {source:"spoolman"}), "no-profile");
+  blocked(fixed({}), "no-profile");
+  const unseen = fixed({}, {source:"unknown", profile:"/defaults/prusa.ini"}).single;
+  assert.equal(unseen.useSlicerDefault, true);
+  assert.equal(unseen.selection, undefined);
+  assert.equal(unseen.profile, undefined);
+  assert.equal(fixed({}, live).single.useSlicerDefault, undefined);
   blocked(fixed({preferredMaterial:"PLA"}, {profile:"/old-petg.ini"}), "no-profile");
   blocked(fixed({material:"PLA"}, live), "material-not-loaded");
   blocked(fixed({feed:"ams"}, live), "spool-changed");

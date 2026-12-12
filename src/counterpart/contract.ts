@@ -110,6 +110,8 @@ export interface FilamentSlot {
   /** Bambu's filament id (tray_info_idx), when the printer reports one. */
   filamentId?: string;
   source: "spoolman" | "printer" | "unknown";
+  /** The inventory ID on a managed fixed feed, independent of the feed address. */
+  spoolId?: number;
   /** Absolute path of the slicer filament profile for this material, as slice_stl's load_filaments takes it. */
   profile?: string;
 }
@@ -267,6 +269,7 @@ export const FILAMENTS_OUTPUT_SCHEMA = {
           label: { type: "string", description: "Where the spool sits, as a person reads it: \"A2\", \"AMS HT A\", \"External\", or \"Spool\" on a single-spool printer." },
           filamentId: { type: "string" },
           source: { type: "string", enum: ["spoolman", "printer", "unknown"] },
+          spoolId: { type: "integer", minimum: 1 },
           profile: {
             type: "string",
             description: "Absolute path of the installed slicer filament profile for this slot's material, which slice_stl accepts as load_filaments. Omitted when none resolves.",
