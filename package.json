@@ -1,11 +1,11 @@
 {
     "name": "mcp-3d-printer-server",
     "mcpName": "io.github.DMontgomery40/mcp-3d-printer-server",
-    "version": "1.2.95",
+    "version": "1.2.96",
     "description": "MCP server for connecting Claude with 3D printer management systems",
     "counterpart": {
         "contract": "counterpart/1",
-        "notes": "Rotates a scan into its measured position before resizing it in Counterpart.",
+        "notes": "Matches spool choices to the colours used by a 3MF plate and keeps single-part colour edits when slicing.",
         "autoUpdate": true
     },
     "main": "dist/index.js",

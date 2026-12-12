@@ -21,6 +21,7 @@ import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
 import { MACHINE_LIMITS, normalizeModel } from "../safety/limits.js";
 import { readSafe3mfArchive } from "../safety/archive.js";
 import { listModelPlates } from "./model-plates.js";
+import { studioSettings } from "./plate-filaments.js";
 import { COUNTERPART_CONTRACT } from "./contract.js";
 
 const MAX_PARTS = 64;
@@ -376,14 +377,17 @@ function meshText(mesh: Mesh): string {
   return done().toString("utf8");
 }
 
-function setMetadata(block: string, key: string, value: string): string {
+function setMetadata(block: string, key: string, value: string, child?: { start: number; end: number }): string {
   const entry = `<metadata key="${key}" value="${xmlAttribute(value)}"/>`;
-  const existing = new RegExp(`<metadata\\s+key="${escapeRegExp(key)}"\\s+value="[^"]*"\\s*/>`);
-  if (existing.test(block)) return block.replace(existing, entry);
+  const existing = new RegExp(`<metadata\\s+key="${escapeRegExp(key)}"\\s+value="[^"]*"\\s*/>`, "g");
+  for (const match of block.matchAll(existing)) {
+    if (child && match.index >= child.start && match.index < child.end) continue;
+    return block.slice(0, match.index) + entry + block.slice(match.index + match[0].length);
+  }
   // A self-closing <part …/> opens up, so the metadata lands inside the part and not on its object.
   const empty = /^<((?:\w+:)?part)\b([^>]*?)\s*\/>$/.exec(block);
   if (empty) return `<${empty[1]}${empty[2]}>\n      ${entry}\n    </${empty[1]}>`;
-  return block.replace(/(<(?:\w+:)?part\b[^>]*>)/, `$1\n      ${entry}`);
+  return block.replace(/^<(?:\w+:)?(?:part|object)\b[^>]*>/, open => `${open}\n      ${entry}`);
 }
 
 /**
@@ -519,6 +523,7 @@ export async function writeCadProject3mf(manifest: unknown, partsDir: string, in
   // A part given its own copy of a shared mesh: (object, model file, original part id) -> the copy's id, so a later edit
   // of the same part finds it.
   const copies = new Map<string, number>();
+  let studioProject: boolean | undefined;
   const partKey = (objectId: number, file: string, partId: number) => `${objectId}\n${file}\n${partId}`;
   const currentId = (objectId: number, file: string, partId: number) => copies.get(partKey(objectId, file, partId)) ?? partId;
   for (const [index, value] of project.edits.entries()) {
@@ -549,8 +554,18 @@ export async function writeCadProject3mf(manifest: unknown, partsDir: string, in
       const settings = files.get(SETTINGS)!;
       const block = settingsObject(edit.object_id);
       const part = `  <part id="${id}" subtype="normal_part">\n      <metadata key="name" value="${xmlAttribute(name)}"/>\n      <metadata key="matrix" value="${IDENTITY_MATRIX}"/>\n      <metadata key="extruder" value="${edit.filament}"/>\n    </part>\n  `;
-      const end = block.text.lastIndexOf("</object>");
-      files.set(SETTINGS, settings.slice(0, block.start) + block.text.slice(0, end) + part + block.text.slice(end) + settings.slice(block.end));
+      let updated = block.text;
+      if (components.length === 1) {
+        // Adding a second volume would activate a stale extruder ignored on import.
+        // First restore the original part's inheritance from the object.
+        const original = elementById(updated, "part", components[0].id);
+        if (original && (studioProject ??= (await studioSettings(zip, root)).studioProject)) {
+          const inherited = original.text.replace(/<metadata\s+key="extruder"\s+value="[^"]*"\s*\/>/g, "");
+          updated = updated.slice(0, original.start) + inherited + updated.slice(original.end);
+        }
+      }
+      const end = updated.lastIndexOf("</object>");
+      files.set(SETTINGS, settings.slice(0, block.start) + updated.slice(0, end) + part + updated.slice(end) + settings.slice(block.end));
       changed.push(`added ${name} to object ${edit.object_id} (filament ${edit.filament})`);
     } else if (edit.op === "replace_part" || edit.op === "set_part") {
       if (!isId(edit.part_id)) fail(`edits[${index}].part_id is malformed.`);
@@ -613,7 +628,12 @@ export async function writeCadProject3mf(manifest: unknown, partsDir: string, in
           declaredFilament(edit.filament, `edits[${index}].filament`);
           next = setMetadata(next, "extruder", String(edit.filament));
         }
-        const updated = block.text.slice(0, part.start) + next + block.text.slice(part.end);
+        let updated = block.text.slice(0, part.start) + next + block.text.slice(part.end);
+        // Studio reads a single-volume object's colour from the object itself.
+        // Keep the part in sync too, in case another part is added later.
+        if (edit.filament !== undefined && componentsOf(edit.object_id).length === 1) {
+          updated = setMetadata(updated, "extruder", String(edit.filament), { start: part.start, end: part.start + next.length });
+        }
         files.set(SETTINGS, settings.slice(0, block.start) + updated + settings.slice(block.end));
         changed.push(`set part ${edit.part_id} of object ${edit.object_id}:${edit.name !== undefined ? ` name ${edit.name}` : ""}${edit.filament !== undefined ? ` filament ${edit.filament}` : ""}`);
       }

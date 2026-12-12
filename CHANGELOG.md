@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.96] – 2026-12-12
+
+- Use the wall, solid infill and sparse infill settings together when listing spools for an unsliced 3MF. A lid made entirely in a different colour no longer asks for its unused base spool.
+- Read a single-volume Studio object's base colour from the object. When a design changes the part's filament, update the object as well so Studio slices the new colour. Keep separate feature colours and the other objects intact. Adding another part keeps the first one in its original base colour.
+
+Checked seven variations of a two-plate project against local Bambu Studio 02.08.02.61 slices, including an edited lid. No physical print was run. These checks do not cover height-range overrides.
+
 ## [1.2.95] – 2026-12-12
 
 - `rotate_stl` accepts the axis angles Counterpart sends when it sizes a scan. Existing rotation names keep working. Conflicting values for the same axis return an error before writing a file. Tested over stdio with local STL files. No printer is involved.

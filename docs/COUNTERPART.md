@@ -36,6 +36,12 @@ Call `counterpart_printer_info` with `configured_only: true`. Its `designPrompts
 
 Each item in `onDemand` has a `name` and a `when` condition. Pass those instructions to the worker with the tool named in `onDemandTool` (currently `design_guidance`). The topics are tool arguments. Some have no separate prompt. For a clip fitted over an existing part, the worker reads both the fit and flexure topics. The tool accepts one name per call. This works without a live printer.
 
+### Filaments on an unsliced 3MF plate
+
+For each part, the service resolves the wall, sparse infill and solid infill assignments separately. If all three use other colours, the base colour alone does not add a spool to the picker. For a single-volume Studio object, Studio reads its base colour from the object. A `set_part` colour edit updates that assignment as well as the part. Separate feature colours stay in place. In a CAD script, `part.filament` reports the base assignment. Calling `add_part` keeps that assignment on the original part even when the imported file contains an unused part colour.
+
+The pre-slice list is an estimate. Painting, supports and layer ranges can affect what prints. For a sliced plate the service uses the slicer's recorded filament IDs.
+
 ### Choose one spool for an unsliced model
 
 Call `counterpart_propose_filaments` with `{"filaments": [], "single": {"preferredMaterial": "PLA"}}`. The server checks the loaded spools and their slicing profiles. It prefers a matching material when available, then the current spool within that group, then the first usable spool. Use `material` for a required material. A spool can be loaded without being selected.

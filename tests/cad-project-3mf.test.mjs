@@ -74,6 +74,75 @@ test("an edited designer 3MF keeps its plates, settings and other parts and chan
   assert.match(lid, /<vertex x="-5" y="-5" z="10"\/>/, "the Lid's mesh is the replacement");
 });
 
+test("a single volume follows its object's filament on import and after an edit", async (t) => {
+  const run = job(t, []);
+  // A conflicting part assignment in the Studio fixture disappears on import.
+  // Studio slices the lid with its object (2) and wall (3), never the part's 1.
+  const zip = await JSZip.loadAsync(fs.readFileSync(KIT));
+  const xml = await zip.file("Metadata/model_settings.config").async("string");
+  zip.file("Metadata/model_settings.config", xml
+    .replace('<object id="6">', '<object id="6"><metadata key="wall_filament" value="3"/>')
+    .replace(/<part id="5"[^>]*>/, '$&<metadata key="extruder" value="1"/>'));
+  const conflicting = path.join(run.directory, "lid.3mf");
+  fs.writeFileSync(conflicting, await zip.generateAsync({ type: "nodebuffer" }));
+  const lid = (await listModelPlates(conflicting)).plates[1];
+  assert.deepEqual(lid.filaments.map(f => f.index), [2, 3]);
+  assert.equal(lid.parts[0].filament, 2);
+
+  await writeCadProject3mf({ version: 1, base: "kit", edits: [
+    { op: "set_part", object_id: 6, part_id: 5, filament: 1 },
+  ] }, run.parts, { kit: KIT }, run.out);
+  const after = await JSZip.loadAsync(fs.readFileSync(run.out));
+  const result = await after.file("Metadata/model_settings.config").async("string");
+  const lidSettings = result.split('<object id="6">')[1].split('</object>')[0];
+  assert.match(lidSettings.split("<part")[0], /<metadata key="extruder" value="1"/);
+  const plates = (await listModelPlates(run.out)).plates;
+  assert.deepEqual(plates.map(plate => plate.filaments.map(f => f.index)), [[1, 3], [1]]);
+  assert.equal(plates[1].parts[0].filament, 1);
+});
+
+test("adding a part cannot reactivate an ignored single-volume assignment", async (t) => {
+  const run = job(t, [[[0, 0, 0], [1, 1, 1]]]);
+  const zip = await JSZip.loadAsync(fs.readFileSync(KIT));
+  const xml = await zip.file("Metadata/model_settings.config").async("string");
+  zip.file("Metadata/model_settings.config", xml.replace(/<part id="5"[^>]*>/, '$&<metadata key="extruder" value="1"/>'));
+  const base = path.join(run.directory, "base.3mf");
+  fs.writeFileSync(base, await zip.generateAsync({ type: "nodebuffer" }));
+  await writeCadProject3mf({ version: 1, base: "kit", edits: [
+    { op: "add_part", object_id: 6, stl: 0, name: "Badge", filament: 3 },
+  ] }, run.parts, { kit: base }, run.out);
+  const plates = (await listModelPlates(run.out)).plates;
+  assert.deepEqual(plates[1].parts.map(p => [p.name, p.filament]), [["Lid", 2], ["Badge", 3]]);
+  assert.deepEqual(plates.map(plate => plate.filaments.map(f => f.index)), [[1, 3], [2, 3]]);
+});
+
+test("editing a lone part inserts a missing object assignment without replacing a nested one", async (t) => {
+  const run = job(t, []);
+  const zip = await JSZip.loadAsync(fs.readFileSync(KIT));
+  const original = await zip.file("Metadata/model_settings.config").async("string");
+  const [others, lid] = original.split('<object id="6">');
+  // Start with a part-only assignment, and a separate wall override.
+  const settings = lid.replace('<metadata key="extruder" value="2"/>', '<metadata key="wall_filament" value="3"/>')
+    .replace(/<part id="5"[^>]*>/, '$&<metadata key="extruder" value="2"/>');
+  zip.file("Metadata/model_settings.config", others + '<object id="6">' + settings);
+  const base = path.join(run.directory, "no-default.3mf");
+  fs.writeFileSync(base, await zip.generateAsync({ type: "nodebuffer" }));
+  const read = async file => (await listModelPlates(file)).plates[1].filaments.map(f => f.index);
+  assert.deepEqual(await read(base), [1, 3], "Studio defaults the object to 1");
+  await writeCadProject3mf({ version: 1, base: "kit", edits: [
+    { op: "set_part", object_id: 6, part_id: 5, filament: 2, name: "Lid & trim" },
+  ] }, run.parts, { kit: base }, run.out);
+  const edited = await JSZip.loadAsync(fs.readFileSync(run.out));
+  const [unchanged, updated] = (await edited.file("Metadata/model_settings.config").async("string")).split('<object id="6">');
+  assert.equal(unchanged, others);
+  const [parent, part] = updated.split("</object>")[0].split("<part ");
+  assert.match(parent, /<metadata key="extruder" value="2"\/>/);
+  assert.match(part, /<metadata key="extruder" value="2"\/>/);
+  assert.match(part, /Lid &amp; trim/);
+  assert.deepEqual(await read(run.out), [2, 3], "the separate wall choice still applies");
+  assert.deepEqual(await read(base), [1, 3], "edits leave the original project alone");
+});
+
 test("a new project puts each object on its plate as Bambu Studio lays plates out, with each part's filament", async (t) => {
   const run = job(t, [[[-10, -10, 0], [10, 10, 3]], [[-4, -4, 3], [4, 4, 4]], [[25, -5, 0], [35, 5, 10]]]);
   await writeCadProject3mf({ version: 1, base: null, objects: [
@@ -419,6 +488,7 @@ const inspection = (name, title) => test(title, { skip: cadReady ? false : "need
   const result = JSON.parse(r.stdout.trim().split("\n").at(-1));
   assert.equal(result.ok, true, JSON.stringify(result));
 });
+inspection("lone_colour", "CAD inspection and a new part inherit the single volume's Studio colour");
 inspection("reused_ids_two", "the inspection STL replaces only the part in the named model file when two files reuse an object id");
 inspection("reused_ids_three", "the inspection STL replaces only the middle part when three model files reuse one object id");
 inspection("placed_twice", "the inspection STL shows a replaced mesh an object places twice under each of its component transforms");
