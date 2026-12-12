@@ -91,12 +91,15 @@ export class KlipperImplementation extends GenericPrinterImplementation {
     let spoolId: number | undefined;
     try {
       const active = (await this.apiClient.get(`http://${host}:${port}/server/spoolman/spool_id`, this.authHeaders(apiKey))).data;
-      spoolId = finiteNumber(active?.result?.spool_id);
+      const id = active?.result?.spool_id;
+      if (!active?.error && id === null) return unknown;
+      if (!active?.error && typeof id === "number") spoolId = id;
     } catch (error) {
-      if (isAxiosError(error) && error.response) return unknown;
+      if (isAxiosError(error) && error.response?.status === 404) return unknown;
       throw error;
     }
-    if (spoolId === undefined) return unknown;
+    if (spoolId === undefined || !Number.isSafeInteger(spoolId) || spoolId <= 0)
+      throw new Error("Moonraker did not return a valid active spool ID. Check Spoolman and try again.");
     const proxied = (await this.apiClient.post(
       `http://${host}:${port}/server/spoolman/proxy`,
       { request_method: "GET", path: `/v1/spool/${spoolId}` } as any,
@@ -104,14 +107,16 @@ export class KlipperImplementation extends GenericPrinterImplementation {
     )).data;
     // v1 responses return the spool directly; use_v2_response wraps it in {response, error}.
     const spool = proxied?.result?.response ?? proxied?.result;
-    const filament = spool?.filament ?? {};
+    const filament = spool?.filament;
+    if (proxied?.error || proxied?.result?.error || spool?.id !== spoolId || !nonEmptyText(filament?.material))
+      throw new Error("Spoolman did not confirm the active spool and its material. Check the loaded spool and try again.");
     const hex = nonEmptyText(filament.color_hex)?.replace(/^#/, "");
     return [{
       id: "ext",
       material: nonEmptyText(filament.material),
       color: hex && /^[0-9a-f]{6}$/i.test(hex) ? `#${hex.toUpperCase()}` : undefined,
       name: nonEmptyText(filament.name),
-      source: "spoolman",
+      source: "spoolman", spoolId,
     }];
   }
 

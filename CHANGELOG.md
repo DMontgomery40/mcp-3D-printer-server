@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.2.93] – 2026-12-11
+
+- A fixed-feed printer without a filament sensor can keep its normal slicer preset when no material is requested. Counterpart gets a reminder to check the loaded spool. A requested material still needs a matching report. The active Spoolman ID distinguishes two spools of the same colour and material. Moonraker access errors and incomplete Spoolman replies stop the choice. Creality also rechecks a missed Moonraker service before offering the preset. Tested with local OctoPrint, Moonraker and Creality fixtures.
+
 ## [1.2.92] – 2026-12-11
 
 - Tell the design worker which prompts to load, including when to ask for guidance on fits and flexible parts. This works offline.

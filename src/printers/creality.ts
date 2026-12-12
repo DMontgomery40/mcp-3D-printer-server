@@ -1,4 +1,4 @@
-import type { AxiosInstance } from "axios";
+import { isAxiosError, type AxiosInstance } from "axios";
 import { GenericPrinterImplementation, type GenericPrinterState, type SnapshotCandidate, type CameraCandidate } from "./generic-base.js";
 import { KlipperImplementation, MACRO_TIMEOUT_MS } from "./klipper.js";
 import type { ConfirmHardware } from "../safety/confirmation.js";
@@ -37,18 +37,31 @@ export class CrealityImplementation extends GenericPrinterImplementation {
   }
 
   /** The Moonraker port that answers /server/info on this host, if any. */
-  async moonrakerPort(host: string): Promise<string | undefined> {
+  async moonrakerPort(host: string, purpose: "discovery" | "filaments" = "discovery"): Promise<string | undefined> {
     const cached = this.probes.get(host);
-    if (cached && Date.now() - cached.at < MOONRAKER_PROBE_TTL_MS) return cached.port;
+    // A discovery miss isn't proof the printer has no managed spool. Recheck
+    // negative results before allowing the slicer's normal preset.
+    if (cached && (cached.port || purpose === "discovery") && Date.now() - cached.at < MOONRAKER_PROBE_TTL_MS)
+      return cached.port;
     let found: string | undefined;
+    let inconclusive = false;
     for (const port of this.moonrakerPorts) {
       try {
         const info = (await this.apiClient.get(`http://${host}:${port}/server/info`, { timeout: 2_000 })).data;
-        if (info?.result && typeof info.result === "object") { found = port; break; }
-      } catch {
-        // Try the next port.
+        if (!info?.error && info?.result && typeof info.result === "object" && !Array.isArray(info.result)) {
+          found = port;
+          break;
+        }
+        inconclusive = true;
+      } catch (error) {
+        // Stock firmware can have closed ports or no Moonraker route. Device
+        // credentials never go to a discovered port, even on an auth challenge.
+        if (!isAxiosError(error) || (error.response?.status !== 404 && error.code !== "ECONNREFUSED"))
+          inconclusive = true;
       }
     }
+    if (!found && inconclusive && purpose === "filaments")
+      throw new Error("Could not check Moonraker for the active spool. Check the connection and access settings, then try again.");
     this.probes.set(host, { port: found, at: Date.now() });
     return found;
   }
@@ -79,7 +92,7 @@ export class CrealityImplementation extends GenericPrinterImplementation {
   }
 
   async counterpartFilaments(host: string, port: string, apiKey: string): Promise<FilamentSlot[]> {
-    const moonraker = await this.moonrakerPort(host);
+    const moonraker = await this.moonrakerPort(host, "filaments");
     return moonraker ? this.moonraker.counterpartFilaments(host, moonraker, "") : super.counterpartFilaments(host, port, apiKey);
   }
 
