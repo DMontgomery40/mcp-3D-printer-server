@@ -102,6 +102,10 @@ test("a fixed feed distinguishes a profile from a configured material and reject
   blocked(fixed({feed:"ams"}, live), "spool-changed");
   blocked(fixed({preferredMaterial:"PLA"}, live, live), "ambiguous-feed");
   blocked(fixed({preferredMaterial:"PLA"}, {material:"PETG"}), "no-profile");
+  blocked(fixed({preferredMaterial:"PLA"}, {material:"PLA"}), "no-profile");
+  blocked(fixed({preferredMaterial:"PETG", material:"PETG"}, {}), "material-unverified");
+  assert.equal(fixed({preferredMaterial:"  PLA "}, {}).single.selection.material, "PLA");
+  assert.deepEqual(propose({}, {fixedFeeds:[live]}).trays, [], "a fixed feed has no selectable trays");
 });
 
 test("a fresh report cannot turn a missing, fractional or ambiguous AMS address into a physical slot", async () => {

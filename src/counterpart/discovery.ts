@@ -61,7 +61,9 @@ export function parseBambuAdvert(packet: Buffer, address: string): FoundPrinter 
   const fallback = monitor ? `${statusOnlyDisplayName(monitor)} (status only)`
     : model ? modelChoices([model])[0]!.label : devModel;
   const advertised = headers.get("devname.bambu.com");
-  const name = advertised && advertised.toLowerCase() !== devModel.toLowerCase() ? advertised : fallback;
+  const firmwareName = advertised && (advertised.toLowerCase() === devModel.toLowerCase()
+    || modelFromDevModel(advertised) || statusOnlyModel(advertised));
+  const name = advertised && !firmwareName ? advertised : fallback;
   return { kind: "bambu", source: "ssdp", host: address, serial: serial.toUpperCase(), ...(model ? { model } : {}),
     ...(monitor ? { statusOnlyModel: monitor } : {}),
     name: name.slice(0, 128),

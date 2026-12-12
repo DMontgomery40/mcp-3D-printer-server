@@ -381,7 +381,7 @@ export class CounterpartService {
     return { slots: counterpartSlots(inventory, external), ...inventory };
   }
 
-  async filaments(target: PrinterTarget, options: BambuFilamentOptions = {}): Promise<{ slots: FilamentSlot[]; current_slot?: number | null }> {
+  async filaments(target: PrinterTarget, options: BambuFilamentOptions = {}): Promise<{ slots: FilamentSlot[]; current_slot?: number | null; current_source?: "ams" | "external" | null }> {
     const generic = this.generic(target);
     if (!generic) return this.bambuFilaments(target, options);
     const slots = await generic.counterpartFilaments(target.host, target.port, target.apiKey);

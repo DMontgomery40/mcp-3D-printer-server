@@ -200,11 +200,12 @@ test("the configured design pass lists resolvable prompts and when to call desig
       const result = await client.getPrompt({name});
       assert.ok(result.messages[0].content.text.trim().length > 100);
     }
-    const topics = tools.find(tool => tool.name === "design_guidance").inputSchema.properties.name.enum;
+    assert.equal(designPrompts.onDemandTool, "design_guidance");
+    const topics = tools.find(tool => tool.name === designPrompts.onDemandTool).inputSchema.properties.name.enum;
     assert.deepEqual(designPrompts.onDemand.map(topic => topic.name), topics);
     for (const name of ["fdm_fit", "fdm_flexures"]) {
       assert.ok(designPrompts.onDemand.find(item => item.name === name)?.when.trim());
-      const result = await client.callTool({name:"design_guidance", arguments:{name}});
+      const result = await client.callTool({name:designPrompts.onDemandTool, arguments:{name}});
       assert.notEqual(result.isError, true);
       const served = (await client.getPrompt({name})).messages[0].content.text;
       assert.equal(result.structuredContent.text, served);

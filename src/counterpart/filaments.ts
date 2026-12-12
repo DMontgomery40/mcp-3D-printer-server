@@ -5,7 +5,7 @@
  * renders the result instead of re-deriving it. Pure: the server supplies the live trays.
  */
 import fs from "node:fs";
-import { proposeSingleSpool, SINGLE_INPUT, SINGLE_OUTPUT, type SingleDecision } from "./single-spool.js";
+import { proposeSingleSpool, SINGLE_INPUT, SINGLE_OUTPUT, type SingleDecision, type SingleSpoolContext } from "./single-spool.js";
 import path from "node:path";
 import { COUNTERPART_CONTRACT } from "./contract.js";
 
@@ -158,8 +158,7 @@ export function spoolName(product: string, colourName: string | undefined): stri
 
 const partName = (filament: ProposalFilament) => filament.name?.trim() || `Part ${filament.index}`;
 
-export function proposeFilaments(input: {
-  single?: unknown; currentSlot?: number; fixedFeed?: {material?: string; profile?: string};
+export function proposeFilaments(input: SingleSpoolContext & {
   trays: ProposalTray[]; filaments: ProposalFilament[]; painted?: PaintedFilament[]; chosen?: ChosenSpool[]; sliced?: boolean; names?: ColourNames;
 }): FilamentProposal {
   if (input.single !== undefined) return proposeSingleSpool(input, COUNTERPART_CONTRACT);

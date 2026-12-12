@@ -381,13 +381,15 @@ function resolveFilamentProfileCandidates(
   if (modelCode) candidateNames.push(`${bareName} @BBL ${modelCode}`);
   candidateNames.push(bareName, baseName);
 
-  let hasInstantiableMatch = false;
+  // A filename may fill missing compatibility metadata. It cannot override an
+  // explicit model/nozzle list, an unrelated filament ID or an abstract base.
+  const byId = index.entriesByFilamentId.get(normalizedId) ?? [];
   for (const [candidateIndex, candidateName] of candidateNames.entries()) {
     const candidateEntry = index.byName.get(candidateName);
     if (!candidateEntry || resolvedPaths.includes(candidateEntry.filePath)) continue;
-    if (!candidateEntry.instantiable && hasInstantiableMatch) continue;
+    if (!candidateEntry.instantiable || !byId.includes(candidateEntry)) continue;
+    if (normalizedModel && candidateEntry.compatiblePrinters.length) continue;
     resolvedPaths.push(candidateEntry.filePath);
-    if (candidateEntry.instantiable) hasInstantiableMatch = true;
     if (resolution === "unresolved") {
       if (candidateIndex === 0 && modelCode && normalizedNozzle) {
         resolution = "exact-model-nozzle";

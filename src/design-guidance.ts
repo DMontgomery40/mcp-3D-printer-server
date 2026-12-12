@@ -427,6 +427,7 @@ export function designPrompts(cad: boolean) {
     design: DESIGN_PROMPT_NAME,
     slicing: FDM_SLICING_PROMPT.name,
     ...(cad ? {cad: CAD_DESIGN_PROMPT.name} : {}),
+    onDemandTool: DESIGN_GUIDANCE_TOOL.name,
     onDemand: Object.entries(GUIDANCE_TOPICS).map(([name, {when}]) => ({name, when})),
   };
 }
@@ -435,13 +436,13 @@ const promptName = {type: "string", minLength: 1} as const;
 export const DESIGN_PROMPTS_SCHEMA = {
   type: "object",
   properties: {
-    design: promptName, slicing: promptName, cad: promptName,
+    design: promptName, slicing: promptName, cad: promptName, onDemandTool: promptName,
     onDemand: {type: "array", items: {
       type: "object", properties: {name: promptName, when: {type: "string", minLength: 1}},
       required: ["name", "when"],
     }},
   },
-  required: ["design", "slicing", "onDemand"],
+  required: ["design", "slicing", "onDemandTool", "onDemand"],
 } as const;
 
 export const SERVER_INSTRUCTIONS = "When designing or editing a model to print, apply the fdm_design prompt and the fdm_slicing prompt. Add fdm_fit whenever a part meets a real object or another part, to choose each fit by what that interface has to do. Add fdm_flexures whenever a part must flex, grip, snap, clip, spring, or hold something by bending. Add fdm_multicolor when several colours or support materials share a print, fdm_assembly when a split, joint or printed fastener could help, and fdm_after_slice as a separate review turn after a candidate has been sliced, before presenting the manufacturing recommendation. Read " + FDM_CAPABILITY_URI + " when a bridge or overhang is consequential and there is no sufficiently specific measured capability available. Read " + FDM_FIT_URI + " for the same fit guidance as the fdm_fit prompt, in resource form. A worker that has tools but not prompts reads the same guidance with the design_guidance tool (fdm_fit, fdm_flexures, fdm_assembly, fdm_multicolor, fdm_after_slice, fdm_capability).";

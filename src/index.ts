@@ -790,9 +790,12 @@ function validateBambuModel(model: string): BambuModel {
   return normalized as BambuModel;
 }
 
-/** An inventory model hint: the argument, else BAMBU_MODEL; validated when present, never required. */
-function optionalBambuModelHint(value: unknown): string | undefined {
-  const requested = String(value ?? "").trim().toLowerCase();
+/** Never let a saved model follow a different printer or treat an inferred monitor as bad input. */
+function optionalBambuModelHint(value: unknown, serial: string, configured?: string): string | undefined {
+  if (value !== undefined && typeof value !== "string") throw new Error("bambu_model must be a string.");
+  const name = statusOnlyPrinterName(serial, configured);
+  if (name) throw new Error(`Bambu Lab ${name} feeds are unavailable for slicing. Check get_printer_status for the printer's report.`);
+  const requested = (value?.trim() || configured || "").trim().toLowerCase();
   return requested ? validateBambuModel(requested) : undefined;
 }
 
@@ -3080,7 +3083,7 @@ class ThreeDPrinterMCPServer {
             const bambu = type.toLowerCase() === "bambu";
             const inventory = await this.counterpart.filaments(target, bambu ? {
               freshSpools: args?.single !== undefined,
-              bambuModel: optionalBambuModelHint(target.bambuModel),
+              bambuModel: optionalBambuModelHint(args?.bambu_model, bambuSerial, configuredModel),
               nozzleDiameter: String(args?.nozzle_diameter || DEFAULT_NOZZLE_DIAMETER),
             } : {});
             const trays: ProposalTray[] = inventory.slots.flatMap(slot => {
@@ -3090,7 +3093,7 @@ class ThreeDPrinterMCPServer {
                 filamentId: slot.filamentId ?? "", feed: number >= 254 ? "external" : "ams", sliceable: Boolean(slot.profile),
                 ...(slot.profile ? { profile: slot.profile } : {}) }];
             });
-            const proposal = proposeFilaments({ trays, single: args?.single, currentSlot: inventory.current_slot ?? undefined,
+            const proposal = proposeFilaments({ trays, single: args?.single, currentSlot: inventory.current_source === "external" ? 254 : inventory.current_slot ?? undefined,
               ...(!bambu ? {fixedFeeds: inventory.slots} : {}), filaments: Array.isArray(args?.filaments) ? args.filaments : [],
               ...(Array.isArray(args?.painted) ? { painted: args.painted } : {}), ...(Array.isArray(args?.chosen) ? { chosen: args.chosen } : {}),
               sliced: args?.sliced === true, // Colour words ("White") come from Bambu Studio's colour table whatever the printer.
@@ -3107,7 +3110,7 @@ class ThreeDPrinterMCPServer {
 
           case "get_printer_filaments": {
             const filamentOptions = type.toLowerCase() === "bambu" ? {
-              bambuModel: optionalBambuModelHint(target.bambuModel),
+              bambuModel: optionalBambuModelHint(args?.bambu_model, bambuSerial, configuredModel),
               nozzleDiameter: String(args?.nozzle_diameter || DEFAULT_NOZZLE_DIAMETER),
             } : {};
             return structured(await this.counterpart.filaments(target, filamentOptions));

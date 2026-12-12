@@ -149,6 +149,9 @@ test("OctoPrint over MCP: info, progress, filaments and a Classic Webcam snapsho
   assert.equal(progress.state, "printing");
   assert.equal(progress.job.name, "kan216-long.gcode");
   assert.deepEqual((await call(client, "get_printer_filaments")).structuredContent, { slots: [{ label: "Spool", id: "ext", source: "unknown" }] });
+  const reply = (await call(client, "counterpart_propose_filaments", {filaments:[], single:{material:"PLA", preferredMaterial:"PLA"}})).structuredContent;
+  assert.equal(reply.problems[0].code, "material-unverified");
+  assert.equal(reply.single.selection, undefined);
   const savePath = path.join(temp, "frame.jpg");
   const frame = (await call(client, "camera_snapshot", { save_path: savePath, timeout_ms: 3000, bambu_model: "ignored" })).structuredContent;
   assert.equal(frame.format, "image/jpeg");
@@ -261,6 +264,10 @@ test("Moonraker over MCP: webcam list, Spoolman slot, slicer-estimate remaining 
   assert.equal((await call(client, "camera_snapshot")).structuredContent.source, "moonraker-webcam");
   const info = (await call(client, "counterpart_printer_info")).structuredContent;
   assert.equal(info.printer.name, "voron");
+  assert.equal(info.designPrompts.design, "fdm_design");
+  const proposal = (await call(client, "counterpart_propose_filaments", {filaments:[], single:{preferredMaterial:"PLA"}})).structuredContent;
+  assert.equal(proposal.problems[0].code, "no-profile");
+  assert.equal(proposal.single.selection, undefined);
   assert.equal(info.capabilities.layers, true);
   assert.equal((await call(client, "pause_print")).structuredContent.action, "pause");
   const resume = await client.callTool({ name: "resume_print", arguments: {} });
@@ -272,6 +279,9 @@ test("Moonraker without Spoolman reports an unknown slot", async (t) => {
   const printer = await mock(t, [["/server/spoolman/spool_id", 404, { error: { code: 404, message: "Not Found" } }]]);
   const { client } = await server(t, { PRINTER_TYPE: "klipper", PRINTER_PORT: printer.port });
   assert.deepEqual((await call(client, "get_printer_filaments")).structuredContent, { slots: [{ label: "Spool", id: "ext", source: "unknown" }] });
+  const reply = (await call(client, "counterpart_propose_filaments", {filaments:[], single:{material:"PLA", preferredMaterial:"PLA"}})).structuredContent;
+  assert.equal(reply.problems[0].code, "material-unverified");
+  assert.equal(reply.single.selection, undefined);
 });
 
 test("upload_gcode names the remote job (jobName)", async (t) => {
@@ -319,6 +329,11 @@ test("get_printer_filaments: slots[].profile is the installed slicer profile for
   assert.equal(slot.material, "PLA");
   // The bundle is found through the executable's real path, as slice_stl finds it.
   assert.equal(slot.profile, await fs.realpath(vendor), "the profile for this printer, over the universal one");
+  const proposal = (await call(client, "counterpart_propose_filaments", {filaments:[], single:{material:"PLA"}})).structuredContent;
+  assert.deepEqual(proposal.trays, []);
+  assert.equal(proposal.single.profile, slot.profile);
+  assert.equal(proposal.single.colour, "#FF8800");
+  assert.deepEqual(proposal.single.selection, {material:"PLA"});
 
   // No material reported: the filament slice_stl loads by default (PrusaSlicer takes one .ini preset).
   const preset = await write("PLA preset.ini", "filament_type = PLA\n");

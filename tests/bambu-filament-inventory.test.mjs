@@ -43,6 +43,7 @@ async function inventoryFixture(t, { binary, profiles, slicerType = "bambustudio
   } else {
     await fs.writeFile(path.join(filamentDir, "Generic PLA @base.json"), JSON.stringify({ name: "Generic PLA @base", filament_id: "GFL99" }));
     await fs.writeFile(path.join(filamentDir, "Generic PETG @base.json"), JSON.stringify({ name: "Generic PETG @base", filament_id: "GFG99" }));
+    await fs.writeFile(path.join(filamentDir, "Generic PETG.json"), JSON.stringify({ name: "Generic PETG", inherits: "Generic PETG @base" }));
     const expectedProfile = path.join(filamentDir, "Generic PLA @BBL P1S.json");
     await fs.writeFile(expectedProfile, JSON.stringify({ name: "Generic PLA @BBL P1S", inherits: "Generic PLA @base" }));
   }

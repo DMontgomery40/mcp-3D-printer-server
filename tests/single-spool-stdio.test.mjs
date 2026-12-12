@@ -24,6 +24,10 @@ test("single-colour MCP calls use a new printer report and never ignore a malfor
     await fs.writeFile(path.join(filament, base + ".json"), JSON.stringify({name:base, filament_id:id}));
     await fs.writeFile(path.join(filament, name + ".json"), JSON.stringify({name, inherits:base}));
   }
+  for (const [name, profile] of [
+    ["Enclosed ABS @base", {filament_id:"EXTRA", instantiation:"false"}],
+    ["Enclosed ABS @BBL P1S", {inherits:"Enclosed ABS @base", compatible_printers:["Bambu Lab P1S 0.6 nozzle"]}],
+  ]) await fs.writeFile(path.join(filament, name + ".json"), JSON.stringify({name, ...profile}));
   // Substitute only the hardware read. Exercise the real tools/call parser and profile resolution.
   const printer = new URL("../dist/printers/bambu.js", import.meta.url).href;
   const countFile = path.join(home, "reads");
@@ -35,11 +39,18 @@ test("single-colour MCP calls use a new printer report and never ignore a malfor
     proto.getStatus = async () => { throw new Error("display cache must not supply the selected spool"); };
     proto.getSafetyStatus = async () => {
       appendFileSync(${JSON.stringify(countFile)}, "x");
-      const ams = {tray_now:"0", ams:[{id:"0", tray:[
+      reads++;
+      if (reads === 4) return {connected:true, model:"P1S", raw:{vt_tray:{tray_type:""}}};
+      if (reads === 8) return {connected:true, model:"H3C", raw:{model_id:"N10"}};
+      const ams = {tray_now:reads === 6 ? "254" : "0", ams:[{id:"0", tray:[
         {id:"0", state:11, tray_info_idx:"GFA00", tray_type:"PLA", tray_color:"000000FF"},
-        {id:"2", state:11, tray_info_idx:"GFG01", tray_type:"PETG", tray_color:++reads > 2 ? "FFFFFF80" : "77EDD780"}
+        {id:"2", state:11, tray_info_idx:"GFG01", tray_type:"PETG", tray_color:reads > 2 ? "FFFFFF80" : "77EDD780"}
       ]}]};
-      return {connected:true, model:"P1S", status:"IDLE", ams, raw:{ams}};
+      if (reads === 7) ams.ams[0].tray = [
+        {id:"0",state:11,tray_info_idx:"EXTRA",tray_type:"ABS",tray_color:"313131FF"}
+      ];
+      const vt_tray = reads === 6 ? {...ams.ams[0].tray[0], id:"254", tray_color:"BB2200FF"} : undefined;
+      return {connected:true, model:"P1S", status:"IDLE", ams, raw:{ams,vt_tray}};
     };
   `;
   const server = fileURLToPath(new URL("../dist/index.js", import.meta.url));
@@ -58,6 +69,9 @@ test("single-colour MCP calls use a new printer report and never ignore a malfor
     const invalid = await call(args);
     assert.equal(invalid.isError, true, JSON.stringify(args));
   }
+  const configuredMonitor = await call({bambu_serial:"32XTEST", bambu_token:"test", bambu_model:"p1s"});
+  assert.equal(configuredMonitor.isError, true);
+  assert.match(configuredMonitor.content[0].text, /H3C feeds are unavailable/);
   await assert.rejects(fs.access(countFile), {code:"ENOENT"});
   const first = await call({});
   assert.notEqual(first.isError, true, first.content?.[0]?.text);
@@ -76,4 +90,23 @@ test("single-colour MCP calls use a new printer report and never ignore a malfor
   assert.equal(changed.mapping, undefined);
   assert.equal(changed.single.selection, undefined);
   assert.equal(await fs.readFile(countFile, "utf8"), "xxx");
+  const sparse = (await call({})).structuredContent;
+  assert.equal(sparse.single.selectedSlot, 0, "an empty vt_tray is not the AMS report");
+  assert.equal(await fs.readFile(countFile, "utf8"), "xxxxx");
+  const external = (await call({})).structuredContent;
+  assert.equal(external.single.selectedSlot, 254);
+  assert.equal(external.single.reason, "current");
+  assert.equal(external.single.selection.useAms, false);
+  assert.equal(external.single.colour, "#BB2200");
+  const incompatible = (await call({nozzle_diameter:"0.4"})).structuredContent;
+  assert.equal(incompatible.single.needsChoice, true);
+  assert.equal(incompatible.problems[0].code, "no-profile");
+  assert.equal(incompatible.single.profile, undefined);
+  const monitor = await call({});
+  assert.equal(monitor.isError, true);
+  assert.match(monitor.content[0].text, /H3C/);
+  const badModel = await call({bambu_model:123});
+  assert.equal(badModel.isError, true);
+  assert.match(badModel.content[0].text, /[Mm]odel/);
+  assert.equal(await fs.readFile(countFile, "utf8"), "xxxxxxxx");
 });

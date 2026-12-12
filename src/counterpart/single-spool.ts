@@ -33,11 +33,16 @@ export const SINGLE_OUTPUT = {
   }, required: ["reason", "note", "needsChoice"],
 } as const;
 
-type SingleInput = {
-  single?: unknown; trays: ProposalTray[]; currentSlot?: number; filaments: ProposalFilament[];
+export type SingleSpoolContext = {
+  single?: unknown;
+  currentSlot?: number;
+  /** Fixed feeds have no selectable tray. They can still report a profile and colour. */
+  fixedFeeds?: {material?: string; profile?: string; color?: string}[];
+};
+
+type SingleInput = SingleSpoolContext & {
+  trays: ProposalTray[]; filaments: ProposalFilament[];
   painted?: PaintedFilament[]; chosen?: ChosenSpool[]; sliced?: boolean;
-  /** A printer with one fixed feed may report a material but no colour. */
-  fixedFeeds?: {material?: string; profile?: string}[];
 };
 
 /** The low-level MCP transport does not enforce JSON Schema. Check the raw fields
@@ -65,7 +70,7 @@ const rgb = (value: string) => value.slice(0, 7).toUpperCase();
 
 export function proposeSingleSpool(input: SingleInput, contract: FilamentProposal["contract"]): FilamentProposal {
   const {preferredMaterial, material: required, slot, feed} = readSingleSpoolRequest(input);
-  const trays = input.trays.filter(t => t.sliceable && t.profile);
+  const trays = input.fixedFeeds ? [] : input.trays.filter(t => t.sliceable && t.profile);
   const chosen = input.chosen?.[0];
   const eligible = (tray: ProposalTray) => (!feed || feed === tray.feed) && (!required || material(tray.material) === material(required));
   const available = trays.filter(eligible);
@@ -83,14 +88,17 @@ export function proposeSingleSpool(input: SingleInput, contract: FilamentProposa
     const fixed = input.fixedFeeds[0];
     if (chosen || slot !== undefined || feed === "ams") return stop("spool-changed", "This printer has a single fixed feed. Check the loaded material.");
     const actual = fixed?.material?.trim();
+    if (required && !actual)
+      return stop("material-unverified", "The printer cannot verify the requested material. Check the loaded spool.");
     if (required && actual && material(required) !== material(actual))
       return stop("material-not-loaded", `The printer reports ${actual}. Check the loaded spool before choosing ${required}.`);
     if (actual && fixed?.profile) return {...base, problems:[], single: {
       reason:"current", note:`The printer reports ${actual}.`, needsChoice:false, selection:{material:actual}, profile:fixed.profile,
+      ...(fixed.color ? {colour:fixed.color} : {}),
     }};
-    if (preferredMaterial && material(required ?? actual ?? preferredMaterial) === material(preferredMaterial))
+    if (!actual && preferredMaterial)
       return {...base, problems:[], single:{reason:"configured", note:"Using the configured material. The loaded spool could not be verified.",
-        needsChoice:false, selection:{material:preferredMaterial}}};
+        needsChoice:false, selection:{material:preferredMaterial.trim()}, ...(fixed?.profile ? {profile:fixed.profile} : {})}};
     return stop("no-profile", "No matching slicing profile is available for this material. Check the configured material.");
   }
 
