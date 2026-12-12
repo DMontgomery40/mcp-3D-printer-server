@@ -1,3 +1,4 @@
+import { DESIGN_PROMPTS_SCHEMA, type designPrompts } from "../design-guidance.js";
 import {PHYSICAL_EVIDENCE_SCHEMA} from "./physical-evidence.js";
 import type {PhysicalEvidence} from "./physical-evidence.js";
 /**
@@ -87,6 +88,7 @@ export interface PrinterIdentity {
 export interface CounterpartPrinterInfo {
   contract: typeof COUNTERPART_CONTRACT;
   server: { name: string; version: string };
+  designPrompts: ReturnType<typeof designPrompts>;
   printer: { kind: PrinterKind; host: string } & PrinterIdentity;
   capabilities: CounterpartCapabilities;
   /**
@@ -147,6 +149,7 @@ export const PRINTER_INFO_OUTPUT_SCHEMA = {
   properties: {
     contract: { type: "string", const: COUNTERPART_CONTRACT },
     live: { type: "boolean", description: "The printer answered within the bound; false: identity and capabilities come from configuration alone." },
+    designPrompts: DESIGN_PROMPTS_SCHEMA,
     server: {
       type: "object",
       required: ["name", "version"],

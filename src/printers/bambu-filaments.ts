@@ -4,12 +4,13 @@
  * fields beside it are bambu-printer-mcp's result, field for field, so a
  * client reads either server alike; `slots` is the counterpart/1 contract,
  * which also lists the external spool(s) the printer reports (vt_tray, and
- * vir_slot on dual-nozzle printers).
+ * vir_slot on recent firmware).
  *
  * Profiles resolve by the tray's tray_info_idx (Bambu filament_id) against
  * the slicer's BBL/filament profiles, preferring the model-and-nozzle preset.
  */
 import fs from "node:fs";
+import { isDualNozzleModel, normalizeModel } from "../safety/limits.js";
 import path from "node:path";
 import { detectProfilesRoot } from "../slicer/profile-flatten.js";
 import type { FilamentSlot } from "../counterpart/contract.js";
@@ -381,13 +382,15 @@ function resolveFilamentProfileCandidates(
   if (modelCode) candidateNames.push(`${bareName} @BBL ${modelCode}`);
   candidateNames.push(bareName, baseName);
 
-  let hasInstantiableMatch = false;
+  // A filename may fill missing compatibility metadata. It cannot override an
+  // explicit model/nozzle list, an unrelated filament ID or an abstract base.
+  const byId = index.entriesByFilamentId.get(normalizedId) ?? [];
   for (const [candidateIndex, candidateName] of candidateNames.entries()) {
     const candidateEntry = index.byName.get(candidateName);
     if (!candidateEntry || resolvedPaths.includes(candidateEntry.filePath)) continue;
-    if (!candidateEntry.instantiable && hasInstantiableMatch) continue;
+    if (!candidateEntry.instantiable || !byId.includes(candidateEntry)) continue;
+    if (normalizedModel && candidateEntry.compatiblePrinters.length) continue;
     resolvedPaths.push(candidateEntry.filePath);
-    if (candidateEntry.instantiable) hasInstantiableMatch = true;
     if (resolution === "unresolved") {
       if (candidateIndex === 0 && modelCode && normalizedNozzle) {
         resolution = "exact-model-nozzle";
@@ -541,19 +544,21 @@ export function normalizePrinterFilamentInventory(
 }
 
 /**
- * The external spool(s) the printer reports: vir_slot entries 254/255 on
- * dual-nozzle printers, else vt_tray as 254. A spool is loaded once the printer
+ * Dual nozzles have distinct external slots 254 and 255. A single nozzle uses
+ * mapping 254 for either report format. A spool is loaded once the printer
  * knows its type (tray_type), as Bambu Studio shows it.
  */
 export function externalSpools(status: any, source: FilamentProfileSource, bambuModel?: string, nozzleDiameter?: string): PrinterFilamentTray[] {
   const raw = status?.raw ?? status ?? {};
   const virtual: any[] = Array.isArray(raw?.vir_slot) ? raw.vir_slot : [];
+  const dual = isDualNozzleModel(normalizeModel(status?.model) ?? bambuModel);
+  // X1C 01.12 can label its only virtual spool 255 even though tray_now and
+  // print_3mf both use 254. Never borrow a legacy tray for a missing nozzle.
+  if (!dual && virtual.length > 1) return [];
   const spools = virtual
     .filter((slot) => [254, 255].includes(Number(slot?.id)))
-    .map((slot) => ({ slot: Number(slot.id), tray: slot }));
-  if (!spools.length && raw?.vt_tray && typeof raw.vt_tray === "object") spools.push({ slot: 254, tray: raw.vt_tray });
-  // vir_slot is the dual-nozzle report; a single-nozzle printer reports vt_tray.
-  const dual = virtual.length > 0;
+    .map((slot) => ({ slot: dual ? Number(slot.id) : 254, tray: slot }));
+  if (!dual && !virtual.length && raw?.vt_tray && typeof raw.vt_tray === "object") spools.push({ slot: 254, tray: raw.vt_tray });
   return spools.map(({ slot, tray }) => {
     const known = typeof tray?.tray_type === "string" && tray.tray_type.trim() !== "";
     // Dual-nozzle printers: 255 feeds the right (main) nozzle and 254 the left.

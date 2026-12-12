@@ -183,3 +183,32 @@ test("the multicolour guidance makes a copy in one colour on a printer that can'
   assert.match(FDM_MULTICOLOR, /slice with manual_filament_changes: true and say how many times it stops/);
   assert.match(slicingGuidance("bambustudio", { supports: true, orient: true }), /- Colours: a slice in more colours than the printer can feed[^\n]*needs-more-filaments/);
 });
+
+test("the configured design pass lists resolvable prompts and when to call design_guidance", async t => {
+  for (const enabled of [true, false]) {
+    const client = await server(t, {CAD_ENABLED: enabled ? "1" : "0", PRINTER_TYPE:"bambu"});
+    const {tools} = await client.listTools();
+    const info = tools.find(tool => tool.name === "counterpart_printer_info");
+    assert.ok(info.outputSchema.properties.designPrompts);
+    const reply = await client.callTool({name:info.name, arguments:{configured_only:true}});
+    assert.notEqual(reply.isError, true, reply.content?.[0]?.text);
+    const {designPrompts} = reply.structuredContent;
+    assert.equal(designPrompts.design, "fdm_design");
+    assert.equal(designPrompts.slicing, "fdm_slicing");
+    assert.equal(designPrompts.cad, enabled ? "cad_design" : undefined);
+    for (const name of [designPrompts.design, designPrompts.slicing, designPrompts.cad].filter(Boolean)) {
+      const result = await client.getPrompt({name});
+      assert.ok(result.messages[0].content.text.trim().length > 100);
+    }
+    assert.equal(designPrompts.onDemandTool, "design_guidance");
+    const topics = tools.find(tool => tool.name === designPrompts.onDemandTool).inputSchema.properties.name.enum;
+    assert.deepEqual(designPrompts.onDemand.map(topic => topic.name), topics);
+    for (const name of ["fdm_fit", "fdm_flexures"]) {
+      assert.ok(designPrompts.onDemand.find(item => item.name === name)?.when.trim());
+      const result = await client.callTool({name:designPrompts.onDemandTool, arguments:{name}});
+      assert.notEqual(result.isError, true);
+      const served = (await client.getPrompt({name})).messages[0].content.text;
+      assert.equal(result.structuredContent.text, served);
+    }
+  }
+});

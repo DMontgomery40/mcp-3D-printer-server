@@ -124,6 +124,10 @@ test("SSDP: only the printer's own announcement, in this server's model names", 
   const packet = (location, model = "C12", extra = "") => Buffer.from(`NOTIFY * HTTP/1.1\r\nHOST: 239.255.255.250:1990\r\nLocation: ${location}\r\nUSN: 01P00A123456789\r\nDevModel.bambu.com: ${model}\r\nDevName.bambu.com: Workshop P1S\r\nDevConnect.bambu.com: lan\r\nDevVersion.bambu.com: 01.08.02.00\r\n${extra}\r\n`);
   assert.deepEqual(parseBambuAdvert(packet("192.168.1.40"), "192.168.1.40"),
     { kind: "bambu", source: "ssdp", host: "192.168.1.40", serial: "01P00A123456789", model: "p1s", name: "Workshop P1S", firmware: "01.08.02.00" });
+  for (const field of ["", "DevName.bambu.com: C12\r\n", "DevName.bambu.com: N7\r\n"]) {
+    const unnamed = Buffer.from(packet("192.168.1.40").toString().replace("DevName.bambu.com: Workshop P1S\r\n", field));
+    assert.equal(parseBambuAdvert(unnamed, "192.168.1.40").name, "P1S", "default to the model label, never the firmware code");
+  }
   assert.equal(parseBambuAdvert(packet("192.168.1.41"), "192.168.1.40"), undefined, "Location must be the sender");
   assert.equal(parseBambuAdvert(packet("8.8.8.8"), "8.8.8.8"), undefined, "private addresses only");
   assert.equal(parseBambuAdvert(packet("192.168.1.40", "C12", "USN: other\r\n"), "192.168.1.40"), undefined, "a repeated header");

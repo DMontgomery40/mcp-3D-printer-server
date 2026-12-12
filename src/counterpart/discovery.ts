@@ -11,6 +11,7 @@ import { networkInterfaces } from "node:os";
 import { createInterface } from "node:readline";
 import { ANNOUNCED_MODEL_IDS, statusOnlyModelFromSerial, statusOnlyModel, statusOnlyDisplayName } from "../safety/status-only-models.js";
 import { normalizeModel } from "../safety/limits.js";
+import { modelChoices } from "./setup.js";
 import { MODEL_IDS, SERIAL_MODELS } from "../safety/printer-state.js";
 import { COUNTERPART_CONTRACT, PRINTER_KINDS } from "./contract.js";
 
@@ -57,10 +58,15 @@ export function parseBambuAdvert(packet: Buffer, address: string): FoundPrinter 
   // Keep the ordinary model field usable as a print-model argument by older clients.
   const monitor = statusOnlyModel(devModel) ?? statusOnlyModelFromSerial(serial);
   const model = monitor ? undefined : modelFromDevModel(devModel) ?? modelFromSerial(serial);
-  const fallback = monitor ? `${statusOnlyDisplayName(monitor)} (status only)` : devModel;
+  const fallback = monitor ? `${statusOnlyDisplayName(monitor)} (status only)`
+    : model ? modelChoices([model])[0]!.label : devModel;
+  const advertised = headers.get("devname.bambu.com");
+  const firmwareName = advertised && (advertised.toLowerCase() === devModel.toLowerCase()
+    || modelFromDevModel(advertised) || statusOnlyModel(advertised));
+  const name = advertised && !firmwareName ? advertised : fallback;
   return { kind: "bambu", source: "ssdp", host: address, serial: serial.toUpperCase(), ...(model ? { model } : {}),
     ...(monitor ? { statusOnlyModel: monitor } : {}),
-    name: (headers.get("devname.bambu.com") || fallback).slice(0, 128),
+    name: name.slice(0, 128),
     ...(firmware && /^\d{2}\.\d{2}\.\d{2}\.\d{2}$/.test(firmware) ? { firmware } : {}) };
 }
 

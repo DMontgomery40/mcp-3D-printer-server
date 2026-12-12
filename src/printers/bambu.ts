@@ -583,6 +583,12 @@ export class BambuImplementation extends PrinterImplementation {
     return this.printerStore.getPrinter(host, serial, token);
   }
 
+  /** A spool choice must reflect a new printer report even on a warm status connection. */
+  async getFreshFilamentStatus(host: string, apiKey: string): Promise<any> {
+    const [serial, token] = this.extractBambuCredentials(apiKey);
+    return this.getSafetyStatus(host, serial, token);
+  }
+
   /** Safety reads never use the display cache or configured-serial model inference. */
   async getSafetyStatus(host: string, serial: string, token: string): Promise<any> {
     return readFreshPrinterStatus(await this.getPrinter(host, serial, token), serial);

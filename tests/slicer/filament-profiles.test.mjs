@@ -82,3 +82,20 @@ test("no reported material: the filament slice_stl loads by default, when it exi
   assert.equal(await resolveFilamentProfile("PLA", { slicerType: "cura", roots: base.roots }), undefined);
   assert.equal(await resolveFilamentProfile("PLA", { slicerType: "orcaslicer", roots: { system: [at("configured.json")], user: ["\0bad"] } }), undefined);
 });
+
+test("fixed-feed fallback verifies the configured profile's one material and printer", async t => {
+  const at = await tree(t, {
+    "default.ini": "filament_type = PETG\n",
+    "uncertain.ini": "filament_type = PLA\ncompatible_printers_condition = printer_notes=~/Only for another machine/\n",
+    "mixed.ini": "filament_type = PETG;PLA\n",
+    "other.ini": "filament_type = PLA\ncompatible_printers = Other\n",
+    "data/filament/Correct.ini": "filament_type = PLA\n",
+  });
+  const choose = (preset, material) => resolveFilamentProfile(material, {
+    slicerType:"prusaslicer", configuredFilaments:[at(preset)],
+    roots:{system:[], user:[at("data")]},
+  });
+  assert.equal(await choose("default.ini", "PETG"), at("default.ini"));
+  for (const preset of ["mixed.ini","other.ini","default.ini","uncertain.ini"])
+    assert.equal(await choose(preset, "PLA"), at("data/filament/Correct.ini"), preset);
+});
