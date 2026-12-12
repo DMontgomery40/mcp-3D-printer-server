@@ -96,15 +96,18 @@ test("a fixed feed distinguishes a profile from a configured material and reject
   const live = {material:"PETG", profile:"teal.json"};
   assert.deepEqual(fixed({preferredMaterial:"PLA"}, live).single.selection, {material:"PETG"});
   assert.equal(fixed({}, live).single.profile, live.profile);
-  assert.equal(fixed({preferredMaterial:"PLA"}).single.reason, "configured");
-  assert.equal(fixed({preferredMaterial:"PLA"}).single.profile, undefined);
+  blocked(fixed({preferredMaterial:"PLA"}), "no-profile");
+  blocked(fixed({preferredMaterial:"PLA"}, {profile:"/old-petg.ini"}), "no-profile");
   blocked(fixed({material:"PLA"}, live), "material-not-loaded");
   blocked(fixed({feed:"ams"}, live), "spool-changed");
   blocked(fixed({preferredMaterial:"PLA"}, live, live), "ambiguous-feed");
   blocked(fixed({preferredMaterial:"PLA"}, {material:"PETG"}), "no-profile");
   blocked(fixed({preferredMaterial:"PLA"}, {material:"PLA"}), "no-profile");
   blocked(fixed({preferredMaterial:"PETG", material:"PETG"}, {}), "material-unverified");
-  assert.equal(fixed({preferredMaterial:"  PLA "}, {}).single.selection.material, "PLA");
+  const configured = propose({preferredMaterial:"  PLA "}, {trays:[], fixedFeeds:[{}], preferredProfile:"/pla.ini"});
+  assert.equal(configured.single.selection.material, "PLA");
+  assert.equal(configured.single.reason, "configured");
+  assert.equal(configured.single.profile, "/pla.ini");
   assert.deepEqual(propose({}, {fixedFeeds:[live]}).trays, [], "a fixed feed has no selectable trays");
 });
 

@@ -340,6 +340,25 @@ test("get_printer_filaments: slots[].profile is the installed slicer profile for
   const octoprint = await mock(t, [["/api/printer", 409, "Printer is not operational", "text/plain"]]);
   const configured = await server(t, { PRINTER_TYPE: "octoprint", PRINTER_PORT: octoprint.port, SLICER_TYPE: "prusaslicer", FILAMENT_PROFILE: preset });
   assert.deepEqual((await call(configured.client, "get_printer_filaments")).structuredContent.slots, [{ label: "Spool", id: "ext", source: "unknown", profile: preset }]);
+  const preferred = async (c, preferredMaterial) => (await call(c, "counterpart_propose_filaments",
+    {filaments:[], single:{preferredMaterial}})).structuredContent;
+  const pla = await preferred(configured.client, " PLA ");
+  assert.equal(pla.single.profile, preset);
+  assert.equal(pla.single.reason, "configured");
+  const unavailable = await preferred(configured.client, "PPA-NO-MATCH");
+  assert.equal(unavailable.problems[0]?.code, "no-profile");
+  assert.equal(unavailable.single.selection, undefined);
+  assert.equal(unavailable.single.profile, undefined);
+
+  // A fixed feed with a configured PETG profile must find the actual PLA preset.
+  const petg = await write("PETG.json", {name:"My PETG", filament_type:["PETG"]});
+  const other = await server(t, { PRINTER_TYPE:"octoprint", PRINTER_PORT:octoprint.port, SLICER_TYPE:"orcaslicer",
+    SLICER_PATH:executable, SLICER_PROFILE:`${machine};${processProfile}`, FILAMENT_PROFILE:petg });
+  const preferredPla = await preferred(other.client, "PLA");
+  assert.equal(preferredPla.single.profile, await fs.realpath(vendor));
+  assert.deepEqual(preferredPla.single.selection, {material:"PLA"});
+  const preferredPetg = await preferred(other.client, "PETG");
+  assert.equal(preferredPetg.single.profile, petg);
 });
 
 // printer-handoff (scan-to-make services/printer-handoff/src/print.ts) chooses a

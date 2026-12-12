@@ -23,6 +23,10 @@ test("single-colour MCP calls use a new printer report and never ignore a malfor
     const name = "Generic " + material + " @BBL P1S";
     await fs.writeFile(path.join(filament, base + ".json"), JSON.stringify({name:base, filament_id:id}));
     await fs.writeFile(path.join(filament, name + ".json"), JSON.stringify({name, inherits:base}));
+    for (const model of ["X1C", "H2D"]) {
+      const other = name.replace("P1S", model);
+      await fs.writeFile(path.join(filament, other + ".json"), JSON.stringify({name:other, inherits:base}));
+    }
   }
   for (const [name, profile] of [
     ["Enclosed ABS @base", {filament_id:"EXTRA", instantiation:"false"}],
@@ -49,6 +53,12 @@ test("single-colour MCP calls use a new printer report and never ignore a malfor
       if (reads === 7) ams.ams[0].tray = [
         {id:"0",state:11,tray_info_idx:"EXTRA",tray_type:"ABS",tray_color:"313131FF"}
       ];
+      if (reads >= 9) {
+        ams.tray_now = "254";
+        const spool = {...ams.ams[0].tray[0], id:"255", tray_color:"BB2200FF"};
+        const vir_slot = reads === 10 ? [spool, {...spool,id:"254"}] : [spool];
+        return {connected:true, model:reads === 11 ? "H2D" : "X1C", status:"IDLE", ams, raw:{ams, vir_slot, vt_tray:spool}};
+      }
       const vt_tray = reads === 6 ? {...ams.ams[0].tray[0], id:"254", tray_color:"BB2200FF"} : undefined;
       return {connected:true, model:"P1S", status:"IDLE", ams, raw:{ams,vt_tray}};
     };
@@ -109,4 +119,15 @@ test("single-colour MCP calls use a new printer report and never ignore a malfor
   assert.equal(badModel.isError, true);
   assert.match(badModel.content[0].text, /[Mm]odel/);
   assert.equal(await fs.readFile(countFile, "utf8"), "xxxxxxxx");
+  // X1C reports virtual id 255 with tray_now 254, even with an AMS attached.
+  const x1 = (await call({bambu_model:"x1c", bambu_serial:"00MTEST", bambu_token:"test"})).structuredContent;
+  assert.equal(x1.single.selectedSlot, 254);
+  assert.equal(x1.single.reason, "current");
+  assert.deepEqual(x1.single.selection.amsSlots, [254]);
+  assert.equal(x1.trays.find(t => t.feed === "external").label, "External");
+  const ambiguous = await call({bambu_model:"x1c", bambu_serial:"00MTEST", bambu_token:"test", single:{feed:"external"}});
+  assert.ok(ambiguous.isError || ambiguous.structuredContent.single.needsChoice);
+  const dual = (await call({bambu_model:"h2d", bambu_serial:"094TEST", bambu_token:"test", single:{feed:"external", slot:255}})).structuredContent;
+  assert.equal(dual.single.selectedSlot, 255);
+  assert.equal(dual.trays.find(t => t.feed === "external").label, "Right external");
 });

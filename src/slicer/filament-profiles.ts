@@ -31,6 +31,8 @@ export interface FilamentProfileContext {
   slicerProfile?: string;
   /** What slice_stl loads when no filament is passed, in slot order. */
   configuredFilaments?: string[];
+  /** Also check the default preset against the requested material and machine. */
+  includeConfigured?: boolean;
   /** Tests replace the searched directories. */
   roots?: { system: string[]; user: string[] };
 }
@@ -95,6 +97,13 @@ async function readConfig(file: string): Promise<Record<string, unknown> | undef
   }
 }
 
+async function profileEntry(file: string, user: boolean): Promise<Entry | undefined> {
+  const config = await readConfig(file);
+  if (!config) return undefined;
+  const name = typeof config.name === "string" && config.name.trim() ? config.name.trim() : path.basename(file, path.extname(file));
+  return {file, name, config, user};
+}
+
 async function buildIndex(context: FilamentProfileContext, roots: { system: string[]; user: string[] }): Promise<Index> {
   const budget = { left: MAX_FILES };
   const files: { file: string; user: boolean }[] = [];
@@ -116,13 +125,11 @@ async function buildIndex(context: FilamentProfileContext, roots: { system: stri
   const entries: Entry[] = [];
   const byName = new Map<string, Entry>();
   for (const { file, user } of files) {
-    const config = await readConfig(file);
-    if (!config) continue;
-    const name = typeof config.name === "string" && config.name.trim() ? config.name.trim() : path.basename(file, path.extname(file));
-    const entry = { file, name, config, user };
+    const entry = await profileEntry(file, user);
+    if (!entry) continue;
     entries.push(entry);
     // System names first: `inherits` points at system presets.
-    if (!byName.has(name)) byName.set(name, entry);
+    if (!byName.has(entry.name)) byName.set(entry.name, entry);
   }
   return { entries, byName };
 }
@@ -187,9 +194,14 @@ export async function resolveFilamentProfile(material: string | undefined, conte
     if (!ORCA.has(context.slicerType) && !PRUSA.has(context.slicerType)) return undefined;
     const [index, printers] = await Promise.all([profileIndex(context), printerNames(context)]);
     const candidates: { entry: Entry; rank: number }[] = [];
-    for (const entry of index.entries) {
+    const pathHint = context.includeConfigured && context.configuredFilaments?.map(item => item.trim()).find(Boolean);
+    const configured = pathHint ? await profileEntry(path.resolve(pathHint), true) : undefined;
+    for (const entry of configured ? [configured, ...index.entries] : index.entries) {
       if (String(entry.config.instantiation ?? "true").toLowerCase() === "false" || /@base$/i.test(entry.name)) continue;
-      if (!textValues(inherited(index, entry, "filament_type")).some((type) => type.toUpperCase() === wanted)) continue;
+      // A multi-material project export is not a single-spool profile. Matching
+      // only its second entry could use the first entry's temperatures.
+      const types = textValues(inherited(index, entry, "filament_type"));
+      if (types.length !== 1 || types[0].toUpperCase() !== wanted) continue;
       const compatible = textValues(inherited(index, entry, "compatible_printers"));
       const condition = inherited(index, entry, "compatible_printers_condition");
       let rank: number;
@@ -200,6 +212,7 @@ export async function resolveFilamentProfile(material: string | undefined, conte
         // A condition this server cannot evaluate ranks below a profile for every printer.
         rank = typeof condition === "string" && condition.trim() ? 2 : 1;
       }
+      if (entry === configured) return path.resolve(entry.file);
       candidates.push({ entry, rank });
     }
     candidates.sort((a, b) => a.rank - b.rank || Number(b.entry.user) - Number(a.entry.user) || a.entry.file.localeCompare(b.entry.file));
