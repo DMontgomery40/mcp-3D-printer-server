@@ -151,6 +151,8 @@ test("setup fields: every PRINTER_TYPE with the .env names this server reads, an
     [["host", "PRINTER_HOST", true], ["serial", "BAMBU_SERIAL", true], ["model", "BAMBU_MODEL", true], ["secret", "BAMBU_TOKEN", true]]);
   assert.deepEqual(bambu.fields[2].choices.map(choice => choice.label), ["P1S", "P1P", "X1C", "A1 Mini", "H2D"]);
   const octoprint = result.kinds[1];
+  assert.deepEqual(octoprint.fields[0].urlDefaults, { scheme: "http", port: 80, ignorePortsForUrl: [80, 443] });
+  assert.deepEqual(result.kinds.filter(k => k.fields.some(f => f.urlDefaults)).map(k => k.kind), ["octoprint"]);
   assert.deepEqual(octoprint.fields.map(field => [field.name, field.env, field.required]), [["host", "PRINTER_HOST", true], ["port", "PRINTER_PORT", false], ["secret", "API_KEY", true]]);
   assert.equal(result.kinds.find(kind => kind.kind === "klipper").fields[2].required, false, "Moonraker asks for a key only when set up to");
   assert.equal(result.kinds.find(kind => kind.kind === "duet").fields[2].label, "Password");

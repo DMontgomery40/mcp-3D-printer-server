@@ -11,13 +11,15 @@ import { networkInterfaces } from "node:os";
 import { createInterface } from "node:readline";
 import { ANNOUNCED_MODEL_IDS, statusOnlyModelFromSerial, statusOnlyModel, statusOnlyDisplayName } from "../safety/status-only-models.js";
 import { normalizeModel } from "../safety/limits.js";
+import { OCTOPRINT_URL_DEFAULTS } from "../printers/octoprint-address.js";
 import { modelChoices } from "./setup.js";
 import { MODEL_IDS, SERIAL_MODELS } from "../safety/printer-state.js";
 import { COUNTERPART_CONTRACT, PRINTER_KINDS } from "./contract.js";
 
 export type FoundPrinter = {
   kind: typeof PRINTER_KINDS[number]; source: "ssdp" | "bonjour"; name: string; host: string;
-  port?: number; serial?: string; model?: string; statusOnlyModel?: string; firmware?: string;
+  /** Full address for a web service advertised below the host's root. */
+  url?: string; port?: number; serial?: string; model?: string; statusOnlyModel?: string; firmware?: string;
 };
 export type Discovery = { contract: typeof COUNTERPART_CONTRACT; network: "complete" | "unavailable"; printers: FoundPrinter[] };
 
@@ -122,6 +124,28 @@ function bonjourPrinter(type: string, name: string, target: string, port: string
   return { kind: BONJOUR_TYPES[type] ?? "octoprint", source: "bonjour", name: name.slice(0, 128), host, port: number };
 }
 
+/**
+ * OctoPrint publishes its reverse-proxy path as a TXT entry on _octoprint._tcp.
+ * Only that path belongs in the address. Ignore the optional login fields and
+ * never turn an invalid path into an announcement for another instance at /.
+ */
+function withWebPath(service: FoundPrinter, txt: string): FoundPrinter | undefined {
+  if (service.kind !== "octoprint") return service;
+  const paths = [...txt.matchAll(/(?:^|\s)"path=([^"]*)"/gi)];
+  if (paths.length > 1) return undefined;
+  const raw = paths[0]?.[1];
+  if (!raw || raw === "/") return service;
+  if (!raw.startsWith("/") || raw.startsWith("//") || /[\\?#'\x00-\x1f\x7f]/.test(raw)) return undefined;
+  try {
+    const decoded = decodeURIComponent(raw);
+    if (/[\\\x00-\x1f\x7f]/.test(decoded) || decoded.split("/").some(part => part === "." || part === "..")) return undefined;
+    const url = new URL(OCTOPRINT_URL_DEFAULTS.scheme + "://" + service.host + ":" + service.port);
+    url.pathname = raw;
+    const address = (url.protocol + "//" + url.hostname + ":" + service.port + url.pathname).replace(/\/+$/, "");
+    return address.length <= 512 ? {...service, url: address} : undefined;
+  } catch { return undefined; }
+}
+
 /** `dns-sd -Z` zone lines: `<instance>.<type> SRV <priority> <weight> <port> <target>`. */
 export function parseZoneLine(line: string, type: string): FoundPrinter | undefined {
   const match = /^(\S+)\s+SRV\s+\d+\s+\d+\s+(\d{1,5})\s+(\S+)/.exec(line.trim());
@@ -137,14 +161,15 @@ export function parseZoneLine(line: string, type: string): FoundPrinter | undefi
 /**
  * `avahi-browse --parsable --resolve` lines for one type:
  * `=;<interface>;<IPv4|IPv6>;<instance>;<type>;<domain>;<host>;<address>;<port>;<txt>`.
- * Only resolved IPv4 rows count, so one service on several interfaces or families is listed once by host and port.
+ * Only resolved IPv4 rows count, so one service on several interfaces or families is listed once per web address or host and port.
  */
 export function parseAvahiLine(line: string, type: string): FoundPrinter | undefined {
   const fields = line.split(";");
   if (fields.length < 9 || fields[0] !== "=" || fields[2] !== "IPv4" || fields[4] !== type) return undefined;
   const [, , , instance, , , target, , port] = fields as [string, string, string, string, string, string, string, string, string];
   const name = instance.replace(/\\(\d{3}|.)/g, (_, code: string) => code.length === 3 ? String.fromCharCode(Number(code)) : code);
-  return bonjourPrinter(type, name, target, port);
+  const service = bonjourPrinter(type, name, target, port);
+  return service && withWebPath(service, fields.slice(9).join(";"));
 }
 
 export type Spawn = (command: string, args: string[], options: { stdio: ["ignore", "pipe", "ignore"] }) => ChildProcess;
@@ -162,6 +187,21 @@ export function discoverBonjour(durationMs = 3000, options: { spawn?: Spawn; pla
   const ms = Number.isFinite(durationMs) ? Math.max(500, Math.min(15_000, Math.round(durationMs))) : 4000;
   return Promise.all(Object.keys(BONJOUR_TYPES).map(type => new Promise<FoundPrinter[]>(resolve => {
     const found = new Map<string, FoundPrinter>();
+    const remember = (service: FoundPrinter | undefined) => {
+      if (!service || found.size >= 32) return;
+      const key = service.url ?? service.host.toLowerCase() + ":" + service.port;
+      if (!found.has(key)) found.set(key, service);
+    };
+    // dns-sd -Z prints each instance's TXT line immediately after its SRV line.
+    // A truncated OctoPrint record might still have a path. Do not guess the root.
+    // Other services only need the SRV target.
+    let pending: {instance: string; service: FoundPrinter} | undefined;
+    const finishRecord = (txt?: string) => {
+      if (pending && (txt !== undefined || pending.service.kind !== "octoprint")) {
+        remember(withWebPath(pending.service, txt ?? ""));
+      }
+      pending = undefined;
+    };
     let child: ChildProcess;
     try {
       child = linux
@@ -169,14 +209,24 @@ export function discoverBonjour(durationMs = 3000, options: { spawn?: Spawn; pla
         : spawn("/usr/bin/dns-sd", ["-Z", type, "local"], { stdio: ["ignore", "pipe", "ignore"] });
     } catch { resolve([]); return; }
     let settled = false;
-    const done = () => { if (settled) return; settled = true; clearTimeout(timer); try { child.kill(); } catch { /* gone */ } resolve([...found.values()]); };
+    const done = () => { if (settled) return; settled = true; clearTimeout(timer); try { child.kill(); } catch { /* gone */ } finishRecord(); resolve([...found.values()]); };
     const timer = setTimeout(done, ms);
     child.on("error", done);
     // avahi-browse -t exits once it has listed everything (close: after its output drains); dns-sd never exits on its own.
     if (linux) child.on("close", done);
     if (child.stdout) createInterface({ input: child.stdout }).on("line", line => {
-      const service = linux ? parseAvahiLine(line, type) : parseZoneLine(line, type);
-      if (service && found.size < 32) found.set(`${service.host}:${service.port}`, service);
+      if (settled) return;
+      if (linux) return remember(parseAvahiLine(line, type));
+      const record = /^(\S+)\s+(SRV|TXT)(?:\s+(.*))?$/.exec(line.trim());
+      if (!record) return;
+      const [, instance, kind, data] = record;
+      if (kind === "TXT") {
+        if (pending && pending.instance === instance) finishRecord(data ?? "");
+        return;
+      }
+      finishRecord();
+      const service = parseZoneLine(line, type);
+      if (service && instance) pending = { instance, service };
     });
   }))).then(lists => lists.flat());
 }
@@ -197,7 +247,7 @@ export const DISCOVER_OUTPUT_SCHEMA = {
     network: { type: "string", enum: ["complete", "unavailable"] },
     printers: { type: "array", items: { type: "object", properties: {
       kind: { type: "string", enum: [...PRINTER_KINDS] }, source: { type: "string", enum: ["ssdp", "bonjour"] }, name: { type: "string" },
-      host: { type: "string" }, port: { type: "integer" }, serial: { type: "string" }, model: { type: "string" }, statusOnlyModel: { type: "string" }, firmware: { type: "string" },
+      host: { type: "string" }, url: { type: "string" }, port: { type: "integer" }, serial: { type: "string" }, model: { type: "string" }, statusOnlyModel: { type: "string" }, firmware: { type: "string" },
     }, required: ["kind", "source", "name", "host"] } },
   },
   required: ["contract", "network", "printers"],

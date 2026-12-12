@@ -7,6 +7,8 @@
  * attached automatically. Callers targeting another printer must pass its own credentials.
  */
 
+import { octoPrintBaseUrl } from "./printers/octoprint-address.js";
+
 type NormalizedHost =
   | { kind: "url"; origin: string }
   | { kind: "host"; host: string };
@@ -55,10 +57,17 @@ export function isConfiguredDefaultTarget(
   defaultPort: string,
 ): boolean {
   if (!isConfiguredDefaultHost(requestedHost, defaultHost)) return false;
-  if (requestedPort === undefined || requestedPort === null) return true;
-  const rawPort = String(requestedPort).trim();
-  if (!rawPort) return true;
-  return rawPort === String(defaultPort).trim();
+  const rawPort = String(requestedPort ?? "").trim();
+  if (rawPort && rawPort !== String(defaultPort).trim()) return false;
+  // A reverse proxy can serve several independent OctoPrint instances on one origin.
+  // Compare the same base URL as the transport, including the case-sensitive path.
+  const rawHost = String(requestedHost ?? "").trim();
+  if (rawHost && /^https?:\/\//i.test(rawHost)) {
+    try {
+      return octoPrintBaseUrl(rawHost, defaultPort) === octoPrintBaseUrl(defaultHost, defaultPort);
+    } catch { return false; }
+  }
+  return true;
 }
 
 export function resolvePrinterHostCredentials(input: {
