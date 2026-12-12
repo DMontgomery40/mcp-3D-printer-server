@@ -1,11 +1,11 @@
 {
     "name": "mcp-3d-printer-server",
     "mcpName": "io.github.DMontgomery40/mcp-3d-printer-server",
-    "version": "1.2.94",
+    "version": "1.2.95",
     "description": "MCP server for connecting Claude with 3D printer management systems",
     "counterpart": {
         "contract": "counterpart/1",
-        "notes": "Keeps OctoPrint printers behind the same web address separate by path during discovery and setup.",
+        "notes": "Rotates a scan into its measured position before resizing it in Counterpart.",
         "autoUpdate": true
     },
     "main": "dist/index.js",

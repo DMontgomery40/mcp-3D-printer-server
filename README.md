@@ -298,7 +298,7 @@ Scale a model uniformly with `scale_factor`, or per axis with `scale_x`, `scale_
 
 #### rotate_stl
 
-Rotate a model around the X, Y, and Z axes, in degrees. Omitted axes default to 0.
+Rotate a model around the X, Y, and Z axes, in degrees. Omitted axes default to 0. You can also use `angle_x`, `angle_y` and `angle_z`. If both names are present for one axis, their values must agree.
 
 ```json
 {

@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.2.95] – 2026-12-12
+
+- `rotate_stl` accepts the axis angles Counterpart sends when it sizes a scan. Existing rotation names keep working. Conflicting values for the same axis return an error before writing a file. Tested over stdio with local STL files. No printer is involved.
+
 ## [1.2.94] – 2026-12-11
 
 - OctoPrint discovery keeps the advertised web path on macOS and Linux. Two printers behind the same proxy stay separate, and setup tells clients how to recognize equivalent addresses. An explicit port stays in effect, and a saved API key stays with its own printer path. Tested with simulated Bonjour records and simulated OctoPrint responses.
