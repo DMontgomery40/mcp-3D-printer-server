@@ -187,6 +187,53 @@ test("feature filaments count as the slice applies them: the project's when no e
   assert.deepEqual(filamentsOf(await listModelPlates(file)), [[0, [2, 3]], [1, [1, 4]], [2, [5]]]);
 });
 
+test("an unsliced plate uses the effective filament of each feature, including a full override", async (t) => {
+  const all = { wall_filament: "3", solid_infill_filament: "3", sparse_infill_filament: "3" };
+  const one = (id, settings, overrides) => ({ id, name: "Lid", settings, parts: [{ id: 1, settings: overrides }] });
+  const file = await write3mf(t, paintedProject({
+    objects: [
+      one(10, { extruder: "2", ...all }),
+      one(11, { extruder: "2" }, all),
+      one(12, { extruder: "2" }, { solid_infill_filament: "1" }),
+      one(13, { extruder: "2", ...all }, { wall_filament: "0" }),
+      // In a multi-volume assembly the part assignment still wins. Paint
+      // on a modifier doesn't add the paint colour or suppress its own.
+      { id: 14, name: "Holder", settings: { extruder: "2" }, parts: [
+        { id: 1, settings: { extruder: "4" } },
+        { id: 2, subtype: "modifier_part", settings: { extruder: "3" } },
+      ] },
+    ],
+    plates: [[10], [11], [12], [13], [14]],
+    project: { filament_settings_id: ["A", "B", "C", "D", "E"] },
+    meshes: { "14/2": ['<triangle v1="0" v2="1" v3="2" paint_color="4"/>'] },
+  }));
+  const listed = await listModelPlates(file);
+  assert.deepEqual(filamentsOf(listed), [[0, [3]], [1, [3]], [2, [1, 2]], [3, [2, 3]], [4, [3, 4]]]);
+  assert.deepEqual(listed.plates.map(plate => plate.parts[0].filament), [3, 3, 2, 2, 4]);
+});
+
+test("an object without part settings draws the same filament the plate asks for", async (t) => {
+  const file = await write3mf(t, {
+    "3D/3dmodel.model": MODEL,
+    "Metadata/model_settings.config": '<config><object id="1"><metadata key="extruder" value="2"/>'
+      + ["wall", "sparse_infill", "solid_infill"].map(key => `<metadata key="${key}_filament" value="3"/>`).join("")
+      + '</object></config>',
+    "Metadata/project_settings.config": JSON.stringify({ filament_colour: ["#111111", "#222222", "#333333"] }),
+  });
+  const listed = await listModelPlates(file);
+  assert.deepEqual(filamentsOf(listed), [[0, [3]]]);
+  assert.equal(listed.plates[0].parts[0].filament, 3);
+});
+
+test("overriding one feature replaces that project default without hiding the others", async (t) => {
+  const file = await write3mf(t, paintedProject({
+    objects: [{ id: 10, name: "Inset", parts: [{ id: 1, settings: { solid_infill_filament: "2" } }] }],
+    plates: [[10]],
+    project: { wall_filament: "1", sparse_infill_filament: "1", solid_infill_filament: "3" },
+  }));
+  assert.deepEqual(filamentsOf(await listModelPlates(file)), [[0, [1, 2]]]);
+});
+
 // support and raft resolve one key at a time, each the object's own else the project's
 // (PrintObject::object_config_from_model_object, PrintObject.cpp:3052-3063); support filament 0 follows the object.
 test("support and raft overrides resolve independently, as the slice resolves them", async (t) => {

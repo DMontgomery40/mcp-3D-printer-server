@@ -111,6 +111,15 @@ def _read(path):
 
     settings = ET.fromstring(raw['Metadata/model_settings.config']) if 'Metadata/model_settings.config' in raw else ET.Element('config')
     root = model(ROOT_MODEL)
+    # The filaments the project declares: a part can only print in one of them.
+    declared = 0
+    try:
+        project = json.loads(raw.get('Metadata/project_settings.config', b'{}'))
+        declared = max(len(project.get(key) or []) for key in ('filament_colour', 'filament_type', 'filament_ids'))
+    except (ValueError, AttributeError, TypeError):
+        project, declared = {}, 0
+    studio = isinstance(project.get('filament_settings_id'), list) or any(
+        tag.get('name') == 'BambuStudio:3mfVersion' for tag in root.findall(CORE + 'metadata'))
     resources = {o.get('id'): o for o in root.iter(CORE + 'object')}
     config = {o.get('id'): o for o in settings.findall('object')}
     plate_of = {}
@@ -144,7 +153,8 @@ def _read(path):
         parts = []
         components = element.find(CORE + 'components')
         if components is not None:
-            for component in components.findall(CORE + 'component'):
+            volumes = components.findall(CORE + 'component')
+            for component in volumes:
                 path = (component.get(PRODUCTION + 'path') or ROOT_MODEL).lstrip('/')
                 part_id = component.get('objectid')
                 part = part_config.get(part_id)
@@ -163,8 +173,11 @@ def _read(path):
                                      'use a project whose object components directly contain meshes.')
                 local = _matrix(component.get('transform'))
                 mesh.apply_transform(local)
+                # Studio clears a volume's extruder when it loads a single-volume object.
+                # A new part inherits this base colour even before the edit is written.
+                volume = 0 if studio and len(volumes) == 1 else _int(part_meta.get('extruder'))
                 parts.append(Part(int(object_id), int(part_id), '/' + path, part_meta.get('name') or meta.get('name', ''),
-                                  _int(part_meta.get('extruder')) or object_filament, mesh, painted, local))
+                                  volume or object_filament, mesh, painted, local))
         else:
             mesh, painted = mesh_of(element)
             if mesh is not None:
@@ -174,13 +187,6 @@ def _read(path):
         objects.append(Object(int(object_id), meta.get('name', ''), plate_of.get(object_id, 1), parts, items))
     if not objects:
         raise ValueError('The input 3MF has no object with a mesh.')
-    # The filaments the project declares: a part can only print in one of them.
-    declared = 0
-    try:
-        project = json.loads(raw.get('Metadata/project_settings.config', b'{}'))
-        declared = max(len(project.get(key) or []) for key in ('filament_colour', 'filament_type', 'filament_ids'))
-    except (ValueError, AttributeError, TypeError):
-        declared = 0
     return objects, min(declared, MAX_FILAMENT)
 
 

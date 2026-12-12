@@ -72,6 +72,24 @@ def cubes_at(out):
     return sorted([round(float(p.bounds[0][0]), 3), round(float(p.extents[0]), 3)] for p in parts)
 
 
+def case_lone_colour(folder):
+    # A volume assignment of 1 is ignored in Studio when this is the only volume.
+    base = HERE / 'fixtures/studio-02.08.02.61/two-plates-three-filaments-unsliced.3mf'
+    path = Path(folder) / 'lid.3mf'
+    with zipfile.ZipFile(base) as src, zipfile.ZipFile(path, 'w') as dest:
+        for name in src.namelist():
+            data = src.read(name)
+            if name == 'Metadata/model_settings.config':
+                start = data.index(b'>', data.index(b'<part id="5"')) + 1
+                data = data[:start] + b'<metadata key="extruder" value="1"/>' + data[start:]
+            dest.writestr(name, data)
+    project = Project3mf('kit', path)
+    lid = project.object(6)
+    project.add_part(box([0, 0, 10], [1, 1, 11]), name='Badge', object=6)
+    colours = [lid.parts[0].filament, project._edits[-1]['filament']]
+    return {'ok': colours == [2, 2], 'colours': colours}
+
+
 def case_reused_ids_two(folder):
     """Replacing the part in part_1.model leaves part_0.model's part 1 as it was in the inspection STL."""
     project = Project3mf('kit', reused_ids(folder, 2))
