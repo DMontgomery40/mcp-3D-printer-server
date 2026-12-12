@@ -3,6 +3,7 @@
  * environment variable names it reads (first canonical, then aliases). A client renders these fields, writes the values
  * to this server's .env and never needs its own printer or model tables. Pure: no printer traffic, no secrets returned.
  */
+import { OCTOPRINT_URL_DEFAULTS } from "../printers/octoprint-address.js";
 import { statusOnlyChoices, statusOnlyModelFromSerial } from "../safety/status-only-models.js";
 import { normalizeModel } from "../safety/limits.js";
 import { SERIAL_MODELS } from "../safety/printer-state.js";
@@ -19,6 +20,8 @@ export type SetupField = {
    * sub-path); a client accepts either and writes it as typed. A host field without it takes a host name or address only.
    */
   input?: "path" | "url";
+  /** How to recognise two forms of this service's address without querying a printer. */
+  urlDefaults?: typeof OCTOPRINT_URL_DEFAULTS;
   /** Written as typed, or upper-cased (Bambu serial numbers). */
   transform?: "uppercase";
   choices?: Array<{ value: string; label: string }>;
@@ -121,7 +124,7 @@ export function genericSetupFields(options: { server: { name: string; version: s
     kinds: [
       kind("bambu", "Bambu Lab", BAMBU_FIELDS(options.models, fromSerial)),
       kind("octoprint", "OctoPrint", [
-        { ...host, input: "url", hint: "OctoPrint's address (octopi.local or an IP address), or its full URL for HTTPS or a sub-path (https://octoprint.example.com, http://pi.lan/octoprint)" },
+        { ...host, input: "url", urlDefaults: OCTOPRINT_URL_DEFAULTS, hint: "OctoPrint's address (octopi.local or an IP address), or its full URL for HTTPS or a sub-path (https://octoprint.example.com, http://pi.lan/octoprint)" },
         port("Only if OctoPrint isn't on port 80 (OctoPi uses 80; a plain install uses 5000)"),
         { ...secret("API key", "Approve this app in OctoPrint, or copy a key from OctoPrint: Settings → Application Keys", true),
           obtain: { tool: "octoprint_request_api_key", label: "Approve in OctoPrint", hint: "OctoPrint asks you to allow this app in its web page" } },
@@ -142,6 +145,10 @@ const field = {
   properties: {
     name: { type: "string", enum: [...SETUP_FIELD_NAMES] }, env: { type: "string" }, aliases: { type: "array", items: { type: "string" } },
     label: { type: "string" }, hint: { type: "string" }, required: { type: "boolean" }, input: { type: "string", enum: ["path", "url"] }, transform: { type: "string", enum: ["uppercase"] },
+    urlDefaults: { type: "object", properties: {
+      scheme: { type: "string", enum: ["http", "https"] }, port: { type: "integer", minimum: 1, maximum: 65535 },
+      ignorePortsForUrl: { type: "array", items: { type: "integer", minimum: 1, maximum: 65535 } },
+    }, required: ["scheme", "port", "ignorePortsForUrl"] },
     choices: { type: "array", items: { type: "object", properties: { value: { type: "string" }, label: { type: "string" } }, required: ["value", "label"] } },
     statusOnly: { type: "array", items: { type: "object", properties: {
       value: { type: "string" }, label: { type: "string" }, prefixes: { type: "array", items: { type: "string" } },

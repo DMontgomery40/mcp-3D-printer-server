@@ -1917,7 +1917,7 @@ class ThreeDPrinterMCPServer {
           },
           {
             name: "counterpart_discover_printers",
-            description: "Counterpart contract (counterpart/1): printers on the local network. Bambu Lab printers from their own SSDP announcements (UDP 2021), with serial, model (as bambu_model names it), name and firmware; OctoPrint, Klipper (Moonraker) and PrusaLink hosts from their Bonjour adverts (dns-sd on macOS, avahi-browse on Linux), with host and port. Listens for duration_ms (default 4000). network is \"unavailable\" when another app holds the Bambu port. Never connects to or authenticates with a printer.",
+            description: "Counterpart contract (counterpart/1): printers on the local network. Bambu Lab printers from their own SSDP announcements (UDP 2021), with serial, model (as bambu_model names it), name and firmware; OctoPrint, Klipper (Moonraker) and PrusaLink hosts from their Bonjour adverts (dns-sd on macOS, avahi-browse on Linux), with host and port. When an OctoPrint service advertises a sub-path, use its returned url as the address. Listens for duration_ms (default 4000). network is \"unavailable\" when another app holds the Bambu port. Never connects to or authenticates with a printer.",
             inputSchema: {
               type: "object",
               properties: { duration_ms: { type: "integer", minimum: 500, maximum: 15000, description: "How long to listen (default 4000)." } },
