@@ -58,3 +58,24 @@ test("OctoPrint TXT paths cannot change the service host or silently redirect a 
   ]);
   assert.deepEqual(result.map(p => p.host), ["other.local"]);
 });
+
+test("URLs preserve explicit service ports even when they are the protocol default", () => {
+  assert.equal(octoPrintBaseUrl("http://pi.local:80/Shop", "5000"), "http://pi.local/Shop");
+  assert.equal(octoPrintBaseUrl("https://[::1]:443/Shop", "5000"), "https://[::1]/Shop");
+  assert.equal(octoPrintBaseUrl("http://pi.local/Shop:80", "5000"), "http://pi.local:5000/Shop:80");
+  assert.equal(octoPrintBaseUrl("https://pi.local/Shop", "5000"), "https://pi.local:5000/Shop");
+  const found = parseAvahiLine(avahi("Office", '"path=/Office"', "office.local", 80), type);
+  assert.equal(found.port, 80);
+  assert.equal(octoPrintBaseUrl(found.url, "5000"), "http://office.local/Office");
+  const moonraker = "_moonraker._tcp";
+  assert.equal(parseAvahiLine(avahi("Desk", '"path=/Office"').replace(type, moonraker), moonraker).url, undefined);
+});
+
+test("OctoPrint accepts an empty TXT line but does not guess the root on an interrupted record", async () => {
+  const found = await browse("darwin", [
+    "Complete._octoprint._tcp SRV 0 0 80 office.local.",
+    "Complete._octoprint._tcp TXT    ",
+    "Partial._octoprint._tcp SRV 0 0 80 pi.local.",
+  ]);
+  assert.deepEqual(found.map(p => p.name), ["Complete"]);
+});

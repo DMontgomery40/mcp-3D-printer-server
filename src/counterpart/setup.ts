@@ -3,7 +3,7 @@
  * environment variable names it reads (first canonical, then aliases). A client renders these fields, writes the values
  * to this server's .env and never needs its own printer or model tables. Pure: no printer traffic, no secrets returned.
  */
-import { OCTOPRINT_URL_DEFAULTS } from "../printers/octoprint-address.js";
+import { OCTOPRINT_URL_DEFAULTS, type UrlDefaults } from "../printers/octoprint-address.js";
 import { statusOnlyChoices, statusOnlyModelFromSerial } from "../safety/status-only-models.js";
 import { normalizeModel } from "../safety/limits.js";
 import { SERIAL_MODELS } from "../safety/printer-state.js";
@@ -21,7 +21,7 @@ export type SetupField = {
    */
   input?: "path" | "url";
   /** How to recognise two forms of this service's address without querying a printer. */
-  urlDefaults?: typeof OCTOPRINT_URL_DEFAULTS;
+  urlDefaults?: UrlDefaults;
   /** Written as typed, or upper-cased (Bambu serial numbers). */
   transform?: "uppercase";
   choices?: Array<{ value: string; label: string }>;

@@ -2,7 +2,7 @@
 
 ## [1.2.94] – 2026-12-11
 
-- OctoPrint discovery keeps the advertised web path on macOS and Linux. Two printers behind the same proxy stay separate, and setup tells clients how to recognize equivalent addresses. Tested with local Bonjour records and simulated OctoPrint responses.
+- OctoPrint discovery keeps the advertised web path on macOS and Linux. Two printers behind the same proxy stay separate, and setup tells clients how to recognize equivalent addresses. An explicit port stays in effect, and a saved API key stays with its own printer path. Tested with simulated Bonjour records and simulated OctoPrint responses.
 
 ## [1.2.93] – 2026-12-11
 

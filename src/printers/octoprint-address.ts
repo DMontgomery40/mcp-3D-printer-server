@@ -1,5 +1,12 @@
 /** Shared with counterpart_setup_fields so offline printer lists can compare the addresses this MCP would use. */
-export const OCTOPRINT_URL_DEFAULTS = { scheme: "http", port: 80, ignorePortsForUrl: [80, 443] };
+export type UrlDefaults = {
+  readonly scheme: "http" | "https";
+  readonly port: number;
+  readonly ignorePortsForUrl: readonly number[];
+};
+export const OCTOPRINT_URL_DEFAULTS: UrlDefaults = Object.freeze({
+  scheme: "http", port: 80, ignorePortsForUrl: Object.freeze([80, 443]),
+});
 
 /**
  * OctoPrint's base URL. PRINTER_HOST is a host name or address (http on PRINTER_PORT, as before), or a URL for an
@@ -12,10 +19,12 @@ export function octoPrintBaseUrl(host: string, port: string): string {
   const raw = String(host ?? "").trim();
   if (/^https?:\/\//i.test(raw)) {
     let url: URL;
-    try { url = new URL(raw); } catch { throw new Error(`PRINTER_HOST is not a valid URL: ${raw}`); }
+    try { url = new URL(raw); } catch { throw new Error("PRINTER_HOST is not a valid URL."); }
     if (url.username || url.password) throw new Error("Put OctoPrint's API key in API_KEY, not in the PRINTER_HOST URL.");
     const extra = String(port ?? "").trim();
-    if (!url.port && extra && !OCTOPRINT_URL_DEFAULTS.ignorePortsForUrl.some(value => String(value) === extra)) url.port = extra;
+    // URL.port elides :80 on HTTP and :443 on HTTPS, including explicit ports.
+    const hasPort = /^https?:\/\/[^/?#]*:\d+(?:[/?#]|$)/i.test(raw);
+    if (!hasPort && !url.port && extra && !OCTOPRINT_URL_DEFAULTS.ignorePortsForUrl.some(value => String(value) === extra)) url.port = extra;
     url.search = ""; url.hash = "";
     return url.toString().replace(/\/+$/, "");
   }

@@ -176,3 +176,16 @@ test("stdio Bambu server blocks host override without explicit credentials befor
   assert.equal(amsRes.isError, true);
   assert.match(JSON.stringify(amsRes), /bambu_token|configured default host/i);
 });
+
+test("a configured web printer's API key stays on its own port and case-sensitive instance path", () => {
+  const key = (requestedHost, defaultHost = "http://pi.local:80/Shop/") => resolvePrinterHostCredentials({
+    requestedHost, defaultHost, defaultPort: "5000", defaultApiKey: "first", defaultBambuSerial: "", defaultBambuToken: "",
+  }).apiKey;
+  assert.equal(key("http://PI.local:80/Shop"), "first");
+  assert.equal(key("http://pi.local:80/shop"), "");
+  assert.equal(key("http://pi.local:80/Shop/Other"), "");
+  assert.equal(key("http://pi.local:80/"), "");
+  assert.equal(key("http://pi.local/Shop"), "", "the separate 5000 port applies to only one address");
+  assert.equal(key("http://pi.local:80/Shop", "http://pi.local:80/"), "");
+  assert.equal(key(undefined), "first");
+});

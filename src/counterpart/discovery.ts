@@ -141,7 +141,7 @@ function withWebPath(service: FoundPrinter, txt: string): FoundPrinter | undefin
     if (/[\\\x00-\x1f\x7f]/.test(decoded) || decoded.split("/").some(part => part === "." || part === "..")) return undefined;
     const url = new URL(OCTOPRINT_URL_DEFAULTS.scheme + "://" + service.host + ":" + service.port);
     url.pathname = raw;
-    const address = url.href.replace(/\/+$/, "");
+    const address = (url.protocol + "//" + url.hostname + ":" + service.port + url.pathname).replace(/\/+$/, "");
     return address.length <= 512 ? {...service, url: address} : undefined;
   } catch { return undefined; }
 }
@@ -161,7 +161,7 @@ export function parseZoneLine(line: string, type: string): FoundPrinter | undefi
 /**
  * `avahi-browse --parsable --resolve` lines for one type:
  * `=;<interface>;<IPv4|IPv6>;<instance>;<type>;<domain>;<host>;<address>;<port>;<txt>`.
- * Only resolved IPv4 rows count, so one service on several interfaces or families is listed once by host and port.
+ * Only resolved IPv4 rows count, so one service on several interfaces or families is listed once per web address or host and port.
  */
 export function parseAvahiLine(line: string, type: string): FoundPrinter | undefined {
   const fields = line.split(";");
@@ -193,10 +193,13 @@ export function discoverBonjour(durationMs = 3000, options: { spawn?: Spawn; pla
       if (!found.has(key)) found.set(key, service);
     };
     // dns-sd -Z prints each instance's TXT line immediately after its SRV line.
-    // Finish the previous record on a new SRV or timeout if there was no TXT.
+    // A truncated OctoPrint record might still have a path. Do not guess the root.
+    // Other services only need the SRV target.
     let pending: {instance: string; service: FoundPrinter} | undefined;
-    const finishRecord = (txt = "") => {
-      if (pending) remember(withWebPath(pending.service, txt));
+    const finishRecord = (txt?: string) => {
+      if (pending && (txt !== undefined || pending.service.kind !== "octoprint")) {
+        remember(withWebPath(pending.service, txt ?? ""));
+      }
       pending = undefined;
     };
     let child: ChildProcess;
@@ -214,11 +217,11 @@ export function discoverBonjour(durationMs = 3000, options: { spawn?: Spawn; pla
     if (child.stdout) createInterface({ input: child.stdout }).on("line", line => {
       if (settled) return;
       if (linux) return remember(parseAvahiLine(line, type));
-      const record = /^(\S+)\s+(SRV|TXT)\s+(.*)$/.exec(line.trim());
+      const record = /^(\S+)\s+(SRV|TXT)(?:\s+(.*))?$/.exec(line.trim());
       if (!record) return;
       const [, instance, kind, data] = record;
       if (kind === "TXT") {
-        if (pending && pending.instance === instance) finishRecord(data);
+        if (pending && pending.instance === instance) finishRecord(data ?? "");
         return;
       }
       finishRecord();

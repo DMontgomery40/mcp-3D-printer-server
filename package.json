@@ -5,7 +5,7 @@
     "description": "MCP server for connecting Claude with 3D printer management systems",
     "counterpart": {
         "contract": "counterpart/1",
-        "notes": "Keeps the slicer preset on fixed-feed printers without a sensor and checks the active Spoolman spool.",
+        "notes": "Keeps OctoPrint printers behind the same web address separate by path during discovery and setup.",
         "autoUpdate": true
     },
     "main": "dist/index.js",
