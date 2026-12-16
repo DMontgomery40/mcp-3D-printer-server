@@ -29,6 +29,11 @@ export interface CounterpartProblem {
   url?: string;
 }
 
+export interface PrintAdvisory {
+  code: string;
+  message: string;
+}
+
 export interface HeaterReading {
   actual: number;
   target: number;
@@ -54,6 +59,7 @@ export interface CounterpartProgress {
   temps?: { nozzle?: HeaterReading; bed?: HeaterReading; chamber?: number };
   activeFilament?: { slot?: string; material?: string; color?: string };
   problems: CounterpartProblem[];
+  printAdvisory?: PrintAdvisory;
 }
 
 export interface CounterpartCapabilities {
@@ -228,6 +234,15 @@ export const PRINT_PROGRESS_OUTPUT_SCHEMA = {
       properties: { slot: { type: "string" }, material: { type: "string" }, color: { type: "string" } },
     },
     problems: { type: "array", items: problem },
+    printAdvisory: {
+      type: "object",
+      description: "Pre-print route or configuration warning derived from live printer status, kept separate from active print problems.",
+      required: ["code", "message"],
+      properties: {
+        code: { type: "string" },
+        message: { type: "string" },
+      },
+    },
   },
 } as const;
 
@@ -372,6 +387,7 @@ export function progressResult(
     temps: parts.temps,
     activeFilament: parts.activeFilament,
     problems: parts.problems ?? [],
+    printAdvisory: parts.printAdvisory,
   }) as CounterpartProgress;
 }
 
