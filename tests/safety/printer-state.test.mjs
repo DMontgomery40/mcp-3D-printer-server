@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
 import { BambuImplementation, StringSequenceBambuClient, normalizeMqttSequenceIds } from '../../dist/printers/bambu.js';
+import { mqttSignatureRequired } from '../../dist/safety/printer-state.js';
 
 // A raw MQTT transport boundary; never contacts hardware.
 test('safety status uses fresh printer report, not configured serial model', async () => {
@@ -581,4 +582,40 @@ test('single-nozzle X1C still rejects two external slot reports', () => {
   for(const slots of [[{id:'254',tray_type:'TPU'},{id:'255',tray_type:'TPU'}],[{id:'255',tray_type:'TPU'},{id:'255',tray_type:'TPU'}]]) {
     assert.throws(() => check(x1c(slots),x1cReq()),/External spool report is ambiguous/);
   }
+});
+
+test('mqttSignatureRequired reads raw.fun bit 29 (0x20000000) across 64-bit hex strings', () => {
+  for (const [raw, expected] of [
+    [undefined, undefined],
+    [{}, undefined],
+    [{ fun: '' }, undefined],
+    [{ fun: '   ' }, undefined],
+    [{ fun: 'not-hex' }, undefined],
+    [{ fun: 0x20000000 }, undefined],
+    [{ fun: '44029FD1B30F9CB7' }, true],
+    [{ fun: '40029FD1930F9CB7' }, false],
+    [{ fun: '3EC1AFFF9CFF' }, true],
+    [{ fun: '3EC18FFF9CFF' }, false],
+    [{ fun: ' 0x20000000 ' }, true],
+    [{ fun: '0x0' }, false],
+  ]) assert.equal(mqttSignatureRequired(raw), expected, JSON.stringify(raw));
+});
+
+test('Bambu getStatus surfaces mqttSignatureRequired only when raw.fun is a valid hex string', async () => {
+  const makeStatus = async fun => {
+    const printer = new EventEmitter();
+    printer.data = { model: 'X2D', gcode_state: 'IDLE', ...(fun !== undefined ? { fun } : {}) };
+    const impl = new BambuImplementation();
+    impl.getPrinter = async () => printer;
+    impl.printerStore.readStatus = async () => {};
+    impl.printerStore.assertCurrent = () => {};
+    impl.printerStore.observedAt = () => Date.UTC(2026, 11, 16, 12, 0, 0);
+    return impl.getStatus('mock', '8883', '20PTEST:fake');
+  };
+  const cloudX2d = await makeStatus('44029FD1B30F9CB7');
+  assert.equal(cloudX2d.mqttSignatureRequired, true);
+  const devX2d = await makeStatus('40029FD1930F9CB7');
+  assert.equal(devX2d.mqttSignatureRequired, false);
+  const noFun = await makeStatus(undefined);
+  assert.equal('mqttSignatureRequired' in noFun, false);
 });

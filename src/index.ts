@@ -3066,7 +3066,7 @@ class ThreeDPrinterMCPServer {
             return flightRecordResult(this.counterpart.printRecord(target,flightReadOptions(args)),args?.frame_format==="images");
 
           case "counterpart_print_progress":
-            return structured(await this.counterpart.printProgress(target));
+            return structured(await this.counterpart.printProgress(target, type.toLowerCase() === "bambu" ? { connectionMode: resolveConnection({}).mode } : {}));
 
           case "counterpart_make_3mf":
             return structured(await makeCounterpart3mf(args ?? {}));

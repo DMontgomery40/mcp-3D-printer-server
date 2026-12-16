@@ -24,6 +24,7 @@ import {
   isCancelledJob,
   isFinishedIdleJob,
   manualHeatingRequirements,
+  mqttSignatureRequired,
   publishBambuCommand,
   readFreshPrinterStatus,
   MODEL_IDS,
@@ -679,6 +680,7 @@ export class BambuImplementation extends PrinterImplementation {
       const model = reportDisplayModel(data, serial, MODEL_IDS);
       const toolRack = model === "H3C" ? decodeToolRack(data) : undefined;
       const chamber = packedTemperature(data.device?.ctc?.info?.temp);
+      const signatureRequired = mqttSignatureRequired(data);
 
       return {
         status: typeof data.gcode_state === "string" && data.gcode_state.trim() || "UNKNOWN",
@@ -706,6 +708,7 @@ export class BambuImplementation extends PrinterImplementation {
         ams: data.ams || null,
         model,
         ...(toolRack ? {toolRack} : {}),
+        ...(signatureRequired !== undefined ? { mqttSignatureRequired: signatureRequired } : {}),
         serial,
         raw: data,
       };

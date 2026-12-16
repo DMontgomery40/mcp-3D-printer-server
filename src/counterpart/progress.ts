@@ -4,12 +4,13 @@
  * Sources are cited per mapper; rows marked "simulator" were also checked
  * against a running instance (see CHANGELOG evidence notes).
  */
-import { hmsCode, isHiddenNotice } from "../safety/printer-state.js";
+import { hmsCode, isHiddenNotice, mqttSignatureRequired } from "../safety/printer-state.js";
 import { activeExtruder, packedTemperature, unsigned32 } from "../printers/extruders.js";
 import {
   type CounterpartJob,
   type CounterpartProblem,
   type CounterpartProgress,
+  type PrintAdvisory,
   type ProblemSeverity,
   type ProgressState,
   finiteNumber,
@@ -377,10 +378,45 @@ export function bambuHmsSeverity(code: number): ProblemSeverity {
   }
 }
 
+/**
+ * Pre-print route warning from live Bambu telemetry, kept separate from active
+ * print `problems[]` so idle status reads never trigger print-failure alerts.
+ */
+export function bambuPrintAdvisory(
+  raw: any,
+  options: { connectionMode?: string; platform?: NodeJS.Platform } = {},
+): PrintAdvisory | undefined {
+  if (mqttSignatureRequired(raw) !== true) return undefined;
+  const mode = options.connectionMode?.trim().toLowerCase();
+  const platform = options.platform ?? process.platform;
+  if (mode === "bambu_native" && platform === "darwin") {
+    return {
+      code: "authorization-control-active",
+      message:
+        "This printer has Bambu authorization control active (Bambu Cloud / Handy enabled or Developer Mode off). " +
+        "On macOS, a locally built native helper will be refused (result=-26) and cannot start prints. " +
+        "Turn on LAN Only Mode and Developer Mode on the printer (Settings → WLAN; Bambu Cloud and Bambu Handy stop working while active), " +
+        'or keep Cloud/Handy active by sending the sliced 3MF through Bambu Studio or Bambu Connect (connection_mode: "bambu_connect").',
+    };
+  }
+  if (mode === "lan_mqtt_ftps") {
+    return {
+      code: "authorization-control-active",
+      message:
+        "This printer has Bambu authorization control active (Developer Mode is off), which blocks direct LAN MQTT print and control commands. " +
+        "Turn on LAN Only Mode and Developer Mode on the printer (Settings → WLAN; Bambu Cloud and Bambu Handy stop working while active), " +
+        "or switch to a supported authenticated route.",
+    };
+  }
+  return undefined;
+}
+
 export function mapBambu(raw: any, observedAt: string, options: {
   connected: boolean;
   model?: string;
   serial?: string;
+  connectionMode?: string;
+  platform?: NodeJS.Platform;
   messageFor?: (kind: "hms" | "error", code: string) => string | undefined;
 }): CounterpartProgress {
   if (!options.connected || !raw || typeof raw !== "object") return progressResult(observedAt, "offline", { problems: [] });
@@ -452,6 +488,7 @@ export function mapBambu(raw: any, observedAt: string, options: {
     },
     activeFilament,
     problems,
+    printAdvisory: bambuPrintAdvisory(raw, options),
   });
 }
 

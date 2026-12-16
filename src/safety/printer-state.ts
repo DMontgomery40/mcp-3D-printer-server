@@ -584,6 +584,21 @@ export function externalStorageState(raw: unknown): ExternalStorageState {
   return state;
 }
 
+/**
+ * Whether `raw.fun` has bit 29 (`0x20000000`) set, indicating Bambu
+ * Authorization Control requires signed MQTT commands (Bambu Cloud / Handy
+ * enabled or Developer Mode off). Confirmed against live X2D captures:
+ * `44029FD1B30F9CB7` (firmware 01.03.00.00, Handy/cloud enabled -> bit 29 set)
+ * vs `40029FD1930F9CB7` (LAN Only + Developer Mode -> bit 29 clear).
+ * Returns `undefined` when `fun` is absent or malformed.
+ */
+export function mqttSignatureRequired(raw: unknown): boolean | undefined {
+  if (!object(raw) || typeof raw.fun !== "string") return undefined;
+  const flags = raw.fun.trim().replace(/^0x/i, "");
+  if (!/^[0-9a-f]+$/i.test(flags)) return undefined;
+  return ((parseInt(flags.slice(-8), 16) >>> 29) & 1) === 1;
+}
+
 let sequence = 0;
 /**
  * Publish one MQTT command with a string sequence id and no ACK wait.

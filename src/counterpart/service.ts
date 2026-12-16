@@ -192,17 +192,20 @@ export class CounterpartService {
     void implementation.flightRecords.sample(key,after=>this.cameraSnapshot(target,{timeoutMs:8000,capturedAfter:after})).catch(()=>undefined);
   }
 
-  async printProgress(target: PrinterTarget): Promise<CounterpartProgress> {
+  async printProgress(target: PrinterTarget, options: { connectionMode?: string } = {}): Promise<CounterpartProgress> {
     const generic = this.generic(target);
     if (!generic) {
       const status = await this.bambu(target).getStatus(target.host, target.port, target.apiKey, true);
       this.physicalSample(target);
       const serial = target.apiKey.split(":")[0];
+      const model = status?.raw?.model?.trim?.() || modelFromSerial(serial);
+      const isStatusOnly = Boolean(statusOnlyPrinterName(serial, target.bambuModel ?? model));
       const progress = mapBambu(status?.raw, status?.observedAt ?? new Date().toISOString(), {
         connected: status?.connected === true,
         // A status query can target a different printer from the default.
         // Use the report first. A serial prefix is a display hint only.
-        model: status?.raw?.model?.trim?.() || modelFromSerial(serial), serial,
+        model, serial,
+        connectionMode: isStatusOnly ? undefined : options.connectionMode,
         messageFor: (kind, code) => studioMessage(kind, code, serial),
       });
       const physical = this.bambu(target).flightRecords.physicalForReport(

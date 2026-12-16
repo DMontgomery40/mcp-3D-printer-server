@@ -18,7 +18,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 import {
-  mapBambu, mapCrealityDevice, mapDuet, mapMoonraker, mapOctoPrint, mapPrusaLink, mapRepetier, octoPrintState,
+  bambuPrintAdvisory, mapBambu, mapCrealityDevice, mapDuet, mapMoonraker, mapOctoPrint, mapPrusaLink, mapRepetier, octoPrintState,
 } from "../dist/counterpart/progress.js";
 import { PRINT_PROGRESS_OUTPUT_SCHEMA, compact, remoteJobName } from "../dist/counterpart/contract.js";
 
@@ -309,4 +309,33 @@ test("a pinned hidden notice is informational only for the matching model and se
   assert.equal(reported("20PTEST", "x2d", [{...entry, code: 0x10070}])[0].severity, "fatal");
   assert.equal(reported("20PTEST", "x2d", [{}])[0].code, "HMS_MALFORMED");
   assert.equal(reported("22ETEST", "p2s", [{ attr: 0x05000200, code: 0x3000a }])[0].severity, "warning");
+});
+
+test("Bambu counterpart_print_progress emits printAdvisory for authorization-control-active routes without polluting problems", () => {
+  const cloudX2d = { gcode_state: "IDLE", fun: "44029FD1B30F9CB7", fun2: "10000B7B77", cfg: "4810057DA99", home_flag: -1066969960 };
+  const devX2d = { gcode_state: "IDLE", fun: "40029FD1930F9CB7", cfg: "4D10457D299", home_flag: -1066969665 };
+
+  const lanDirect = valid(mapBambu(cloudX2d, AT, { connected: true, serial: "01PTEST", model: "p1s", connectionMode: "lan_mqtt_ftps", platform: "linux" }));
+  assert.equal(lanDirect.state, "idle");
+  assert.deepEqual(lanDirect.problems, []);
+  assert.equal(lanDirect.printAdvisory?.code, "authorization-control-active");
+  assert.match(lanDirect.printAdvisory?.message ?? "", /direct LAN MQTT/);
+
+  const macNative = valid(mapBambu(cloudX2d, AT, { connected: true, serial: "20PTEST", model: "x2d", connectionMode: "bambu_native", platform: "darwin" }));
+  assert.deepEqual(macNative.problems, []);
+  assert.equal(macNative.printAdvisory?.code, "authorization-control-active");
+  assert.match(macNative.printAdvisory?.message ?? "", /result=-26/);
+
+  for (const [label, raw, opts] of [
+    ["LAN+Dev X2D", devX2d, { connected: true, serial: "20PTEST", model: "x2d", connectionMode: "lan_mqtt_ftps", platform: "darwin" }],
+    ["cloud X2D on FULU bridge", cloudX2d, { connected: true, serial: "20PTEST", model: "x2d", connectionMode: "bambu_network", platform: "darwin" }],
+    ["cloud X2D on Bambu Connect", cloudX2d, { connected: true, serial: "20PTEST", model: "x2d", connectionMode: "bambu_connect", platform: "darwin" }],
+    ["cloud X2D on Linux native", cloudX2d, { connected: true, serial: "20PTEST", model: "x2d", connectionMode: "bambu_native", platform: "linux" }],
+    ["status-only (omitted connectionMode)", cloudX2d, { connected: true, serial: "331TEST", model: "p3c", platform: "darwin" }],
+    ["missing fun", { gcode_state: "IDLE" }, { connected: true, serial: "01PTEST", model: "p1s", connectionMode: "lan_mqtt_ftps", platform: "darwin" }],
+  ]) {
+    const res = valid(mapBambu(raw, AT, opts));
+    assert.equal(res.printAdvisory, undefined, label);
+    assert.equal(bambuPrintAdvisory(raw, opts), undefined, label);
+  }
 });
