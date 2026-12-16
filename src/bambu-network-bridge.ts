@@ -30,6 +30,7 @@ const LOCAL_PRINT_PUBLISH_FAILED = -4030;
 const WITH_RECORD_PREPARATION_FAILURE = (value: number) => value <= -2010 && value >= -2140 && value !== -2040 && value !== -2100;
 // bambu_networking.hpp print errors that name a recoverable cause.
 const BAMBU_NETWORK_PRINT_ERRORS: Record<number, string> = {
+  [-26]: "the networking plug-in rejected the calling binary as unsigned (BAMBU_NETWORK_SIGNED_ERROR)",
   [-2120]: "Bambu Cloud refused to create the print task",
   [-2130]: "FTPS upload to the printer failed",
   [-3120]: "Bambu Cloud refused to create the print task",
