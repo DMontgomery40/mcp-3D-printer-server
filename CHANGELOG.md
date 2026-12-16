@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.2.97] – 2026-12-16
+
+- Report `BAMBU_NETWORK_SIGNED_ERROR` (`-26`) from Bambu's networking plug-in on FULU bridge prints as a structured `printer-command-rejected` refusal (`printOutcome: "rejected"`) with an explanatory message instead of an uncertain dispatch failure, keeping parity with `bambu-printer-mcp`.
+- Report `type: "lan"` instead of the unused `bambu_network` `"cloud"` fallback on `lan_mqtt_ftps`, `bambu_native`, and `bambu_connect` connections in `counterpart_print_route`.
+- Validation uses offline unit and stdio MCP regressions with mocked bridge transports; no physical print was run.
+
 ## [1.2.96] – 2026-12-12
 
 - Use the wall, solid infill and sparse infill settings together when listing spools for an unsliced 3MF. A lid made entirely in a different colour no longer asks for its unused base spool.

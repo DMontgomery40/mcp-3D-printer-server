@@ -75,7 +75,7 @@ test("counterpart_print_route without FULU's bridge: only Developer Mode can be 
   // No FULU install to discover either, whatever this machine has.
   const { client, directory } = await server(t, { BAMBU_DEFAULT_CONNECTION_MODE: "lan_mqtt_ftps", SLICER_PATH: "/nonexistent/OrcaSlicer" });
   const read = await route(client);
-  assert.deepEqual([read.route, read.mode], ["developer", "lan_mqtt_ftps"]);
+  assert.deepEqual([read.route, read.mode, read.type], ["developer", "lan_mqtt_ftps", "lan"]);
   assert.deepEqual(read.choices, ["developer"]);
   for (const unavailable of ["cloud", "lan"]) {
     const refused = await client.callTool({ name: "counterpart_print_route", arguments: { route: unavailable } });
@@ -232,4 +232,28 @@ test("a monitoring connection preserves emergency pause and does not label anoth
   }});
   assert.equal(other.structuredContent?.printer.displayName, "Bambu Lab P1S", JSON.stringify(other));
   assert.equal(other.structuredContent.capabilities.print3mf, true);
+});
+
+test("FULU bridge result -26 returns structured printer-command-rejected refusal through print_3mf", async t => {
+  const work = trackedMkdtempSync(path.join(os.tmpdir(), "fulu-signed-26-"));
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  const log = path.join(work, "host.jsonl");
+  const preload = `import { BambuImplementation } from ${JSON.stringify(new URL("../dist/printers/bambu.js", import.meta.url).href)};
+    BambuImplementation.prototype.getSafetyStatus = async () => ({ connected: true, model: "p1s", serial: "01PTESTSERIAL",
+      raw: { model: "p1s", gcode_state: "IDLE", print_error: 0, hms: [], nozzle_diameter: "0.4", sdcard: true, ams: { ams: [{ id: "0", tray: [{ id: "3", tray_type: "PETG" }] }] } },
+      observation: { source: "mqtt", requestedAt: Date.now() - 1, receivedAt: Date.now(), identitySource: "report" } });`;
+  const { client } = await server(t, {
+    BAMBU_NETWORK_BRIDGE_COMMAND: `${shellQuoteArg(process.execPath)} ${shellQuoteArg(FAKE_FULU_HOST)}`,
+    BAMBU_NETWORK_CONFIG_DIR: path.join(work, "config"),
+    PJARCZAK_BAMBU_PLUGIN_DIR: path.join(work, "plugins"),
+    FAKE_FULU_LOG: log,
+    FAKE_FULU_LOGGED_IN: "1",
+    FAKE_FULU_WITH_RECORD_RESULT: "-26",
+  }, { preload });
+  const file = await twoFilamentProject(work);
+  const result = await client.callTool({ name: "print_3mf", arguments: { three_mf_path: file, ams_slots: [3], use_ams: true, connection_mode: "bambu_network", connection_type: "cloud" } });
+  assert.equal(result.isError, true);
+  assert.equal(result.structuredContent.code, "printer-command-rejected");
+  assert.equal(result.structuredContent.printOutcome, "rejected");
+  assert.match(result.content[0].text, /BAMBU_NETWORK_SIGNED_ERROR/);
 });

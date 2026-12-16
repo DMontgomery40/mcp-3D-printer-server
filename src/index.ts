@@ -375,9 +375,9 @@ const CONNECTION_MODES = ["lan_mqtt_ftps", "bambu_network", "bambu_native", "bam
 function resolveConnection(args: Record<string, unknown> | undefined): { mode: string; type: string } {
   const mode = String(args?.connection_mode || DEFAULT_BAMBU_CONNECTION_MODE || "lan_mqtt_ftps").trim().toLowerCase();
   if (!CONNECTION_MODES.includes(mode)) throw new Error("Unsupported connection_mode.");
-  const type = String(args?.connection_type || DEFAULT_BAMBU_CONNECTION_TYPE || "cloud").trim().toLowerCase();
-  if (!["cloud", "lan"].includes(type)) throw new Error('connection_type must be "cloud" or "lan".');
-  return { mode, type };
+  const rawType = String(args?.connection_type || (mode === "bambu_network" ? DEFAULT_BAMBU_CONNECTION_TYPE || "cloud" : "lan")).trim().toLowerCase();
+  if (!["cloud", "lan"].includes(rawType)) throw new Error('connection_type must be "cloud" or "lan".');
+  return { mode, type: mode === "bambu_network" ? rawType : "lan" };
 }
 
 /** bambu-printer-mcp's installed-plug-in (X2D native) and Bambu Connect routes are not part of this server. */
@@ -1516,8 +1516,10 @@ class ThreeDPrinterMCPServer {
       if (typeof value === "number" && value !== 0) {
         const reported = jobUpdates.filter((update) => update.code !== 0 || update.msg).slice(-3)
           .map((update) => `status ${update.status}, code ${update.code}${update.msg ? `: ${update.msg}` : ""}`).join("; ");
-        throw new Error(`FULU BambuNetwork bridge method ${bridgeMethod} returned non-zero result ${value}${describeBambuNetworkPrintError(value)}.` +
-          (reported ? ` Plug-in reported: ${reported}.` : "") + firstAttempt);
+        const message = `FULU BambuNetwork bridge method ${bridgeMethod} returned non-zero result ${value}${describeBambuNetworkPrintError(value)}.` +
+          (reported ? ` Plug-in reported: ${reported}.` : "") + firstAttempt;
+        if (value === -26) throw new PrinterRefusal("printer-command-rejected", message);
+        throw new Error(message);
       }
       assertActive();
       // Bambu's plug-in placed the file, so a resume re-reads it if it can and otherwise asks a person.
