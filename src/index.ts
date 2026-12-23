@@ -148,7 +148,8 @@ import { checkedFile } from "./printers/bambu.js";
 import { CONFIRMATION_UNAVAILABLE, confirmationTimedOut, confirmationTimeoutMs } from "./safety/confirmation.js";
 import { validateExpectedPeaks, type ExpectedPeakTemperatures, type PrintSafetyOptions } from "./safety/expected-peaks.js";
 import { DESIGN_PROMPTS, FDM_CAPABILITY_GUIDANCE, FDM_CAPABILITY_RESOURCE, FDM_CAPABILITY_URI, FDM_FIT_GUIDANCE, FDM_FIT_RESOURCE, FDM_FIT_URI, FDM_SLICING_PROMPT, SERVER_INSTRUCTIONS, slicingGuidance } from "./design-guidance.js";
-import { DISCOVER_OUTPUT_SCHEMA, discoverPrinters } from "./counterpart/discovery.js";
+import { DISCOVER_OUTPUT_SCHEMA, discoverPrinters, modelFromSerial } from "./counterpart/discovery.js";
+import { DESIGN_CONTEXT_OUTPUT_SCHEMA } from "./counterpart/design-context.js";
 import { SETUP_FIELDS_OUTPUT_SCHEMA, genericSetupFields, slicerSetup, type SlicerSetup } from "./counterpart/setup.js";
 import { detectProfilesRoot, resolveBblFilamentProfile } from "./slicer/profile-flatten.js";
 import { buildAmsSlotRequest, filamentProfileFields, type FilamentProfileFields } from "./ams-slot.js";
@@ -610,7 +611,7 @@ const BAMBU_WRITE_TOOLS = new Set([
 const OUTPUT_SCHEMA_TOOLS = new Set([
   "cad_status", "cad_setup", "cad_run", "cad_check_fit", "cad_examples",
   "counterpart_discover_printers", "counterpart_setup_fields", "counterpart_propose_filaments",
-  "counterpart_printer_info", "counterpart_self_check", "counterpart_diagnostics", "counterpart_print_progress", "counterpart_make_3mf", "counterpart_part_meshes", "camera_snapshot", "get_printer_filaments", "pause_print", "resume_print",
+  "counterpart_printer_info", "counterpart_design_context", "counterpart_self_check", "counterpart_diagnostics", "counterpart_print_progress", "counterpart_make_3mf", "counterpart_part_meshes", "camera_snapshot", "get_printer_filaments", "pause_print", "resume_print",
   "camera_stream_start", "camera_frame", "camera_stream_stop",
   "fusion_mcp_status", "fusion_mcp_call", "fusion_mcp_new_design", "fusion_mcp_export",
   "blender_mcp_setup", "fusion_mcp_setup", "connect_printer", "octoprint_request_api_key",
@@ -1895,6 +1896,14 @@ class ThreeDPrinterMCPServer {
             outputSchema: PRINTER_INFO_OUTPUT_SCHEMA,
           },
           {
+            name: "counterpart_design_context",
+            description: "Counterpart contract (counterpart/1): compact design facts for this printer. Build volume and heater limits where known, installed nozzle diameters, feed capacity and the spools it reports now (material and colour). inventory says whether that list is reported, partial or unknown; observedAt is when the printer reported it. For design only: it never confirms that a print can start, and print tools read the printer again. No serials, addresses, credentials, file paths or job details. Live reads are bounded to a few seconds.",
+            inputSchema: { type: "object", properties: { ...PRINTER_TARGET_PROPERTIES,
+              configured_only: { type: "boolean", description: "Return configured machine limits without contacting the printer. inventory is then unknown." },
+            } },
+            outputSchema: DESIGN_CONTEXT_OUTPUT_SCHEMA,
+          },
+          {
             name: "counterpart_self_check",
             description: "Counterpart contract (counterpart/1): whether this install's own runtime dependencies and its Web Crypto shim loaded, each with its installed version. Run it after an update; ok is false when a required check failed, with a message saying which. Contacts no printer.",
             inputSchema: { type: "object", properties: {} },
@@ -1973,10 +1982,11 @@ class ThreeDPrinterMCPServer {
           },
           {
             name: "counterpart_make_3mf",
-            description: "Counterpart contract (counterpart/1): combine STL parts exported separately (for example each body of a design) into one new 3MF for multi-colour printing. The parts keep their relative positions as one assembly, and each part prints with its filament number (default: part 1 uses filament 1, part 2 filament 2, and so on). Slice it with slice_stl, passing one load_filaments profile per filament number, then print it with print_3mf and ams_mapping or ams_slots. Never overwrites a file.",
+            description: "Counterpart contract (counterpart/1): combine STL parts into a new 3MF. The default keeps their relative positions in one assembly, and each part prints with its filament number (default: part 1 uses filament 1, part 2 filament 2, and so on). With capabilities.plateLayout use layout plate for separate projects sharing one print. Slice with slice_stl and one load_filaments profile per filament number, then print with print_3mf and ams_mapping or ams_slots. Never overwrites a file.",
             inputSchema: {
               type: "object",
               properties: {
+                layout: { type: "string", enum: ["assembly", "plate"], description: "Keep aligned parts together (assembly, default) or place each STL independently on one plate of the configured printable Bambu printer at full size (plate, 2 to 64 projects). Reuse a filament number to share a spool. Layouts that do not fit the plate are refused and nothing is written." },
                 parts: {
                   type: "array",
                   minItems: 1,
@@ -3059,6 +3069,9 @@ class ThreeDPrinterMCPServer {
           case "counterpart_printer_info":
             return structured(await this.counterpart.printerInfo(target, args?.configured_only === true));
 
+          case "counterpart_design_context":
+            return structured(await this.counterpart.designContext(target, args?.configured_only === true));
+
           case "counterpart_print_assess":
             return flightRecordResult(this.counterpart.assessPrintRecord(target,visualSubmission(args)));
 
@@ -3069,7 +3082,10 @@ class ThreeDPrinterMCPServer {
             return structured(await this.counterpart.printProgress(target, type.toLowerCase() === "bambu" ? { connectionMode: resolveConnection({}).mode } : {}));
 
           case "counterpart_make_3mf":
-            return structured(await makeCounterpart3mf(args ?? {}));
+            // A plate needs a printable Bambu model: the configured or requested one, else the serial's prefix.
+            // A status-only printer is passed by name so the layout is refused as status-only.
+            return structured(await makeCounterpart3mf(args ?? {},
+              type.toLowerCase() === "bambu" ? target.bambuModel || modelFromSerial(bambuSerial) : undefined));
 
           case "counterpart_part_meshes":
             return structured(await partMeshes(args ?? {}));
@@ -3104,9 +3120,12 @@ class ThreeDPrinterMCPServer {
           case "counterpart_propose_filaments": {
             const single = args?.single !== undefined ? readSingleSpoolRequest(args) : undefined;
             const bambu = type.toLowerCase() === "bambu";
+            const proposalModel = bambu ? optionalBambuModelHint(args?.bambu_model, bambuSerial, configuredModel) : undefined;
+            // A multi-colour choice needs the same fresh source as a single spool.
+            // Never resolve a choice against the cached display report.
             const inventory = await this.counterpart.filaments(target, bambu ? {
-              freshSpools: args?.single !== undefined,
-              bambuModel: optionalBambuModelHint(args?.bambu_model, bambuSerial, configuredModel),
+              freshSpools: true,
+              bambuModel: proposalModel,
               nozzleDiameter: String(args?.nozzle_diameter || DEFAULT_NOZZLE_DIAMETER),
             } : {});
             const trays: ProposalTray[] = inventory.slots.flatMap(slot => {
@@ -3122,7 +3141,7 @@ class ThreeDPrinterMCPServer {
               && !inventory.slots.some(slot => slot.material?.trim())
               ? await resolveFilamentProfile(single.preferredMaterial, defaultFilamentProfileContext())
               : undefined;
-            const proposal = proposeFilaments({ trays, single: args?.single, currentSlot: inventory.current_source === "external" ? 254 : inventory.current_slot ?? undefined,
+            const proposal = proposeFilaments({ trays, single: args?.single, ...(proposalModel ? { printerModel: proposalModel } : {}), currentSlot: inventory.current_source === "external" ? 254 : inventory.current_slot ?? undefined,
               ...(!bambu ? {fixedFeeds: inventory.slots, preferredProfile} : {}), filaments: Array.isArray(args?.filaments) ? args.filaments : [],
               ...(Array.isArray(args?.painted) ? { painted: args.painted } : {}), ...(Array.isArray(args?.chosen) ? { chosen: args.chosen } : {}),
               sliced: args?.sliced === true, // Colour words ("White") come from Bambu Studio's colour table whatever the printer.

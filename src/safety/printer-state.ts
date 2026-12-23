@@ -254,7 +254,7 @@ function logUnchippedNozzles(raw: Record<string, any>, serial: string): void {
   }
 }
 
-function reportedNozzles(raw: Record<string,any>, model: string): ReportedNozzle[] {
+export function reportedNozzles(raw: Record<string,any>, model: string): ReportedNozzle[] {
   const info = raw.device?.nozzle?.info;
   const output: ReportedNozzle[] = [];
   if (Array.isArray(info)) {

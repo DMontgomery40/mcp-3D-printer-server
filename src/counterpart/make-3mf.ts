@@ -3,14 +3,15 @@ import { xmlAttribute } from "../slicer/3mf-xml.js";
  * counterpart_make_3mf: combine separately exported STL parts into one 3MF for
  * multi-colour printing (PRD §8.4/§8.5, M3b).
  *
- * The 3MF holds one object, an assembly with one part per STL, and each part
+ * By default the 3MF holds one object, an assembly with one part per STL, and each part
  * names its filament in Metadata/model_settings.config. One object per part
  * does not work with Bambu Studio 02.08.02.61's CLI: it arranges separate
  * objects apart, with arrange off it reports G-code path conflicts between
  * stacked parts, and --load-filament-ids is refused for 3MF input. An assembly
  * keeps the parts where they were exported and still slices one filament per
  * part. Vertices are copied unchanged, so parts keep their relative positions;
- * one shared transform puts the assembly on the plate.
+ * one shared transform puts the assembly on the plate. The explicit plate
+ * layout instead places independent projects, each with its own origin.
  */
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
@@ -23,6 +24,7 @@ import { readSafe3mfArchive } from "../safety/archive.js";
 import { listModelPlates } from "./model-plates.js";
 import { studioSettings } from "./plate-filaments.js";
 import { COUNTERPART_CONTRACT } from "./contract.js";
+import { isStatusOnlyModel } from "../safety/status-only-models.js";
 
 const MAX_PARTS = 64;
 const MAX_FILAMENT = 64;
@@ -274,20 +276,113 @@ function filamentColours(parts: Part[]): string[] | undefined {
   return colours;
 }
 
-async function writeAssemblies(objects: Assembly[], outPath: string, application: string): Promise<void> {
+async function writeAssemblies(objects: Assembly[], outPath: string, application: string,
+                               transforms = plateTransforms(objects)): Promise<void> {
   const zip = new JSZip();
   const colours = filamentColours(objects.flatMap(object => object.parts));
   // Only the colours: no process settings, so slice_stl still slices it with its own profiles.
   if (colours) zip.file("Metadata/project_settings.config", JSON.stringify({ filament_colour: colours }, null, 2));
   zip.file("[Content_Types].xml", CONTENT_TYPES);
   zip.file("_rels/.rels", RELATIONSHIPS);
-  zip.file("3D/3dmodel.model", modelXml(objects, plateTransforms(objects), application));
+  zip.file("3D/3dmodel.model", modelXml(objects, transforms, application));
   zip.file("Metadata/model_settings.config", modelSettingsXml(objects, Math.max(...objects.map(object => object.plate))));
   await publish(outPath, await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE", compressionOptions: { level: 6 } }));
 }
 
-export async function makeCounterpart3mf(args: Record<string, unknown>): Promise<Make3mfResult> {
-  if (Object.keys(args).some(key => key !== "parts" && key !== "out_path")) fail("counterpart_make_3mf accepts only parts and out_path.");
+/**
+ * The area an independent plate may use on each printable Bambu model, in bed coordinates (mm): the machine preset's
+ * printable_area and printable_height, narrowed to keep clear of bed_exclude_area and to the overlap of both
+ * extruders' extruder_printable_area, so a project can print from either nozzle. From the BBL machine presets of Bambu
+ * Studio 02.08.02.61 ("Bambu Lab <model> 0.4 nozzle", inherits resolved):
+ * - P1P, P1S, X1 Carbon, X1E: printable_area 256 x 256, printable_height 250, bed_exclude_area 0x0-18x28 (the front-left
+ *   corner). The plate keeps the whole 18 mm strip at x < 18 clear rather than packing around the corner.
+ * - A1: 256 x 256, height 256. A1 mini: 180 x 180, height 180.
+ * - H2D: 350 x 320, height 325, extruder_printable_area 0-325 (left) and 25-350 (right).
+ * This is MACHINE_LIMITS' envelope only where the presets agree; it is never a thermal or safety limit.
+ */
+export const PLATE_AREAS: Readonly<Record<string, { x: number; y: number; width: number; depth: number; height: number }>> = {
+  p1p: { x: 18, y: 0, width: 238, depth: 256, height: 250 },
+  p1s: { x: 18, y: 0, width: 238, depth: 256, height: 250 },
+  x1c: { x: 18, y: 0, width: 238, depth: 256, height: 250 },
+  x1e: { x: 18, y: 0, width: 238, depth: 256, height: 250 },
+  a1: { x: 0, y: 0, width: 256, depth: 256, height: 256 },
+  a1mini: { x: 0, y: 0, width: 180, depth: 180, height: 180 },
+  h2d: { x: 25, y: 0, width: 300, depth: 320, height: 325 },
+};
+
+/** Whether counterpart_make_3mf can arrange independent projects for this configured Bambu model. */
+export function plateLayoutSupported(model: unknown): boolean {
+  const key = normalizeModel(model);
+  return !!key && !isStatusOnlyModel(model) && Object.prototype.hasOwnProperty.call(PLATE_AREAS, key);
+}
+
+/**
+ * Place each independent project flat on its own base, retaining orientation and scale. Pack the full XY envelopes,
+ * including overhangs, so parts whose bases fit can never intersect higher up. The slicer still checks the final
+ * toolpaths, supports, brim and purge tower when the person picks spools.
+ */
+function independentTransforms(parts: Part[], model: string | undefined): number[][] {
+  if (typeof model === "string" && isStatusOnlyModel(model))
+    fail("This printer is status-only here. Choose a printable Bambu Lab printer to arrange projects on a plate.");
+  const key = normalizeModel(model);
+  const area = key && Object.prototype.hasOwnProperty.call(PLATE_AREAS, key) ? PLATE_AREAS[key] : undefined;
+  if (!area) fail("Choose a configured printable Bambu Lab printer (BAMBU_MODEL) to arrange independent projects on a plate.");
+  if (parts.length < 2) fail("Select at least two projects for a shared plate.");
+  const filaments = new Set(parts.map(p => p.filament));
+  if (filaments.size !== Math.max(...filaments)) fail("Number the plate's filaments from 1 without gaps.");
+  const { width, depth, height } = area;
+  const margin = 6, gap = 8;
+  const boxes = parts.map(({ name, mesh: { min, max } }, index) => {
+    const [w, d, h] = max.map((v, axis) => v - min[axis]);
+    if (!(w > 0 && d > 0 && h > 0)) fail(`"${name}" needs a three-dimensional printable model.`);
+    if (w > width - margin * 2 || d > depth - margin * 2 || h > height)
+      fail(`"${name}" is too large for this plate in its current orientation. No model was scaled.`);
+    return { index, w, d, min };
+  });
+  // Try the edges of already placed items in both directions. Keep the most
+  // compact fit. Allocation order never changes object or filament numbering.
+  type Placement = { x: number; y: number; right: number; back: number };
+  type Box = typeof boxes[number];
+  let best: number[][] | undefined, score = Infinity;
+  for (const by of [(b: Box) => b.w * b.d, (b: Box) => b.d, (b: Box) => b.w]) {
+    const placed: Placement[] = [];
+    let right = 0, back = 0;
+    const ordered = [...boxes].sort((a, b) => by(b) - by(a));
+    for (const item of ordered) {
+      let next: Placement | undefined, cost = Infinity;
+      const xs = new Set([0, ...placed.map(b => b.right + gap)]);
+      const ys = new Set([0, ...placed.map(b => b.back + gap)]);
+      for (const y of ys) for (const x of xs) {
+        const r = x + item.w, t = y + item.d;
+        if (r > width - margin * 2 || t > depth - margin * 2) continue;
+        const cover = Math.max(r, right) * Math.max(t, back);
+        if (cover >= cost || placed.some(b => x < b.right + gap && b.x < r + gap && y < b.back + gap && b.y < t + gap)) continue;
+        cost = cover;
+        next = { x, y, right: r, back: t };
+      }
+      if (!next) break;
+      placed.push(next);
+      right = Math.max(right, next.right);
+      back = Math.max(back, next.back);
+    }
+    if (placed.length !== boxes.length || right * back >= score) continue;
+    score = right * back;
+    const transforms: number[][] = [];
+    ordered.forEach(({ index, min }, i) => {
+      transforms[index] = [area.x + placed[i].x + (width - right) / 2 - min[0], area.y + placed[i].y + (depth - back) / 2 - min[1], -min[2]];
+    });
+    best = transforms;
+  }
+  return best ?? fail("These projects could not be arranged on one plate at full size. Select fewer projects.");
+}
+
+/**
+ * `model` is the configured Bambu model for `layout: "plate"`; the default assembly needs none. Other printer types
+ * have no verified plate area here, so they keep the assembly.
+ */
+export async function makeCounterpart3mf(args: Record<string, unknown>, model?: string): Promise<Make3mfResult> {
+  if (Object.keys(args).some(key => key !== "parts" && key !== "out_path" && key !== "layout")) fail("counterpart_make_3mf accepts only parts, layout and out_path.");
+  if (args.layout !== undefined && args.layout !== "assembly" && args.layout !== "plate") fail("layout must be assembly or plate.");
   if (!Array.isArray(args.parts) || args.parts.length === 0 || args.parts.length > MAX_PARTS) fail(`parts must list 1 to ${MAX_PARTS} STL parts.`);
   const outPath = await newOutPath(args.out_path);
 
@@ -310,11 +405,16 @@ export async function makeCounterpart3mf(args: Record<string, unknown>): Promise
     if (triangles > MAX_TOTAL_TRIANGLES) fail(`The parts have more than ${MAX_TOTAL_TRIANGLES} triangles in total; decimate them first.`);
     parts.push({ name, stlPath, filament, mesh, ...(color ? { color } : {}) });
   }
-  await writeAssemblies([{ name: path.basename(outPath, path.extname(outPath)), plate: 1, parts }], outPath, "mcp-3D-printer-server counterpart_make_3mf");
+  const independent = args.layout === "plate";
+  const objects = independent ? parts.map(part => ({ name: part.name, plate: 1, parts: [part] }))
+    : [{ name: path.basename(outPath, path.extname(outPath)), plate: 1, parts }];
+  // The layout is computed before anything is written: a plate that does not fit writes nothing.
+  await writeAssemblies(objects, outPath, "mcp-3D-printer-server counterpart_make_3mf",
+    independent ? independentTransforms(parts, model) : undefined);
   return {
     contract: COUNTERPART_CONTRACT,
     path: outPath,
-    objects: 1,
+    objects: objects.length,
     filaments: Math.max(...parts.map(part => part.filament)),
     parts: parts.map(part => ({ name: part.name, stl_path: part.stlPath, filament: part.filament, triangles: part.mesh.triangles, ...(part.color ? { color: part.color } : {}) })),
   };

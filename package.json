@@ -1,11 +1,11 @@
 {
     "name": "mcp-3d-printer-server",
     "mcpName": "io.github.DMontgomery40/mcp-3d-printer-server",
-    "version": "1.2.98",
+    "version": "1.2.99",
     "description": "MCP server for connecting Claude with 3D printer management systems",
     "counterpart": {
         "contract": "counterpart/1",
-        "notes": "Detects Bambu authorization control from raw.fun bit 29 on get_printer_status and counterpart_print_progress.printAdvisory.",
+        "notes": "Adds counterpart_design_context, counterpart_make_3mf plate layout, read-only P3C toolRack decoding, macOS build123d disk-renumber recovery and CAD render speedups, and slicer profile auto-refresh.",
         "autoUpdate": true
     },
     "main": "dist/index.js",

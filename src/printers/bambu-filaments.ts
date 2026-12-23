@@ -14,7 +14,7 @@ import { isDualNozzleModel, normalizeModel } from "../safety/limits.js";
 import path from "node:path";
 import { detectProfilesRoot } from "../slicer/profile-flatten.js";
 import type { FilamentSlot } from "../counterpart/contract.js";
-import { NO_COLOUR_NAMES, bambuTrayLabel, loadColourNames, spoolName, type ColourNames } from "../counterpart/filaments.js";
+import { bambuTrayLabel, loadColourNames, spoolName, type ColourNames } from "../counterpart/filaments.js";
 
 export const FILAMENT_MODEL_CODES: Record<string, string> = {
   p1s: "P1S",
@@ -119,26 +119,63 @@ export interface FilamentProfileSource {
   slicerType?: string;
 }
 
-const indexCache = new Map<string, FilamentProfileIndex>();
-const colourNamesCache = new Map<string, ColourNames>();
+/** One read of the selected slicer's BBL filament profiles and colour table, for one inventory. */
+export interface BambuFilamentProfiles {
+  index: FilamentProfileIndex;
+  names: ColourNames;
+}
+type ProfileStamps = Map<string, string | undefined>;
+const profileCache = new Map<string, { directory: string; stamps: ProfileStamps; profiles: BambuFilamentProfiles }>();
 
-/** Bambu Studio's own colour names for its filaments, read once per slicer from its BBL profiles. */
-export function bambuColourNames(source: FilamentProfileSource): ColourNames {
-  const key = `${process.env.BAMBU_PROFILES_ROOT ?? ""}\n${source.slicerType ?? ""}\n${source.slicerPath ?? ""}`;
-  let names = colourNamesCache.get(key);
-  if (!names) {
-    let dir: string | undefined;
-    try {
-      dir = path.join(detectProfilesRoot(source.slicerPath, source.slicerType === "bambustudio" ? "bambustudio" : "orcaslicer"), "BBL", "filament");
-    } catch { dir = undefined; }
-    names = loadColourNames(dir);
-    // A slicer installed later still names its colours: only a table that loaded is kept.
-    if (names !== NO_COLOUR_NAMES) colourNamesCache.set(key, names);
-  }
-  return names;
+function profileStamp(file: string): string | undefined {
+  try {
+    const stat = fs.statSync(file, { bigint: true });
+    return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+  } catch { return undefined; }
 }
 
-function listFilamentProfileJsonFiles(dir: string, visited = new Set<string>()): string[] {
+function filamentProfileDirectory(source: FilamentProfileSource): string | undefined {
+  try {
+    const slicerType = source.slicerType === "bambustudio" ? "bambustudio" : "orcaslicer";
+    return path.join(detectProfilesRoot(source.slicerPath, slicerType), "BBL", "filament");
+  } catch {
+    // Profile suggestions are optional; invalid slicer configuration must not hide AMS inventory.
+    return undefined;
+  }
+}
+
+/**
+ * The selected slicer's filament profiles and colour names. Checked once per inventory, never per tray: a changed
+ * directory covers added, removed or replaced presets (a Studio bundle replacement), and a changed file covers an
+ * in-place edit to a profile or the colour table. A slicer installed at a previously missing path is found on the next
+ * read, because only a tree that held profiles is cached.
+ */
+export function bambuFilamentProfiles(source: FilamentProfileSource): BambuFilamentProfiles {
+  const key = `${process.env.BAMBU_PROFILES_ROOT ?? ""}\n${source.slicerType ?? ""}\n${source.slicerPath ?? ""}`;
+  const directory = filamentProfileDirectory(source);
+  const cached = profileCache.get(key);
+  if (cached && cached.directory === directory &&
+      [...cached.stamps].every(([file, stamp]) => stamp !== undefined && profileStamp(file) === stamp)) return cached.profiles;
+  const stamps: ProfileStamps = new Map();
+  const files = directory ? listFilamentProfileJsonFiles(directory, stamps) : [];
+  for (const file of files) stamps.set(file, profileStamp(file));
+  const profiles = { index: buildFilamentProfileIndex(files), names: loadColourNames(directory) };
+  if (directory && files.length) profileCache.set(key, { directory, stamps, profiles });
+  else profileCache.delete(key);
+  return profiles;
+}
+
+/** Bambu Studio's own colour names for its filaments, from the selected slicer's BBL profiles. */
+export function bambuColourNames(source: FilamentProfileSource): ColourNames {
+  return bambuFilamentProfiles(source).names;
+}
+
+function resolvedProfiles(source: FilamentProfileSource | BambuFilamentProfiles): BambuFilamentProfiles {
+  return "index" in source && "names" in source ? source : bambuFilamentProfiles(source);
+}
+
+function listFilamentProfileJsonFiles(dir: string, stamps: ProfileStamps, visited = new Set<string>()): string[] {
+  stamps.set(dir, profileStamp(dir));
   let realDir: string;
   try {
     realDir = fs.realpathSync(dir);
@@ -160,14 +197,14 @@ function listFilamentProfileJsonFiles(dir: string, visited = new Set<string>()):
   for (const entry of entries) {
     const fullPath = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      files.push(...listFilamentProfileJsonFiles(fullPath, visited));
+      files.push(...listFilamentProfileJsonFiles(fullPath, stamps, visited));
     } else if (entry.isFile()) {
       if (entry.name.endsWith(".json")) files.push(fullPath);
     } else if (entry.isSymbolicLink()) {
       try {
         const stat = fs.statSync(fullPath);
         if (stat.isDirectory()) {
-          files.push(...listFilamentProfileJsonFiles(fullPath, visited));
+          files.push(...listFilamentProfileJsonFiles(fullPath, stamps, visited));
         } else if (stat.isFile() && entry.name.endsWith(".json")) {
           files.push(fullPath);
         }
@@ -240,23 +277,10 @@ function compareCompatibleProfiles(
   return a.name.localeCompare(b.name);
 }
 
-function buildFilamentProfileIndex(source: FilamentProfileSource): FilamentProfileIndex {
+function buildFilamentProfileIndex(profileFiles: string[]): FilamentProfileIndex {
   const byName = new Map<string, FilamentProfileEntry>();
   const baseNameByFilamentId = new Map<string, string>();
   const entriesByFilamentId = new Map<string, FilamentProfileEntry[]>();
-  let filamentProfileDir: string;
-  try {
-    const slicerType = source.slicerType === "bambustudio" ? "bambustudio" : "orcaslicer";
-    filamentProfileDir = path.join(detectProfilesRoot(source.slicerPath, slicerType), "BBL", "filament");
-  } catch {
-    // Profile suggestions are optional; invalid slicer configuration must not hide AMS inventory.
-    return { byName, baseNameByFilamentId, entriesByFilamentId };
-  }
-
-  const profileFiles = listFilamentProfileJsonFiles(filamentProfileDir);
-  if (profileFiles.length === 0) {
-    return { byName, baseNameByFilamentId, entriesByFilamentId };
-  }
 
   for (const filePath of profileFiles) {
     try {
@@ -320,27 +344,16 @@ function buildFilamentProfileIndex(source: FilamentProfileSource): FilamentProfi
   return { byName, baseNameByFilamentId, entriesByFilamentId };
 }
 
-function filamentProfileIndex(source: FilamentProfileSource): FilamentProfileIndex {
-  const key = `${process.env.BAMBU_PROFILES_ROOT ?? ""}\n${source.slicerType ?? ""}\n${source.slicerPath ?? ""}`;
-  let index = indexCache.get(key);
-  if (!index) {
-    index = buildFilamentProfileIndex(source);
-    indexCache.set(key, index);
-  }
-  return index;
-}
-
 export function clearBambuFilamentProfileCache(): void {
-  indexCache.clear();
+  profileCache.clear();
 }
 
 function resolveFilamentProfileCandidates(
   trayInfoIdx: string,
-  source: FilamentProfileSource,
+  index: FilamentProfileIndex,
   bambuModel?: string,
   nozzleDiameter?: string
 ): { baseName: string | null; paths: string[]; resolution: ProfileResolution } {
-  const index = filamentProfileIndex(source);
   const normalizedId = trayInfoIdx.trim();
   const baseName = index.baseNameByFilamentId.get(normalizedId) || null;
   if (!baseName) return { baseName: null, paths: [], resolution: "unresolved" };
@@ -427,13 +440,13 @@ export function normalizeRgbColor(color: string | null | undefined): string | nu
 function trayEntry(
   tray: any,
   ids: { amsId: number | null; trayId: number | null; slot: number | null; state: number; label?: string },
-  source: FilamentProfileSource,
+  profiles: BambuFilamentProfiles,
   bambuModel?: string,
   nozzleDiameter?: string
 ): PrinterFilamentTray {
   const trayInfoIdx = typeof tray?.tray_info_idx === "string" ? tray.tray_info_idx : null;
   const profileResolution = trayInfoIdx
-    ? resolveFilamentProfileCandidates(trayInfoIdx, source, bambuModel, nozzleDiameter)
+    ? resolveFilamentProfileCandidates(trayInfoIdx, profiles.index, bambuModel, nozzleDiameter)
     : { baseName: null, paths: [], resolution: "unresolved" as const };
   const matchConfidence =
     profileResolution.resolution === "exact-model-nozzle" ? "high" :
@@ -468,7 +481,7 @@ function trayEntry(
     display_name: displayParts.length > 0 ? displayParts.join(" ") : "empty/unknown",
     label: ids.label ?? (ids.amsId !== null && ids.trayId !== null ? bambuTrayLabel(ids.amsId, ids.trayId) : null),
     spool_name: trayType ? spoolName(traySubBrands || trayType,
-      trayInfoIdx && trayColor ? bambuColourNames(source).spool(trayInfoIdx, trayColor) : undefined) : null,
+      trayInfoIdx && trayColor ? profiles.names.spool(trayInfoIdx, trayColor) : undefined) : null,
     profile_candidates: profileResolution.paths,
   };
 }
@@ -476,13 +489,14 @@ function trayEntry(
 /** bambu-printer-mcp's inventory: AMS trays (absolute slot = ams_id * 4 + tray_id), summary and recommendation. */
 export function normalizePrinterFilamentInventory(
   status: any,
-  source: FilamentProfileSource,
+  source: FilamentProfileSource | BambuFilamentProfiles,
   bambuModel?: string,
   nozzleDiameter?: string
 ): PrinterFilamentInventory {
   const rawAms = status?.raw?.ams || status?.ams || {};
   const trayNow = parseIntegerOrNull(rawAms?.tray_now);
   const trays: PrinterFilamentTray[] = [];
+  const profiles = resolvedProfiles(source);
 
   const amsArray = Array.isArray(rawAms?.ams) ? rawAms.ams : [];
   for (const [amsIndex, amsUnit] of amsArray.entries()) {
@@ -492,7 +506,7 @@ export function normalizePrinterFilamentInventory(
       const trayId = parseIntegerOrNull(tray?.id) ?? trayIndex;
       const slot = amsId !== null && trayId !== null ? amsId * 4 + trayId : null;
       const state = parseIntegerOrNull(tray?.state) ?? 0;
-      trays.push(trayEntry(tray, { amsId, trayId, slot, state }, source, bambuModel, nozzleDiameter));
+      trays.push(trayEntry(tray, { amsId, trayId, slot, state }, profiles, bambuModel, nozzleDiameter));
     }
   }
 
@@ -548,7 +562,7 @@ export function normalizePrinterFilamentInventory(
  * mapping 254 for either report format. A spool is loaded once the printer
  * knows its type (tray_type), as Bambu Studio shows it.
  */
-export function externalSpools(status: any, source: FilamentProfileSource, bambuModel?: string, nozzleDiameter?: string): PrinterFilamentTray[] {
+export function externalSpools(status: any, source: FilamentProfileSource | BambuFilamentProfiles, bambuModel?: string, nozzleDiameter?: string): PrinterFilamentTray[] {
   const raw = status?.raw ?? status ?? {};
   const virtual: any[] = Array.isArray(raw?.vir_slot) ? raw.vir_slot : [];
   const dual = isDualNozzleModel(normalizeModel(status?.model) ?? bambuModel);
@@ -559,11 +573,12 @@ export function externalSpools(status: any, source: FilamentProfileSource, bambu
     .filter((slot) => [254, 255].includes(Number(slot?.id)))
     .map((slot) => ({ slot: dual ? Number(slot.id) : 254, tray: slot }));
   if (!dual && !virtual.length && raw?.vt_tray && typeof raw.vt_tray === "object") spools.push({ slot: 254, tray: raw.vt_tray });
+  const profiles = resolvedProfiles(source);
   return spools.map(({ slot, tray }) => {
     const known = typeof tray?.tray_type === "string" && tray.tray_type.trim() !== "";
     // Dual-nozzle printers: 255 feeds the right (main) nozzle and 254 the left.
     const label = !dual ? "External" : slot === 255 ? "Right external" : "Left external";
-    const entry = trayEntry(tray, { amsId: slot, trayId: 0, slot, state: known ? 1 : 0, label }, source, bambuModel, nozzleDiameter);
+    const entry = trayEntry(tray, { amsId: slot, trayId: 0, slot, state: known ? 1 : 0, label }, profiles, bambuModel, nozzleDiameter);
     return { ...entry, loaded: known };
   });
 }

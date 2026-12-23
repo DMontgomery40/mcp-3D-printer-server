@@ -3,6 +3,7 @@ import FormData from "form-data";
 import { isAxiosError } from "axios";
 import { GenericPrinterImplementation, type GenericPrinterState, type SnapshotCandidate, type CameraCandidate } from "./generic-base.js";
 import type { CounterpartProgress, FilamentSlot, PrinterIdentity } from "../counterpart/contract.js";
+import type { GenericDesignFacts } from "../counterpart/design-context.js";
 import { finiteNumber, nonEmptyText } from "../counterpart/contract.js";
 import { mapMoonraker } from "../counterpart/progress.js";
 
@@ -118,6 +119,19 @@ export class KlipperImplementation extends GenericPrinterImplementation {
       name: nonEmptyText(filament.name),
       source: "spoolman", spoolId,
     }];
+  }
+
+  /**
+   * The [extruder] section's nozzle_diameter from Klipper's parsed configuration (configfile.settings). Klipper has no
+   * build-volume setting: stepper position limits are axis travel, so no volume is reported.
+   * https://www.klipper3d.org/Status_Reference.html#configfile
+   */
+  async counterpartDesignFacts(host: string, port: string, apiKey: string): Promise<GenericDesignFacts> {
+    const data = (await this.apiClient.get(`http://${host}:${port}/printer/objects/query?configfile=settings`, this.authHeaders(apiKey))).data;
+    const settings = data?.result?.status?.configfile?.settings;
+    const nozzle = finiteNumber(settings?.extruder?.nozzle_diameter);
+    // A second extruder may carry another nozzle: one diameter is then not the printer's.
+    return nozzle !== undefined && nozzle > 0 && !settings?.extruder1 ? { nozzleDiameterMm: nozzle } : {};
   }
 
   async counterpartIdentity(host: string, port: string, apiKey: string): Promise<PrinterIdentity> {

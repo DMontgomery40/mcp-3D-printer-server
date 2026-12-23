@@ -114,12 +114,17 @@ export async function cadSandbox(
 ): Promise<{ command: string; args: string[] }> {
   if (platform === "darwin") {
     // Runtime system files remain readable, but personal data, IPC, network and process spawning do not.
-    const variants = (p: string) => [
-      p,
-      ...(/^\/(?:Users|private|Volumes)(?:\/|$)/.test(p)
-        ? ["/System/Volumes/Data" + p]
-        : []),
-    ];
+    // macOS returns /var/folders/... from temporary-directory APIs, but
+    // sandbox-exec checks its /private/var/... spelling. Keep read-only
+    // exclusions and job permissions in the same namespace. Do not follow
+    // arbitrary symlinks or grant access to the enclosing temp directory.
+    const variants = (p: string) => {
+      const local = /^\/(?:var|tmp)(?:\/|$)/.test(p) ? "/private" + p : p;
+      return [
+        p, ...(local === p ? [] : [local]),
+        ...(/^\/(?:Users|private|Volumes)(?:\/|$)/.test(local) ? ["/System/Volumes/Data" + local] : []),
+      ];
+    };
     const systemReads = [
       "/System/Library",
       "/System/Cryptexes",

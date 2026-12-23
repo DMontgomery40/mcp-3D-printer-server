@@ -13,6 +13,73 @@ const geometry = fileURLToPath(
 );
 
 test(
+  "batched orthographic rendering preserves depth order, shading and every edge across a batch boundary",
+  { skip: !python && "set CAD_RENDER_PYTHON or CAD_E2E_DATA_DIR to a CAD runtime" },
+  () => {
+    const result = spawnSync(python, ["-I", "-B", "-c", String.raw`
+import runpy
+import numpy as np
+from PIL import Image, ImageDraw
+
+draw_triangles = runpy.run_path(${JSON.stringify(geometry)})['_draw_triangles']
+rng = np.random.default_rng(19)
+count = 8213
+xy = rng.uniform(0, 245, (count, 1, 2)) + rng.uniform(0, 10, (count, 3, 2))
+shades = rng.uniform(0.4, 1, count)
+edges = rng.integers(0, 2, (count, 3)).astype(bool)
+order = np.argsort(rng.integers(0, 55, count), kind='stable')
+expected = Image.new('RGB', (256, 256))
+actual = expected.copy()
+draw = ImageDraw.Draw(expected)
+for i in order:
+    draw.polygon([tuple(point) for point in xy[i]], fill=tuple(int(channel * shades[i]) for channel in (79, 166, 186)))
+    for j in np.flatnonzero(edges[i]):
+        draw.line([tuple(xy[i, j]), tuple(xy[i, (j + 1) % 3])], fill=(27, 62, 70), width=2)
+draw_triangles(ImageDraw.Draw(actual), xy, shades, edges, order)
+assert actual.tobytes() == expected.tobytes()
+`], { encoding: "utf8", timeout: 60000 });
+    assert.equal(result.status, 0, result.stderr || String(result.error));
+  },
+);
+
+test(
+  "mesh-only CAD builds, 3MF export and independent inspection do not start the solid kernel",
+  { skip: !python && "set CAD_RENDER_PYTHON or CAD_E2E_DATA_DIR to a CAD runtime" },
+  () => {
+    const worker = fileURLToPath(new URL("../src/cad/worker.py", import.meta.url));
+    const result = spawnSync(python, ["-I", "-B", "-c", String.raw`
+import json, subprocess, sys, tempfile
+from pathlib import Path
+worker = ${JSON.stringify(worker)}
+# Block even a successful import. This also tests a fresh process for each stage.
+entry = "import runpy,sys; sys.modules['build123d']=None; sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')"
+with tempfile.TemporaryDirectory(prefix='cad-mesh-check-') as temp:
+    root = Path(temp)
+    script = root / 'box.py'
+    script.write_text("""import trimesh
+P = {}
+def build():
+    p = project_3mf()
+    p.add_part(trimesh.creation.box((12, 22, 3)), name='Base', filament=1, object='Kit')
+    return p
+""")
+    params = root / 'parameters.json'
+    params.write_text('{}')
+    request = root / 'request.json'
+    request.write_text(json.dumps(dict(output=temp, name='box', mode='mesh', script=str(script), parameters=str(params))))
+    for mode in ('build', 'inspect'):
+        out = subprocess.check_output([sys.executable, '-IB', '-c', entry, worker, mode, str(request)], cwd=temp)
+    result = json.loads(out)
+    assert result['valid'] and result['volume_mm3'] == 792 and result['solid_count'] == 1, result
+    assert result['checks']['step_valid'] is None and len(result['renders']) == 8
+    manifest = json.loads((root / 'box.project.json').read_text())
+    assert manifest['objects'][0]['parts'][0]['name'] == 'Base'
+`], { encoding: "utf8", timeout: 90000 });
+    assert.equal(result.status, 0, result.stderr || String(result.error));
+  },
+);
+
+test(
   "renders reveal recessed windows and visible edges without a triangle wireframe, and the perspective view is depth-correct",
   {
     skip:

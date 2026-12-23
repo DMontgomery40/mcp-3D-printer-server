@@ -678,7 +678,7 @@ export class BambuImplementation extends PrinterImplementation {
       const nozzles = nozzleTemperatures(data);
       // The rack is display data. It cannot validate a printable model or a feed.
       const model = reportDisplayModel(data, serial, MODEL_IDS);
-      const toolRack = model === "H3C" ? decodeToolRack(data) : undefined;
+      const toolRack = model === "H3C" ? decodeToolRack(data, "h3c") : model === "P3C" ? decodeToolRack(data, "p3c") : undefined;
       const chamber = packedTemperature(data.device?.ctc?.info?.temp);
       const signatureRequired = mqttSignatureRequired(data);
 

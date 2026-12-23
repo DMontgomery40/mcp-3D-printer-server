@@ -10,7 +10,8 @@ import {CAD_CAPABILITY,cadEnabled} from "../cad/contracts.js";
  * adapters supply firmware reads; this module turns them into the shared
  * results, detects capabilities, and fetches camera snapshots.
  */
-import { sliceCapabilities } from "../slicer/capabilities.js";
+import { sliceCapabilities, usesBambuCli } from "../slicer/capabilities.js";
+import { plateLayoutSupported } from "./make-3mf.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isAxiosError, type AxiosInstance } from "axios";
@@ -41,7 +42,10 @@ import { feedFromBambuReport, UNKNOWN_FEED, type PrinterFeed } from "../slicer/f
 import { statusOnlyPrinterName } from "../safety/status-only-models.js";
 import { SERIAL_MODELS } from "../safety/printer-state.js";
 import { modelFromSerial } from "./discovery.js";
+import { bambuDesignContext, configuredHeaterLimits, genericDesignContext, type DesignContext } from "./design-context.js";
+import { genericCeilings } from "../safety/gcode-thermal.js";
 import {
+  bambuFilamentProfiles,
   counterpartSlots,
   externalSpools,
   normalizePrinterFilamentInventory,
@@ -116,6 +120,24 @@ const BAMBU_MODEL_NAMES = new Map(Object.values(SERIAL_MODELS).map((name) => [no
 export function bambuDisplayName(model: string | undefined, serial: string | undefined): string | undefined {
   const name = statusOnlyPrinterName(serial, model) ?? BAMBU_MODEL_NAMES.get(modelFromSerial(serial) ?? normalizeModel(model));
   return name ? `Bambu Lab ${name}` : undefined;
+}
+
+/** A design pass reads the printer for at most this long (scan-to-make waits 3.5 s for the whole tool). */
+function designLiveMs(): number {
+  const raw = Number(process.env.DESIGN_CONTEXT_LIVE_MS?.trim() || 3000);
+  return Number.isFinite(raw) && raw >= 0 && raw <= 60_000 ? raw : 3000;
+}
+/** A Bambu report older than this is no longer the printer's current inventory. */
+const DESIGN_FRESH_MS = 30_000;
+
+function bounded<T>(work: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    // Cleared when the read settles, so it never holds the process open on its own.
+    timer = setTimeout(() => reject(new Error("The printer did not answer in time.")), designLiveMs());
+  });
+  work.catch(() => undefined);
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
 }
 
 export class CounterpartService {
@@ -245,6 +267,55 @@ export class CounterpartService {
     return this.configuredPrinterInfo(target);
   }
 
+  /**
+   * counterpart_design_context: configured limits always, plus what the printer reports now when `configuredOnly` is
+   * false. Each live read is bounded (DESIGN_CONTEXT_LIVE_MS), so a design pass never waits on an unreachable
+   * printer; a failed, late, stale or mismatched read leaves the inventory unknown. Never authorizes printing.
+   */
+  async designContext(target: PrinterTarget, configuredOnly = false): Promise<DesignContext> {
+    const generic = this.generic(target);
+    return generic ? this.genericDesignContext(generic, target, configuredOnly) : this.bambuDesignContext(target, configuredOnly);
+  }
+
+  private async bambuDesignContext(target: PrinterTarget, configuredOnly: boolean): Promise<DesignContext> {
+    const [serial, token] = target.apiKey.split(":");
+    const statusOnly = statusOnlyPrinterName(serial, target.bambuModel);
+    // counterpart_printer_info's model, so a client can compare the two.
+    const model = statusOnly ?? (target.bambuModel || modelFromSerial(serial) || undefined);
+    const configured = bambuDesignContext(model);
+    // A status-only printer has no printable limits or feeds here: name it and stop.
+    if (statusOnly || configuredOnly || !target.host || !serial || !token) return configured;
+    try {
+      const status = await bounded(this.bambu(target).getSafetyStatus(target.host, serial, token));
+      const seen = checkedSpoolModel(status, model);
+      const receivedAt = status?.observation?.receivedAt;
+      const now = Date.now();
+      if (status?.connected === false || status?.observation?.source !== "mqtt" || !Number.isSafeInteger(receivedAt) ||
+          receivedAt > now || now - receivedAt > DESIGN_FRESH_MS) return configured;
+      const profiles = bambuFilamentProfiles(this.bambuProfileSource());
+      const { trays } = normalizePrinterFilamentInventory(status, profiles, seen);
+      trays.push(...externalSpools(status, profiles, seen));
+      return bambuDesignContext(model ?? seen, { raw: status.raw ?? {}, receivedAt, trays });
+    } catch {
+      return configured; // offline design keeps the configured limits and an unknown inventory
+    }
+  }
+
+  private async genericDesignContext(generic: GenericPrinterImplementation, target: PrinterTarget, configuredOnly: boolean): Promise<DesignContext> {
+    const maxC = configuredHeaterLimits(process.env, genericCeilings);
+    if (configuredOnly) return genericDesignContext({ maxC });
+    const { host, port, apiKey } = target;
+    const [identity, facts, slots] = await Promise.allSettled([
+      bounded(generic.counterpartIdentity(host, port, apiKey)),
+      bounded(generic.counterpartDesignFacts(host, port, apiKey)),
+      bounded(generic.counterpartFilaments(host, port, apiKey)),
+    ]);
+    const value = <T>(result: PromiseSettledResult<T>): T | undefined => result.status === "fulfilled" ? result.value : undefined;
+    return genericDesignContext({
+      maxC, observedAt: Date.now(), model: value(identity)?.model, facts: value(facts), slots: value(slots),
+    });
+  }
+
   /** Keep offline and connected replies on the same capability contract. */
   private bambuInfo(model: string | undefined, serial: string | undefined): {identity: PrinterIdentity; capabilities: CounterpartCapabilities} {
     const statusOnly = statusOnlyPrinterName(serial, model);
@@ -258,6 +329,9 @@ export class CounterpartService {
         print3mf: !statusOnly, gcode: !statusOnly,
         slicing: statusOnly ? {supports: false, copies: false, orient: false}
           : sliceCapabilities(this.bambuProfileSource().slicerType ?? "bambustudio", true),
+        // Only a printable model with a known plate area, sliced through the Bambu-compatible CLI.
+        ...(!statusOnly && plateLayoutSupported(model) && usesBambuCli(this.bambuProfileSource().slicerType ?? "bambustudio", true)
+          ? {plateLayout: true} : {}),
       },
     };
   }
@@ -365,6 +439,8 @@ export class CounterpartService {
   async bambuFilaments(target: PrinterTarget, options: BambuFilamentOptions = {}): Promise<PrinterFilamentInventory & { slots: FilamentSlot[] }> {
     const bambu = this.bambu(target);
     const source = this.bambuProfileSource();
+    // Resolve the selected slicer's profiles once per inventory, so a changed profile tree is seen on the next read.
+    const profiles = bambuFilamentProfiles(source);
     const read = async () => {
       const status = options.freshSpools
         ? await bambu.getFreshFilamentStatus(target.host, target.apiKey)
@@ -373,14 +449,14 @@ export class CounterpartService {
       const name = statusOnlyPrinterName(target.apiKey.split(":")[0], status?.model);
       if (name) throw new Error(`Bambu Lab ${name} feeds are unavailable for slicing. Check get_printer_status for the printer's report.`);
       const model = options.freshSpools ? checkedSpoolModel(status, options.bambuModel) : options.bambuModel;
-      return { status, model, inventory: normalizePrinterFilamentInventory(status, source, model, options.nozzleDiameter) };
+      return { status, model, inventory: normalizePrinterFilamentInventory(status, profiles, model, options.nozzleDiameter) };
     };
     let { status, model, inventory } = await read();
     if (inventory.trays.length === 0) {
       await new Promise((resolve) => setTimeout(resolve, 1500));
       ({ status, model, inventory } = await read());
     }
-    const external = externalSpools(status, source, model, options.nozzleDiameter);
+    const external = externalSpools(status, profiles, model, options.nozzleDiameter);
     return { slots: counterpartSlots(inventory, external), ...inventory };
   }
 
