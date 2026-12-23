@@ -283,7 +283,7 @@ export class STLManipulator extends EventEmitter {
         { slicerType: 'orcaslicer' });
     }
     const merged = path.join(outputDir, `process-overrides-${path.basename(profiles.settingsProfiles[index])}`);
-    fs.writeFileSync(merged, JSON.stringify(mergeProcessKeys(parsed[index], keys), null, 2));
+    fs.writeFileSync(merged, JSON.stringify(mergeProcessKeys(parsed[index], keys, "orcaslicer"), null, 2));
     const settingsProfiles = [...profiles.settingsProfiles];
     settingsProfiles[index] = merged;
     return { ...profiles, settingsProfiles };

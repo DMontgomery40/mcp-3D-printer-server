@@ -536,7 +536,7 @@ export class BambuCliProfilePreparer {
       if (processPath) {
         bundle.settingsArg = [
           machinePath,
-          this.writeTempJson(outputBase, "process_overrides", mergeProcessKeys(this.readJsonFile(processPath), options.processOverrides)),
+          this.writeTempJson(outputBase, "process_overrides", mergeProcessKeys(this.readJsonFile(processPath), options.processOverrides, slicerType)),
           ...rest,
         ].join(";");
       }
