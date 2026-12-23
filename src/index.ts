@@ -3104,9 +3104,12 @@ class ThreeDPrinterMCPServer {
           case "counterpart_propose_filaments": {
             const single = args?.single !== undefined ? readSingleSpoolRequest(args) : undefined;
             const bambu = type.toLowerCase() === "bambu";
+            const proposalModel = bambu ? optionalBambuModelHint(args?.bambu_model, bambuSerial, configuredModel) : undefined;
+            // A multi-colour choice needs the same fresh source as a single spool.
+            // Never resolve a choice against the cached display report.
             const inventory = await this.counterpart.filaments(target, bambu ? {
-              freshSpools: args?.single !== undefined,
-              bambuModel: optionalBambuModelHint(args?.bambu_model, bambuSerial, configuredModel),
+              freshSpools: true,
+              bambuModel: proposalModel,
               nozzleDiameter: String(args?.nozzle_diameter || DEFAULT_NOZZLE_DIAMETER),
             } : {});
             const trays: ProposalTray[] = inventory.slots.flatMap(slot => {
@@ -3122,7 +3125,7 @@ class ThreeDPrinterMCPServer {
               && !inventory.slots.some(slot => slot.material?.trim())
               ? await resolveFilamentProfile(single.preferredMaterial, defaultFilamentProfileContext())
               : undefined;
-            const proposal = proposeFilaments({ trays, single: args?.single, currentSlot: inventory.current_source === "external" ? 254 : inventory.current_slot ?? undefined,
+            const proposal = proposeFilaments({ trays, single: args?.single, ...(proposalModel ? { printerModel: proposalModel } : {}), currentSlot: inventory.current_source === "external" ? 254 : inventory.current_slot ?? undefined,
               ...(!bambu ? {fixedFeeds: inventory.slots, preferredProfile} : {}), filaments: Array.isArray(args?.filaments) ? args.filaments : [],
               ...(Array.isArray(args?.painted) ? { painted: args.painted } : {}), ...(Array.isArray(args?.chosen) ? { chosen: args.chosen } : {}),
               sliced: args?.sliced === true, // Colour words ("White") come from Bambu Studio's colour table whatever the printer.

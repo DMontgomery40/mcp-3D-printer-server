@@ -5,7 +5,7 @@
  * renders the result instead of re-deriving it. Pure: the server supplies the live trays.
  */
 import fs from "node:fs";
-import { proposeSingleSpool, SINGLE_INPUT, SINGLE_OUTPUT, type SingleDecision, type SingleSpoolContext } from "./single-spool.js";
+import { missingProfilesMessage, proposeSingleSpool, SINGLE_INPUT, SINGLE_OUTPUT, type SingleDecision, type SingleSpoolContext } from "./single-spool.js";
 import path from "node:path";
 import { COUNTERPART_CONTRACT } from "./contract.js";
 
@@ -230,7 +230,12 @@ export function proposeFilaments(input: SingleSpoolContext & {
     }
   } else {
     const missing = matches.findIndex(match => !match);
-    if (!menu.length) { problems.push({ code: "nothing-loaded", message: "No filament is loaded. Load a spool in the AMS, then try again." }); return result(proposal); }
+    if (!menu.length) {
+      // Loaded spools without a single matching preset point at the slicer, not the AMS.
+      problems.push(live.length ? { code: "no-profile", message: missingProfilesMessage(input.printerModel) }
+        : { code: "nothing-loaded", message: "No filament is loaded. Load a spool in the AMS, then try again." });
+      return result(proposal);
+    }
     if (missing >= 0) {
       const filament = input.filaments[missing]!;
       const elsewhere = sliced && filament.material && live.some(tray => materialOf(tray.material) === materialOf(filament.material));

@@ -42,6 +42,7 @@ import { statusOnlyPrinterName } from "../safety/status-only-models.js";
 import { SERIAL_MODELS } from "../safety/printer-state.js";
 import { modelFromSerial } from "./discovery.js";
 import {
+  bambuFilamentProfiles,
   counterpartSlots,
   externalSpools,
   normalizePrinterFilamentInventory,
@@ -365,6 +366,8 @@ export class CounterpartService {
   async bambuFilaments(target: PrinterTarget, options: BambuFilamentOptions = {}): Promise<PrinterFilamentInventory & { slots: FilamentSlot[] }> {
     const bambu = this.bambu(target);
     const source = this.bambuProfileSource();
+    // Resolve the selected slicer's profiles once per inventory, so a changed profile tree is seen on the next read.
+    const profiles = bambuFilamentProfiles(source);
     const read = async () => {
       const status = options.freshSpools
         ? await bambu.getFreshFilamentStatus(target.host, target.apiKey)
@@ -373,14 +376,14 @@ export class CounterpartService {
       const name = statusOnlyPrinterName(target.apiKey.split(":")[0], status?.model);
       if (name) throw new Error(`Bambu Lab ${name} feeds are unavailable for slicing. Check get_printer_status for the printer's report.`);
       const model = options.freshSpools ? checkedSpoolModel(status, options.bambuModel) : options.bambuModel;
-      return { status, model, inventory: normalizePrinterFilamentInventory(status, source, model, options.nozzleDiameter) };
+      return { status, model, inventory: normalizePrinterFilamentInventory(status, profiles, model, options.nozzleDiameter) };
     };
     let { status, model, inventory } = await read();
     if (inventory.trays.length === 0) {
       await new Promise((resolve) => setTimeout(resolve, 1500));
       ({ status, model, inventory } = await read());
     }
-    const external = externalSpools(status, source, model, options.nozzleDiameter);
+    const external = externalSpools(status, profiles, model, options.nozzleDiameter);
     return { slots: counterpartSlots(inventory, external), ...inventory };
   }
 

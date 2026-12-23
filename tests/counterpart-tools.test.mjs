@@ -636,6 +636,41 @@ test("Bambu progress reads Studio 2.9 text by printer, keeps warnings visible an
   }
 });
 
+test("Bambu progress reads missing HMS text from the selected Studio installation before its first GUI launch", async (t) => {
+  // Fixture text, not Bambu's. A CLI-only Studio ships its own hms tables beside its profiles.
+  const root = await trackedMkdtemp(path.join(os.tmpdir(), "studio-bundled-hms-"));
+  const resources = path.join(root, "BambuStudio.app", "Contents", "Resources");
+  await fs.mkdir(path.join(resources, "hms"), { recursive: true });
+  await fs.mkdir(path.join(resources, "profiles", "BBL", "machine"), { recursive: true });
+  const table = text => JSON.stringify({ data: { device_hms: { en: [{ ecode: "050002000003000C", intro: text }] } } });
+  await fs.writeFile(path.join(resources, "hms", "hms_en_22E.json"), table("Fixture: bundled table text."));
+  await fs.writeFile(path.join(resources, "hms", "hms_en_31B.json"), table("Other model."));
+  const env = { BAMBU_STUDIO_CONFIG: path.join(root, "never-opened", "BambuStudio.conf"),
+    SLICER_TYPE: "bambustudio", SLICER_PATH: path.join(resources, "..", "MacOS", "BambuStudio"), BAMBU_PROFILES_ROOT: "" };
+  for (const [key, value] of Object.entries(env)) {
+    const previous = process.env[key];
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+    process.env[key] = value;
+  }
+  const { BambuImplementation } = await import("../dist/printers/bambu.js");
+  const bambu = new BambuImplementation();
+  bambu.flightRecords.sample = async () => {};
+  bambu.getStatus = async () => ({ connected: true, raw: { gcode_state: "RUNNING", hms: [{ attr: 0x05000200, code: 0x0003000C }] } });
+  const service = new CounterpartService(() => bambu, axios.create(), { name: "test", version: "0" });
+  const read = async () => (await service.printProgress({ type: "bambu", host: "192.0.2.1", port: "8883", apiKey: "22ETEST:test" })).problems[0];
+  assert.equal((await read()).message, "Fixture: bundled table text.");
+  // Empty text never borrows another model's message, and another slicer type never reads Studio's tree.
+  await fs.writeFile(path.join(resources, "hms", "hms_en_22E.json"), table(""));
+  assert.equal((await read()).message, "HMS 0500_0200_0003_000C");
+  await fs.writeFile(path.join(resources, "hms", "hms_en_22E.json"), table("Fixture: bundled table text."));
+  process.env.SLICER_TYPE = "orcaslicer";
+  assert.equal((await read()).message, "HMS 0500_0200_0003_000C");
+  // A selected path without a profile tree is ignored, not an error.
+  process.env.SLICER_TYPE = "bambustudio";
+  process.env.SLICER_PATH = path.join(root, "missing", "bambu-studio");
+  assert.equal((await read()).message, "HMS 0500_0200_0003_000C");
+});
+
 test("configuration-only printer info skips the network, even when a printer is reachable (#815)", async t => {
   const printer = await mock(t, [["/api/v1/info", 200, { name: "MK4", serial: "SN123" }]]);
   const { client } = await server(t, { PRINTER_TYPE: "prusa", PRINTER_PORT: printer.port });

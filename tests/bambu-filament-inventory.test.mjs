@@ -9,7 +9,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "./support/stdio.mjs";
 
 // Ported from bambu-printer-mcp tests/filament-inventory.test.mjs. The printer
-// report is a fixture (BambuImplementation.getStatus is replaced before the
+// report is a fixture (BambuImplementation.getStatus and getSafetyStatus are replaced before the
 // server starts); profiles come from a fixture slicer tree. No printer is contacted.
 const serverEntry = fileURLToPath(new URL("../dist/index.js", import.meta.url));
 const printerModule = new URL("../dist/printers/bambu.js", import.meta.url).href;
@@ -52,10 +52,16 @@ async function inventoryFixture(t, { binary, profiles, slicerType = "bambustudio
     await fs.rm(filamentDir, { recursive: true });
     await fs.writeFile(filamentDir, "not a profile directory");
   }
+  // Proposals and design passes must read a fresh report: the cached display report throws for them.
+  const report = JSON.stringify({ ...status, raw: { ...status.raw, ...(status.ams ? { ams: status.ams } : {}) } });
   const preload = `
     import { BambuImplementation } from ${JSON.stringify(printerModule)};
-    BambuImplementation.prototype.getStatus = async () => (${JSON.stringify({ ...status, raw: { ...status.raw, ams: status.ams } })});
+    BambuImplementation.prototype.getSafetyStatus = async () => (${report});
+    BambuImplementation.prototype.getStatus = ${tool === "counterpart_propose_filaments" || tool === "counterpart_design_context"
+      ? 'async () => { throw new Error("display reports are stale"); }'
+      : "BambuImplementation.prototype.getSafetyStatus"};
   `;
+  const selectedRoot = missing ? path.join(root, "missing-profiles") : profilesRoot;
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: ["--import", `data:text/javascript;base64,${Buffer.from(preload).toString("base64")}`, serverEntry],
@@ -65,14 +71,19 @@ async function inventoryFixture(t, { binary, profiles, slicerType = "bambustudio
       MCP_TRANSPORT: "stdio", PRINTER_TYPE: "bambu", PRINTER_HOST: "127.0.0.1",
       BAMBU_SERIAL: "TEST_SERIAL", BAMBU_TOKEN: "TEST_TOKEN", BAMBU_MODEL: bambuModel,
       SLICER_TYPE: slicerType, SLICER_PATH: executable,
-      BAMBU_PROFILES_ROOT: missing ? path.join(root, "missing-profiles") : override ? profilesRoot : "",
+      BAMBU_PROFILES_ROOT: missing || override ? selectedRoot : "",
     },
     stderr: "pipe",
   });
   await client.connect(transport);
-  const result = await client.callTool({ name: tool, arguments: args });
-  assert.notEqual(result.isError, true, result.content?.[0]?.text);
-  return { inventory: result.structuredContent, text: JSON.parse(result.content[0].text), expectedProfile };
+  const read = async () => {
+    const result = await client.callTool({ name: tool, arguments: args });
+    assert.notEqual(result.isError, true, result.content?.[0]?.text);
+    return result;
+  };
+  const result = await read();
+  return { inventory: result.structuredContent, text: JSON.parse(result.content[0].text), expectedProfile,
+    read: async () => (await read()).structuredContent, client, filamentDir, profilesRoot, selectedRoot };
 }
 
 for (const [name, options] of [
@@ -177,11 +188,74 @@ test("counterpart_propose_filaments never offers a sliced file's colours on a du
     connected: true, model: "H2D", status: "IDLE", ams: { ams: [] },
     raw: { vir_slot: [{ id: "255", tray_type: "PLA", tray_info_idx: "GFL99", tray_color: "FFFFFFFF" }, { id: "254", tray_type: "PLA", tray_info_idx: "GFL99", tray_color: "000000FF" }] },
   };
-  const { inventory: proposal } = await inventoryFixture(t, { binary: "Bambu Studio/bambu-studio.exe", profiles: "Bambu Studio/resources/profiles", status,
+  const { inventory: proposal } = await inventoryFixture(t, { binary: "Bambu Studio/bambu-studio.exe", profiles: "Bambu Studio/resources/profiles", status, bambuModel: "h2d",
     tool: "counterpart_propose_filaments", args: { sliced: true, filaments: [{ index: 1, colour: "#FFFFFF", material: "PLA" }] } });
   assert.deepEqual(proposal.trays.map(tray => [tray.slot, tray.label]), [[255, "Right external"], [254, "Left external"]]);
   assert.equal(proposal.mapping, undefined);
   assert.deepEqual(proposal.problems.map(problem => problem.code), ["external-nozzle-unverified"]);
+});
+
+test("a multi-colour proposal reads a fresh report and names the printer that needs slicer profiles", async t => {
+  const status = {
+    connected: true, model: "P1S", status: "IDLE",
+    ams: { ams: [{ id: "0", tray: [{ id: "0", state: 11, tray_info_idx: "GFA16", tray_type: "PLA", tray_sub_brands: "PLA Wood", tray_color: "995F11FF" },
+      { id: "1", state: 11, tray_info_idx: "GFA16", tray_type: "PLA", tray_sub_brands: "PLA Wood", tray_color: "3F231CFF" }] }] },
+  };
+  const filaments = [{ index: 1, colour: "#995F11", material: "PLA" }, { index: 2, colour: "#3F231C", material: "PLA" }];
+  const extraFiles = {
+    "Bambu PLA Wood @base.json": { name: "Bambu PLA Wood @base", filament_id: "GFA16", instantiation: "false" },
+    "Bambu PLA Wood @BBL X1C.json": { name: "Bambu PLA Wood @BBL X1C", inherits: "Bambu PLA Wood @base", compatible_printers: ["Bambu Lab P1S 0.4 nozzle"] },
+  };
+  const { inventory, read, profilesRoot, selectedRoot } = await inventoryFixture(t, {
+    binary: "bin/bambu-studio", profiles: "staged", missing: true, status, extraFiles,
+    colourCodes: [{ fila_id: "GFA16", fila_color: ["#995F11FF"], fila_color_name: { en: "Clay Brown" } }],
+    tool: "counterpart_propose_filaments", args: { filaments },
+  });
+  assert.equal(inventory.problems[0].code, "no-profile");
+  assert.match(inventory.problems[0].message, /loaded spools.*profiles for P1S/);
+  assert.equal(inventory.mapping, undefined);
+  // The same running server finds the profiles once Studio is installed at the selected path.
+  await fs.rename(profilesRoot, selectedRoot);
+  const installed = await read();
+  assert.deepEqual(installed.problems, []);
+  assert.deepEqual(installed.mapping, [{ index: 1, slot: 0 }, { index: 2, slot: 1 }]);
+  assert.equal(installed.trays[0].name, "Clay Brown PLA Wood");
+  assert.equal(await fs.realpath(installed.trays[0].profile), await fs.realpath(path.join(selectedRoot, "BBL", "filament", "Bambu PLA Wood @BBL X1C.json")));
+});
+
+test("a single-spool proposal with loaded spools but no matching preset names the printer that needs slicer profiles", async t => {
+  const { inventory } = await inventoryFixture(t, {
+    binary: "bin/bambu-studio", profiles: "staged", missing: true,
+    tool: "counterpart_propose_filaments", args: { filaments: [], single: {} },
+  });
+  assert.equal(inventory.problems[0].code, "no-profile");
+  assert.match(inventory.problems[0].message, /loaded spools.*profiles for P1S/);
+  assert.equal(inventory.single.note, inventory.problems[0].message);
+});
+
+test("a running MCP drops stale profile matches and colour names when Studio replaces its tree", async t => {
+  const colours = en => [{ fila_id: "GFL99", fila_color: ["#FFFFFFFF"], fila_color_name: { en } }];
+  const { inventory, read, filamentDir } = await inventoryFixture(t, {
+    binary: "BambuStudio.app/Contents/MacOS/BambuStudio", profiles: "BambuStudio.app/Contents/Resources/profiles",
+    colourCodes: colours("White"),
+  });
+  assert.equal(inventory.summary.resolved_profile_slots, 1);
+  assert.equal(inventory.trays[0].spool_name, "White PLA");
+  // A bundle replacement: the old tree moves aside and a new one appears at the same path.
+  await fs.rename(filamentDir, filamentDir + ".old");
+  await fs.mkdir(path.join(filamentDir, "Vendor"), { recursive: true });
+  await fs.writeFile(path.join(filamentDir, "filaments_color_codes.json"), JSON.stringify({ data: colours("Jade White") }));
+  const leaf = path.join(filamentDir, "Vendor", "PLA.json");
+  const preset = printer => JSON.stringify({ name: "Vendor PLA", filament_id: "GFL99", compatible_printers: [printer] });
+  await fs.writeFile(leaf, preset("Bambu Lab X1 Carbon 0.4 nozzle"));
+  const replaced = await read();
+  assert.equal(replaced.trays[0].resolved_profile_path, null);
+  assert.equal(replaced.trays[0].spool_name, "Jade White PLA");
+  // An in-place edit to one profile, then its removal.
+  await fs.writeFile(leaf, preset("Bambu Lab P1S 0.4 nozzle") + "\n");
+  assert.equal(await fs.realpath((await read()).trays[0].resolved_profile_path), await fs.realpath(leaf));
+  await fs.unlink(leaf);
+  assert.equal((await read()).trays[0].resolved_profile_path, null);
 });
 
 test("Bambu filament inventory resolves P1S shared X1C/nozzle profiles via compatible_printers instead of uninstantiable @base (bambu-printer-mcp#198)", async t => {
