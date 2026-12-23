@@ -5,6 +5,7 @@
  * renders the result instead of re-deriving it. Pure: the server supplies the live trays.
  */
 import fs from "node:fs";
+import { splitSpools, UNAVAILABLE_SPOOLS_OUTPUT, type UnavailableSpool } from "./unavailable-spools.js";
 import { missingProfilesMessage, proposeSingleSpool, SINGLE_INPUT, SINGLE_OUTPUT, type SingleDecision, type SingleSpoolContext } from "./single-spool.js";
 import path from "node:path";
 import { COUNTERPART_CONTRACT } from "./contract.js";
@@ -14,6 +15,9 @@ export type ProposalTray = {
   slot: number; label: string; name: string; colour: string; material: string; filamentId: string; feed: string;
   /** This server can slice with it (a filament profile is resolved for it). */
   sliceable: boolean;
+  /** A reason supplied by a hardware check applies even to pre-sliced files. */
+  nozzleIssue?: string;
+  nozzleIssueCode?: string;
   /** The resolved slicer filament profile (absolute path), the one slice_stl takes in load_filaments. */
   profile?: string;
 };
@@ -33,6 +37,7 @@ export type FilamentProposal = {
   contract: typeof COUNTERPART_CONTRACT;
   /** The spools a person may choose from: every loaded one for a sliced file, the sliceable ones otherwise. */
   trays: ProposalTray[];
+  unavailable?: UnavailableSpool[];
   proposal: ProposalRow[];
   /** Every filament slot (parts and painted) to its spool, when the proposal or the person's choice is printable. */
   mapping?: Array<{ index: number; slot: number }>;
@@ -165,10 +170,21 @@ export function proposeFilaments(input: SingleSpoolContext & {
   const names = input.names ?? NO_COLOUR_NAMES;
   const sliced = !!input.sliced;
   const live = input.trays;
-  const menu = sliced ? live : live.filter(tray => tray.sliceable);
+  const { trays: menu, unavailable } = splitSpools(live, tray => sliced || tray.sliceable, input.incomplete);
+  // Both named parts and painted regions can depend on a spool whose identity or feed is incomplete.
+  function unavailableMaterial({material, index}: ProposalFilament, feed?: string): ProposalProblem | undefined {
+    const compatible = (tray: {feed: string; material?: string}) => (!feed || tray.feed === feed) &&
+      (!material || materialOf(tray.material) === materialOf(material));
+    if (menu.some(compatible)) return;
+    const blocked = live.find(tray => tray.nozzleIssue && compatible(tray));
+    if (blocked) return {code: blocked.nozzleIssueCode ?? "nozzle-mismatch", index, message: blocked.nozzleIssue!};
+    const partial = material && input.incomplete?.find(compatible);
+    const row = partial && unavailable.find(t => t.slot === partial.slot);
+    if (row) return {code: "spool-unidentified", index, message: `${row.label} · ${row.reason}`};
+  }
   const problems: ProposalProblem[] = [];
   const result = (proposal: ProposalRow[], mapping?: Array<{ index: number; slot: number }>): FilamentProposal =>
-    ({ contract: COUNTERPART_CONTRACT, trays: menu, proposal, ...(mapping && !problems.length ? { mapping } : {}), problems });
+    ({ contract: COUNTERPART_CONTRACT, trays: menu, ...(unavailable.length ? { unavailable } : {}), proposal, ...(mapping && !problems.length ? { mapping } : {}), problems });
   const describe = (tray: ProposalTray) => `${tray.label} ${tray.name}`;
   const colourWords = (colour: string) => names.colour(colour) ?? colour.toUpperCase();
 
@@ -191,7 +207,9 @@ export function proposeFilaments(input: SingleSpoolContext & {
       const words = colourWords(filament.colour!);
       const loaded = menu.find(item => item.slot !== tray.slot && colourDistance(item.colour, filament.colour!) <= SAME_COLOUR);
       const wanted = materialOf(filament.material);
-      row.note = !loaded ? `${words} isn’t loaded. Closest loaded: ${describe(tray)}.`
+      const blocked = unavailable.find(item => item.colour && colourDistance(item.colour, filament.colour!) <= SAME_COLOUR);
+      row.note = !loaded && blocked ? `${words} is loaded on ${blocked.label}, but that spool can’t be used now. Closest available: ${describe(tray)}.`
+        : !loaded ? `${words} isn’t loaded. Closest loaded: ${describe(tray)}.`
         : loaded.feed !== tray.feed ? `${words} is loaded on ${loaded.label}, but one print feeds from one source. Closest here: ${describe(tray)}.`
         : wanted && materialOf(loaded.material) !== wanted ? `${words} is loaded on ${loaded.label} in ${loaded.material}, not ${filament.material}. Closest in ${filament.material}: ${describe(tray)}.`
         : `${words} is on ${loaded.label}, which another colour of this model already prints from. Closest other spool: ${describe(tray)}.`;
@@ -219,7 +237,8 @@ export function proposeFilaments(input: SingleSpoolContext & {
       }
       if (sliced && filament.material && materialOf(tray.material) !== materialOf(filament.material))
         problems.push({ code: "sliced-material", index: filament.index, message: `“${partName(filament)}” was sliced for ${filament.material}, so it can only print from a ${filament.material} spool. Choose one, or share the designer’s editable 3MF to change material.` });
-      if (!sliced && !tray.sliceable)
+      if (tray.nozzleIssue) problems.push({ code: tray.nozzleIssueCode ?? "nozzle-mismatch", index: filament.index, message: tray.nozzleIssue });
+      else if (!sliced && !tray.sliceable)
         problems.push({ code: "no-profile", index: filament.index, message: `The ${tray.material} spool you chose has no slicing profile on this computer. Choose another spool.` });
       chosen.push(tray);
     }
@@ -230,9 +249,17 @@ export function proposeFilaments(input: SingleSpoolContext & {
     }
   } else {
     const missing = matches.findIndex(match => !match);
-    if (!menu.length) {
-      // Loaded spools without a single matching preset point at the slicer, not the AMS.
+    if (sliced && missing >= 0) {
+      const issue = unavailableMaterial(input.filaments[missing]!);
+      if (issue) {
+        problems.push(issue);
+        return result(proposal);
+      }
+    }
+    // A pre-sliced file needs no local profile: with every tool blocked, what is missing is its material (below).
+    if (!menu.length && !(sliced && live.length)) {
       problems.push(live.length ? { code: "no-profile", message: missingProfilesMessage(input.printerModel) }
+        : input.incomplete?.length ? { code: "spool-unidentified", message: "A spool is loaded, but the printer hasn’t reported all its details. Let it finish reading the spool or set the filament in Bambu Studio, then try again." }
         : { code: "nothing-loaded", message: "No filament is loaded. Load a spool in the AMS, then try again." });
       return result(proposal);
     }
@@ -241,6 +268,8 @@ export function proposeFilaments(input: SingleSpoolContext & {
       const elsewhere = sliced && filament.material && live.some(tray => materialOf(tray.material) === materialOf(filament.material));
       problems.push({ code: elsewhere ? "material-on-another-feed" : "material-not-loaded", index: filament.index, message: elsewhere
         ? `“${partName(filament)}” needs ${filament.material}, but one print feeds from one source and no single source holds every colour’s material. Load the spools on one source, then try again.`
+        : sliced && filament.material && input.incomplete?.some(spool => !spool.material)
+          ? `The printer doesn’t report a ${filament.material} spool for “${partName(filament)}”, and this file was sliced for ${filament.material}. Load one, or set the filament of a loaded spool that has no material, then try again.`
         : sliced && filament.material
           ? `No ${filament.material} spool is loaded for “${partName(filament)}”, and this file was sliced for ${filament.material}. Load one, then try again.`
           : "No filament is loaded. Load a spool in the AMS, then try again." });
@@ -260,7 +289,7 @@ export function proposeFilaments(input: SingleSpoolContext & {
     const [match] = matchColours([painted], fillerPool, { requireMaterial: sliced });
     if (match) mapping.set(painted.index, match.slot);
     else if (sliced && painted.material && painted.prints !== false)
-      problems.push({ code: "painted-material", index: painted.index, message: `A painted part of this file was sliced for ${painted.material}, and no ${painted.material} spool on the chosen feed source can print it. Load one, then try again.` });
+      problems.push(unavailableMaterial(painted, feed) ?? { code: "painted-material", index: painted.index, message: `A painted part of this file was sliced for ${painted.material}, and no ${painted.material} spool on the chosen feed source can print it. Load one, then try again.` });
     else mapping.set(painted.index, chosen[0]!.slot);
   }
   return result(proposal, [...mapping.entries()].sort((a, b) => a[0] - b[0]).map(([index, slot]) => ({ index, slot })));
@@ -292,6 +321,7 @@ export const PROPOSE_FILAMENTS_OUTPUT_SCHEMA = {
   properties: {
     contract: { type: "string", const: COUNTERPART_CONTRACT },
     single: SINGLE_OUTPUT,
+    unavailable: UNAVAILABLE_SPOOLS_OUTPUT,
     trays: { type: "array", items: { type: "object", properties: {
       slot: { type: "integer" }, label: { type: "string" }, name: { type: "string" }, colour: { type: "string" }, material: { type: "string" },
       filamentId: { type: "string" }, feed: { type: "string" }, sliceable: { type: "boolean" }, profile: { type: "string" },

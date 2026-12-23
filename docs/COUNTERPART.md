@@ -42,6 +42,12 @@ For each part, the service resolves the wall, sparse infill and solid infill ass
 
 The pre-slice list is an estimate. Painting, supports and layer ranges can affect what prints. For a sliced plate the service uses the slicer's recorded filament IDs.
 
+### Check the loaded spools
+
+Use `trays` for choices. If `counterpart_propose_filaments` includes `unavailable`, show those rows separately with the supplied `reason`. A row always identifies the `slot`, `label` and `feed`. Its `name`, `colour`, `material` and `filamentId` appear when known. Check the reply again after changing a spool.
+
+A missing local filament profile prevents slicing with that spool. A compatible pre-sliced plate can use the same spool without a local profile. On a Bambu printer, the fresh AMS sensor report takes precedence over the colour and material left behind in an empty slot.
+
 ### Choose one spool for an unsliced model
 
 Call `counterpart_propose_filaments` with `{"filaments": [], "single": {"preferredMaterial": "PLA"}}`. The server checks the loaded spools and their slicing profiles. It prefers a matching material when available, then the current spool within that group, then the first usable spool. Use `material` for a required material. A spool can be loaded without being selected.

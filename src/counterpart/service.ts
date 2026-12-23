@@ -436,7 +436,7 @@ export class CounterpartService {
    * from MQTT. The first push from an idle printer can be sparse (model and
    * modules); AMS data follows, so an empty live inventory is read once more.
    */
-  async bambuFilaments(target: PrinterTarget, options: BambuFilamentOptions = {}): Promise<PrinterFilamentInventory & { slots: FilamentSlot[] }> {
+  async bambuFilaments(target: PrinterTarget, options: BambuFilamentOptions = {}): Promise<PrinterFilamentInventory & { slots: FilamentSlot[]; verifiedModel?: string }> {
     const bambu = this.bambu(target);
     const source = this.bambuProfileSource();
     // Resolve the selected slicer's profiles once per inventory, so a changed profile tree is seen on the next read.
@@ -457,10 +457,11 @@ export class CounterpartService {
       ({ status, model, inventory } = await read());
     }
     const external = externalSpools(status, profiles, model, options.nozzleDiameter);
-    return { slots: counterpartSlots(inventory, external), ...inventory };
+    const ams = options.freshSpools ? status.raw?.ams ?? status.ams : undefined;
+    return { slots: counterpartSlots(inventory, external, ams), ...inventory, ...(options.freshSpools && {verifiedModel: model}) };
   }
 
-  async filaments(target: PrinterTarget, options: BambuFilamentOptions = {}): Promise<{ slots: FilamentSlot[]; current_slot?: number | null; current_source?: "ams" | "external" | null }> {
+  async filaments(target: PrinterTarget, options: BambuFilamentOptions = {}): Promise<{ slots: FilamentSlot[]; verifiedModel?: string; current_slot?: number | null; current_source?: "ams" | "external" | null }> {
     const generic = this.generic(target);
     if (!generic) return this.bambuFilaments(target, options);
     const slots = await generic.counterpartFilaments(target.host, target.port, target.apiKey);
