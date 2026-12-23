@@ -77,6 +77,29 @@ scratch in real metres, the export warns that the part is under 1 unit
 across; export again with `scale: 1000`. Always compare the reported
 dimensions with what you expect before slicing.
 
+## Check hole spacing before slicing (optional)
+
+An STL can pass `blender_mcp_export_stl` with the right outer dimensions
+and still have the wrong hole spacing. Moving each hole 0.04 mm
+outwards keeps both centres within ±0.05 mm of their targets, but puts them
+40.08 mm apart on a drawing that calls for 40 ± 0.05 mm.
+
+For a flat plate centred at the world origin with straight through holes
+along Z, check the exported `plate.stl` against the drawing in millimetres.
+This read-only example uses the separate
+[Mesh Repair MCP](https://github.com/alphadl/mesh-repair-mcp) 0.6.0 CLI.
+
+```sh
+uvx --from mesh-repair-mcp==0.6.0 mesh-repair check plate.stl --json \
+  --requirements "60 x 40 x 6 mm plate, two 5 mm through holes at (-20,0) and (20,0), spacing 40 mm, tolerance 0.05 mm"
+```
+
+For the nominal plate, expect `"status": "ready"` and a value of 40 mm
+in `checks.holes.measured_spacing`. Stop before `slice_stl` on any nonzero
+exit, including `needs_review`. Mesh repair won't correct a design error.
+If the spacing fails, check the scale and hole positions in Blender,
+export a new STL and check it again.
+
 ## Worked example: refit a phone case for a new phone
 
 This example ran end to end through this server on 2026-09-29: Blender 5.0.1
