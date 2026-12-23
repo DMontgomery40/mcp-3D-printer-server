@@ -5,6 +5,7 @@ import FormData from "form-data";
 import { isAxiosError } from "axios";
 import { GenericPrinterImplementation, missingIdentityEndpoint, type GenericPrinterState, type HeaterComponent, type SnapshotCandidate, type CameraCandidate } from "./generic-base.js";
 import type { CounterpartProblem, CounterpartProgress, PrinterIdentity } from "../counterpart/contract.js";
+import type { GenericDesignFacts } from "../counterpart/design-context.js";
 import { nonEmptyText } from "../counterpart/contract.js";
 import { mapOctoPrint } from "../counterpart/progress.js";
 
@@ -230,6 +231,24 @@ export class OctoPrintImplementation extends GenericPrinterImplementation {
     const all = Object.values(profiles?.profiles ?? {}) as any[];
     const profile = all.find((entry) => entry?.current) ?? all.find((entry) => entry?.default);
     return { model: nonEmptyText(profile?.model), name: nonEmptyText(settings?.appearance?.name) ?? nonEmptyText(profile?.name) };
+  }
+
+  /**
+   * The current (else default) printer profile from GET /api/printerprofiles: a rectangular volume's width, depth and
+   * height, and a single extruder's nozzleDiameter. A circular bed is not a rectangle of its diameter, so it is left out.
+   * https://docs.octoprint.org/en/master/api/printerprofiles.html
+   */
+  async counterpartDesignFacts(host: string, port: string, apiKey: string): Promise<GenericDesignFacts> {
+    const data = (await this.apiClient.get(`${octoPrintBaseUrl(host, port)}/api/printerprofiles`, { headers: { "X-Api-Key": apiKey } })).data;
+    const all = Object.values(data?.profiles ?? {}) as any[];
+    const profile = all.find((entry) => entry?.current) ?? all.find((entry) => entry?.default);
+    const volume = profile?.volume;
+    const size = [volume?.width, volume?.depth, volume?.height].map(Number);
+    const nozzle = Number(profile?.extruder?.nozzleDiameter);
+    return {
+      ...(volume?.formFactor === "rectangular" && size.every((value) => Number.isFinite(value) && value > 0) ? { volumeMm: size as [number, number, number] } : {}),
+      ...(Number(profile?.extruder?.count ?? 1) === 1 && Number.isFinite(nozzle) && nozzle > 0 ? { nozzleDiameterMm: nozzle } : {}),
+    };
   }
 
   /** POST /api/job {command:"pause", action:"pause"|"resume"}; 204 on success, 409 without an active job. */

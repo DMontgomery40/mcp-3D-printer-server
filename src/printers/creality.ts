@@ -3,6 +3,7 @@ import { GenericPrinterImplementation, type GenericPrinterState, type SnapshotCa
 import { KlipperImplementation, MACRO_TIMEOUT_MS } from "./klipper.js";
 import type { ConfirmHardware } from "../safety/confirmation.js";
 import type { CounterpartProgress, FilamentSlot, PrinterIdentity } from "../counterpart/contract.js";
+import type { GenericDesignFacts } from "../counterpart/design-context.js";
 import { mapCrealityDevice } from "../counterpart/progress.js";
 import fs from "fs";
 import FormData from "form-data";
@@ -94,6 +95,11 @@ export class CrealityImplementation extends GenericPrinterImplementation {
   async counterpartFilaments(host: string, port: string, apiKey: string): Promise<FilamentSlot[]> {
     const moonraker = await this.moonrakerPort(host, "filaments");
     return moonraker ? this.moonraker.counterpartFilaments(host, moonraker, "") : super.counterpartFilaments(host, port, apiKey);
+  }
+
+  async counterpartDesignFacts(host: string, _port: string, _apiKey: string): Promise<GenericDesignFacts> {
+    const moonraker = await this.moonrakerPort(host);
+    return moonraker ? this.moonraker.counterpartDesignFacts(host, moonraker, "") : {};
   }
 
   async counterpartIdentity(host: string, port: string, apiKey: string): Promise<PrinterIdentity> {

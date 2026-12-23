@@ -1,6 +1,7 @@
 import { isAxiosError, type AxiosRequestConfig, type AxiosResponse } from "axios";
 import { GenericPrinterImplementation, type GenericPrinterState, type HeaterComponent } from "./generic-base.js";
 import type { CounterpartProgress, PrinterIdentity } from "../counterpart/contract.js";
+import type { GenericDesignFacts } from "../counterpart/design-context.js";
 import { finiteNumber, nonEmptyText } from "../counterpart/contract.js";
 import { mapOctoPrint, mapPrusaLink } from "../counterpart/progress.js";
 import fs from "fs";
@@ -157,6 +158,13 @@ export class PrusaImplementation extends GenericPrinterImplementation {
   async counterpartIdentity(host: string, port: string, apiKey: string): Promise<PrinterIdentity> {
     const info = (await this.apiClient.get(`${this.buildBaseUrl(host, port)}/api/v1/info`, { headers: this.buildAuthHeaders(apiKey) })).data;
     return { name: nonEmptyText(info?.name) ?? nonEmptyText(info?.hostname), serial: nonEmptyText(info?.serial) };
+  }
+
+  /** PrusaLink's GET /api/v1/info nozzle_diameter. PrusaLink reports no build volume. */
+  async counterpartDesignFacts(host: string, port: string, apiKey: string): Promise<GenericDesignFacts> {
+    const info = (await this.apiClient.get(`${this.buildBaseUrl(host, port)}/api/v1/info`, { headers: this.buildAuthHeaders(apiKey) })).data;
+    const nozzle = finiteNumber(info?.nozzle_diameter);
+    return nozzle !== undefined && nozzle > 0 ? { nozzleDiameterMm: nozzle } : {};
   }
 
   /** PUT /api/v1/job/{id}/pause; the OctoPrint-compatible POST /api/job on older firmware. */

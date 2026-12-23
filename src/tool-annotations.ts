@@ -32,6 +32,7 @@ export const TOOL_ANNOTATIONS: Readonly<Record<string, ToolAnnotations>> = {
   get_printer_status: read(true),
   list_printer_files: read(true),
   counterpart_printer_info: read(true),
+  counterpart_design_context: read(true), // optional live nozzle and spool read
   counterpart_self_check: read(false), // loads this install's own modules; contacts no printer
   counterpart_diagnostics: read(false), // reads this server's own logs and settings, redacted; contacts no printer
   counterpart_print_progress: read(true),

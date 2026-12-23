@@ -149,6 +149,7 @@ import { CONFIRMATION_UNAVAILABLE, confirmationTimedOut, confirmationTimeoutMs }
 import { validateExpectedPeaks, type ExpectedPeakTemperatures, type PrintSafetyOptions } from "./safety/expected-peaks.js";
 import { DESIGN_PROMPTS, FDM_CAPABILITY_GUIDANCE, FDM_CAPABILITY_RESOURCE, FDM_CAPABILITY_URI, FDM_FIT_GUIDANCE, FDM_FIT_RESOURCE, FDM_FIT_URI, FDM_SLICING_PROMPT, SERVER_INSTRUCTIONS, slicingGuidance } from "./design-guidance.js";
 import { DISCOVER_OUTPUT_SCHEMA, discoverPrinters, modelFromSerial } from "./counterpart/discovery.js";
+import { DESIGN_CONTEXT_OUTPUT_SCHEMA } from "./counterpart/design-context.js";
 import { SETUP_FIELDS_OUTPUT_SCHEMA, genericSetupFields, slicerSetup, type SlicerSetup } from "./counterpart/setup.js";
 import { detectProfilesRoot, resolveBblFilamentProfile } from "./slicer/profile-flatten.js";
 import { buildAmsSlotRequest, filamentProfileFields, type FilamentProfileFields } from "./ams-slot.js";
@@ -610,7 +611,7 @@ const BAMBU_WRITE_TOOLS = new Set([
 const OUTPUT_SCHEMA_TOOLS = new Set([
   "cad_status", "cad_setup", "cad_run", "cad_check_fit", "cad_examples",
   "counterpart_discover_printers", "counterpart_setup_fields", "counterpart_propose_filaments",
-  "counterpart_printer_info", "counterpart_self_check", "counterpart_diagnostics", "counterpart_print_progress", "counterpart_make_3mf", "counterpart_part_meshes", "camera_snapshot", "get_printer_filaments", "pause_print", "resume_print",
+  "counterpart_printer_info", "counterpart_design_context", "counterpart_self_check", "counterpart_diagnostics", "counterpart_print_progress", "counterpart_make_3mf", "counterpart_part_meshes", "camera_snapshot", "get_printer_filaments", "pause_print", "resume_print",
   "camera_stream_start", "camera_frame", "camera_stream_stop",
   "fusion_mcp_status", "fusion_mcp_call", "fusion_mcp_new_design", "fusion_mcp_export",
   "blender_mcp_setup", "fusion_mcp_setup", "connect_printer", "octoprint_request_api_key",
@@ -1895,6 +1896,14 @@ class ThreeDPrinterMCPServer {
             outputSchema: PRINTER_INFO_OUTPUT_SCHEMA,
           },
           {
+            name: "counterpart_design_context",
+            description: "Counterpart contract (counterpart/1): compact design facts for this printer. Build volume and heater limits where known, installed nozzle diameters, feed capacity and the spools it reports now (material and colour). inventory says whether that list is reported, partial or unknown; observedAt is when the printer reported it. For design only: it never confirms that a print can start, and print tools read the printer again. No serials, addresses, credentials, file paths or job details. Live reads are bounded to a few seconds.",
+            inputSchema: { type: "object", properties: { ...PRINTER_TARGET_PROPERTIES,
+              configured_only: { type: "boolean", description: "Return configured machine limits without contacting the printer. inventory is then unknown." },
+            } },
+            outputSchema: DESIGN_CONTEXT_OUTPUT_SCHEMA,
+          },
+          {
             name: "counterpart_self_check",
             description: "Counterpart contract (counterpart/1): whether this install's own runtime dependencies and its Web Crypto shim loaded, each with its installed version. Run it after an update; ok is false when a required check failed, with a message saying which. Contacts no printer.",
             inputSchema: { type: "object", properties: {} },
@@ -3059,6 +3068,9 @@ class ThreeDPrinterMCPServer {
             return structured(this.counterpart.cameraStreamStop(target));
           case "counterpart_printer_info":
             return structured(await this.counterpart.printerInfo(target, args?.configured_only === true));
+
+          case "counterpart_design_context":
+            return structured(await this.counterpart.designContext(target, args?.configured_only === true));
 
           case "counterpart_print_assess":
             return flightRecordResult(this.counterpart.assessPrintRecord(target,visualSubmission(args)));

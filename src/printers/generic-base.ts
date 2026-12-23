@@ -20,6 +20,7 @@ import {
 } from "../safety/gcode-thermal.js";
 import { markPrintCommandSent } from "../refusal.js";
 import type { CounterpartProgress, FilamentSlot, PrinterIdentity } from "../counterpart/contract.js";
+import type { GenericDesignFacts } from "../counterpart/design-context.js";
 
 /** Some older printers lack an identity endpoint. Authentication and upstream failures are not evidence of a live printer. */
 export function missingIdentityEndpoint(error: unknown): boolean {
@@ -115,6 +116,14 @@ export abstract class GenericPrinterImplementation extends PrinterImplementation
 
   /** Optional identity fields. Only a missing legacy endpoint can be ignored. */
   async counterpartIdentity(_host: string, _port: string, _apiKey: string): Promise<PrinterIdentity> {
+    return {};
+  }
+
+  /**
+   * Build volume and nozzle diameter as the printer's own configuration reports them, for counterpart_design_context.
+   * Empty when the firmware does not say: axis travel or a guessed bed is never presented as the build volume.
+   */
+  async counterpartDesignFacts(_host: string, _port: string, _apiKey: string): Promise<GenericDesignFacts> {
     return {};
   }
 
