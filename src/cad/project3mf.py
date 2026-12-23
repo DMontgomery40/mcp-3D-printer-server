@@ -193,11 +193,11 @@ def _read(path):
 def _geometry(value, label):
     """A build123d Shape or a trimesh.Trimesh, as given."""
     import trimesh
-    import build123d as cad
     if isinstance(value, trimesh.Trimesh):
         if not len(value.faces):
             raise ValueError(label + ' is an empty mesh.')
         return value
+    import build123d as cad
     if isinstance(value, cad.Shape):
         if not value.is_valid or not value.solids():
             raise ValueError(label + ' must be a valid build123d Shape containing solids.')
@@ -356,7 +356,6 @@ def export(project, out, mode):
     placement, as the STEP holds one fused body per object."""
     import numpy as np
     import trimesh
-    import build123d as cad
     if not project._new and not project._edits:
         raise ValueError('The 3MF project is empty: add_part, replace_part or set_part first.')
     if project.base and mode == 'solid':
@@ -372,6 +371,7 @@ def export(project, out, mode):
         if isinstance(geometry, trimesh.Trimesh):
             mesh = geometry.copy()
         else:
+            import build123d as cad
             cad.export_stl(geometry, str(target), tolerance=0.01, angular_tolerance=0.1)
             mesh = trimesh.load(str(target), force='mesh')
         if transform is not None:
@@ -422,6 +422,7 @@ def export(project, out, mode):
         manifest['objects'] = list(objects.values())
         shapes = [p['geometry'] for p in project._new]
         if mode == 'solid':
+            import build123d as cad
             if not all(isinstance(s, cad.Shape) for s in shapes):
                 raise ValueError('A project with mesh parts runs with mode: "mesh".')
             # One body per object, its parts fused: the parts of a multi-colour object print as one piece, so the

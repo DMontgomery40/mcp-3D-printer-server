@@ -36,7 +36,7 @@ export interface CadStatus {
   platform: string;
   storage: CadStorage;
   error?: string;
-  /** Set when this call re-verified a runtime that only the engine's own sources had changed under. */
+  /** Set when this call re-verified the installed runtime without changing its packages. */
   reverified?: string;
 }
 export class CadEngine {
@@ -349,17 +349,15 @@ export class CadEngine {
     );
   }
   /**
-   * Re-verifies without installing when only the engine's own sources changed since the last proof (#609): the
-   * marker matches this platform, build123d and data device, its engine fingerprint differs, and the installed
-   * runtime still matches requirements.lock exactly with the same interpreter. Anything else, including a changed
-   * lock, still needs cad_setup with install: true. A failed re-verification is reported, not retried, until the
-   * engine changes again or setup runs.
+   * An engine update or a changed macOS device number can invalidate a proof even with the same installed
+   * interpreter and packages. Recheck the storage and the confined round trip before trusting the new marker.
+   * A changed lock or interpreter still needs cad_setup with install: true.
    */
   async ensureReady(signal?: AbortSignal, deadline?: number): Promise<CadStatus> {
     const status = await this.status();
     if (status.ready || !status.configured) return status;
     const fingerprint = await this.fingerprint();
-    if (!(await this.onlyEngineChanged(fingerprint))) return status;
+    if (!(await this.canReverify(fingerprint))) return status;
     if (this.reverifyFailure?.fingerprint === fingerprint)
       return { ...status, error: this.reverifyFailure.error };
     const started = performance.now();
@@ -367,7 +365,7 @@ export class CadEngine {
     const outOfTime = {
       ...status,
       error:
-        "The automatic re-check after this MCP's update did not finish within this call's timeout_ms; the next call runs it again.",
+        "The automatic CAD re-check did not finish within this call's timeout_ms. The next call runs it again.",
     };
     if (deadline !== undefined && deadline - started < 1) return outOfTime;
     const limit = deadline === undefined ? undefined : AbortSignal.timeout(Math.ceil(deadline - started));
@@ -376,7 +374,9 @@ export class CadEngine {
       this.exclusive(
         async () => {
           if ((await this.status()).ready) return;
+          if (!(await this.canReverify(fingerprint))) return;
           const env = this.environment(this.dataDir);
+          await this.requireSupportedStorage(env, bounded);
           await fs.mkdir(env.TMPDIR!, { recursive: true });
           const previous = await fs
             .readFile(path.join(this.dataDir, "ready.json"), "utf8")
@@ -418,7 +418,7 @@ export class CadEngine {
       const reason = e instanceof Error ? e.message : String(e);
       this.reverifyFailure = {
         fingerprint,
-        error: `The automatic re-check after this MCP's update failed (${reason.slice(0, 300)}). Run cad_setup with install: true.`,
+        error: `The automatic re-check of the CAD runtime failed (${reason.slice(0, 300)}). Run cad_setup with install: true.`,
       };
       return { ...(await this.status()), error: this.reverifyFailure.error };
     }
@@ -426,21 +426,25 @@ export class CadEngine {
     return after.ready
       ? {
           ...after,
-          reverified: `Re-checked automatically after an update to the engine (${Math.round((performance.now() - started) / 1000)} s): the installed runtime was unchanged; confined import, build, STL and STEP round trip passed.`,
+          reverified: `The installed runtime was unchanged. Confined import, build, STL and STEP checks passed in ${Math.round((performance.now() - started) / 1000)} s.`,
         }
       : after;
   }
-  private async onlyEngineChanged(fingerprint: string): Promise<boolean> {
+  private async canReverify(fingerprint: string): Promise<boolean> {
     try {
       const marker = JSON.parse(await fs.readFile(path.join(this.dataDir, "ready.json"), "utf8"));
       if (
         marker.build123d !== BUILD123D ||
         marker.platform !== this.system.platform ||
-        marker.dataDevice !== (await fs.stat(this.dataDir)).dev ||
-        typeof marker.fingerprint !== "string" ||
-        marker.fingerprint === fingerprint
+        !Number.isSafeInteger(marker.dataDevice) ||
+        typeof marker.fingerprint !== "string"
       )
         return false;
+      const deviceChanged = marker.dataDevice !== (await fs.stat(this.dataDir)).dev;
+      if (!deviceChanged && marker.fingerprint === fingerprint) return false;
+      // macOS can renumber a mounted volume. Only a marker with a complete runtime identity
+      // can qualify across devices, and the current volume must pass setup's checks before execution.
+      if (deviceChanged && (this.system.platform !== "darwin" || marker.runtime?.matchesLock !== true)) return false;
       const runtime = await this.runtimeIdentity();
       if (!runtime.matchesLock) return false;
       // Markers from engines without the runtime record (bambu-printer-mcp 1.1.89, mcp-3D-printer-server 1.2.71 and

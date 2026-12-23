@@ -21,10 +21,12 @@ def manifold(m):
 
 
 def inspect(request):
-    from build123d import import_step
     base = Path(request['output']) / request['name']
     m = mesh(str(base) + '.stl')
-    step = import_step(str(base) + '.step') if request.get('mode', 'solid') == 'solid' else None
+    step = None
+    if request.get('mode', 'solid') == 'solid':
+        from build123d import import_step
+        step = import_step(str(base) + '.step')
     mm = manifold(m)
     bounds = m.bounds.tolist()
     sb = step.bounding_box() if step is not None else None
@@ -301,6 +303,20 @@ def evidence(assembly):
     return {'bodies': assembly, 'problems': assembly['problems'], 'checked': checked, 'not_checked': not_checked}
 
 
+def _draw_triangles(draw, xy, shades, outlines, order):
+    """Batch the NumPy-to-Pillow conversion but keep strokes in the same depth order as their faces."""
+    # A dense STL can have 250,000 faces. Limit the number of temporary Python lists per view.
+    for start in range(0, len(order), 8192):
+        batch = order[start:start + 8192]
+        points = xy[batch].reshape(-1, 6).tolist()
+        colours = (shades[batch, None] * (79, 166, 186)).astype(np.uint8).tolist()
+        for p, colour, (ab, bc, ca) in zip(points, colours, outlines[batch].tolist()):
+            draw.polygon(p, fill=tuple(colour))
+            if ab: draw.line(p[:4], fill=(27, 62, 70), width=2)
+            if bc: draw.line(p[2:], fill=(27, 62, 70), width=2)
+            if ca: draw.line(p[4:] + p[:2], fill=(27, 62, 70), width=2)
+
+
 def render(m, folder):
     folder.mkdir(exist_ok=True)
     tri, centres, normals = m.triangles, m.triangles.mean(axis=1), m.face_normals
@@ -340,10 +356,7 @@ def render(m, folder):
         facing = normals[:, depth] * sign > 1e-8
         outlines[paired] |= facing[a] != facing[b]
         outlines = outlines[inverse].reshape(-1, 3)
-        for i in np.argsort(centres[:, depth] * sign, kind='stable'):
-            draw.polygon([tuple(a) for a in xy[i]], fill=tuple(int(k * shades[i]) for k in (79, 166, 186)))
-            for j in np.flatnonzero(outlines[i]):
-                draw.line([tuple(xy[i, j]), tuple(xy[i, (j + 1) % 3])], fill=(27, 62, 70), width=2)
+        _draw_triangles(draw, xy, shades, outlines, np.argsort(centres[:, depth] * sign, kind='stable'))
         draw.text((24, 22), name + ' | ' + ', '.join(f'{x:.2f}' for x in m.extents) + ' mm', fill='black')
         file = folder / (name + '.png'); im.save(file); paths[name] = str(file); images.append(im)
     # The view a person judges a shape from: three-quarter, in perspective, large on the sheet beside the six.

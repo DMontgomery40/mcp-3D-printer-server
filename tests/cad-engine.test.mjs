@@ -57,6 +57,14 @@ test("CAD confinement has no network or home mounts and refuses unsupported host
   assert.match(mac.args[1], /deny process-fork/);
   assert.match(mac.args[1], /deny file-link/);
   assert.match(mac.args[1], /deny mach-lookup/);
+  const temp = await cadSandbox("darwin", {...roots, data:"/var/folders/fixture/cad",
+    job:"/tmp/fixture/run", readonly:["/tmp/fixture/run/body.py"]});
+  const rules = temp.args[1];
+  assert.ok(rules.includes('(subpath "/private/var/folders/fixture/cad/python")'));
+  assert.ok(rules.includes('(subpath "/private/tmp/fixture/run")'));
+  for (const prefix of ["/tmp", "/private/tmp", "/System/Volumes/Data/private/tmp"])
+    assert.ok(rules.includes(`(deny file-write* (subpath "${prefix}/fixture/run/body.py"))`));
+  assert.doesNotMatch(rules, /\(subpath "\/private\/(?:tmp|var|var\/folders)"\)/);
   const linux = await cadSandbox("linux", roots);
   assert.equal(linux.command, "bwrap");
   assert.ok(linux.args.includes("--unshare-all"));
@@ -533,7 +541,7 @@ test("fit scratch copies are removed after success and failure", async (t) => {
 
 // #609 (scan-to-make): an MCP update that changes only the engine's sources used to leave the code engine "not set up"
 // until someone pressed Set Up. With the installed runtime unchanged, status re-runs setup's proof by itself.
-async function staleRuntime(t, { lockDrift = false, smokeOk = true, runtime, smokeMs = 0 } = {}) {
+async function staleRuntime(t, { lockDrift = false, smokeOk = true, runtime, smokeMs = 0, platform = "linux", internal = true } = {}) {
   const { CadEngine } = await import("../dist/cad-engine.js");
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "cad-reverify-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
@@ -556,9 +564,12 @@ async function staleRuntime(t, { lockDrift = false, smokeOk = true, runtime, smo
     dataDir: root,
     outputRoots: [root],
     system: {
-      platform: "linux",
+      platform,
       run: async (file, args, options) => {
         calls.push({ file, args, options });
+        if (file === "/bin/df") return { stdout: "/dev/disk9s2 1 1 1 1% /volume\n" };
+        if (file === "/usr/sbin/diskutil")
+          return { stdout: `<plist><dict><key>Internal</key><${internal}/><key>GlobalPermissionsEnabled</key><true/></dict></plist>` };
         if (args.includes("smoke")) {
           if (smokeMs)
             await new Promise((resolve, reject) => {
@@ -574,7 +585,7 @@ async function staleRuntime(t, { lockDrift = false, smokeOk = true, runtime, smo
   // The marker an earlier engine (bambu-printer-mcp 1.1.89 / mcp-3D-printer-server 1.2.71) wrote: same runtime and data device, another engine fingerprint, no
   // runtime identity.
   await fs.writeFile(path.join(root, "ready.json"), JSON.stringify({
-    build123d: "0.13.0", platform: "linux", verifiedAt: "2026-11-11T00:00:00.000Z",
+    build123d: "0.13.0", platform, verifiedAt: "2026-11-11T00:00:00.000Z",
     fingerprint: "an-earlier-engine", dataDevice: (await fs.stat(root)).dev, storage: { installed_bytes: 1, measured_at: "x" },
     ...(runtime ? { runtime: runtime(lock, await fs.realpath(path.join(root, "runtime", "bin", "python"))) } : {}),
   }));
@@ -598,6 +609,34 @@ test("after an engine-only update, status re-verifies the unchanged runtime by i
   assert.equal(calls.length, count, "once ready, status runs nothing");
   // cad_setup without install is the same read.
   assert.equal((await engine.setup({})).ready, true);
+});
+
+test("a changed macOS device number requires a fresh volume check and confined proof of the same CAD runtime", async t => {
+  for (const change of ["device", "device and engine", "external", "missing identity", "lock drift", "linux"]) {
+    const { engine, root, calls } = await staleRuntime(t, {
+      platform: change === "linux" ? "linux" : "darwin", internal: change !== "external", lockDrift: change === "lock drift",
+    });
+    const file = path.join(root, "ready.json");
+    const marker = JSON.parse(await fs.readFile(file, "utf8"));
+    marker.dataDevice++;
+    if (change !== "device and engine") marker.fingerprint = await engine.fingerprint();
+    if (change !== "missing identity") marker.runtime = {...await engine.runtimeIdentity(), matchesLock: true};
+    await fs.writeFile(file, JSON.stringify(marker));
+    assert.equal((await engine.status()).ready, false);
+    assert.equal(calls.length, 0);
+    const ok = change === "device" || change === "device and engine";
+    const status = await engine.ensureReady();
+    assert.equal(status.ready, ok, change);
+    assert.equal(calls.some(c => c.file === "uv"), false);
+    assert.equal(calls.filter(c => c.args.includes("smoke")).length, Number(ok));
+    if (ok) {
+      assert.deepEqual(calls.slice(0, 2).map(c => c.file), ["/bin/df", "/usr/sbin/diskutil"]);
+      assert.equal((await engine.status()).ready, true);
+      assert.equal(JSON.parse(await fs.readFile(file, "utf8")).dataDevice, (await fs.stat(root)).dev);
+    } else {
+      assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")), marker);
+    }
+  }
 });
 
 test("a runtime that no longer matches requirements.lock still needs a real setup (#609)", async (t) => {

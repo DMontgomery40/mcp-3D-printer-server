@@ -482,6 +482,37 @@ for (const [spelling, assemblyFile, reference] of ASSEMBLY_SPELLINGS) {
 const cadPython = process.env.CAD_TEST_PYTHON ?? "python3";
 const cadCheck = fileURLToPath(new URL("./cad_project3mf_check.py", import.meta.url));
 const cadReady = spawnSync(cadPython, ["-c", "import numpy, trimesh, manifold3d, build123d, PIL"], { timeout: 60000 }).status === 0;
+test("a mesh-mode 3MF edit can add a build123d part without rebuilding the designer's other files", {
+  skip: cadReady ? false : "needs the CAD runtime's Python libraries (set CAD_TEST_PYTHON)", timeout: 300000,
+}, async (t) => {
+  const { directory, out } = job(t, []);
+  const worker = fileURLToPath(new URL("../src/cad/worker.py", import.meta.url));
+  const script = path.join(directory, "edit.py"), parameters = path.join(directory, "params.json");
+  const request = path.join(directory, "request.json"), inputs = { kit: path.join(directory, "kit.3mf") };
+  fs.copyFileSync(KIT, inputs.kit);
+  fs.writeFileSync(script, EDIT);
+  fs.writeFileSync(parameters, "{}");
+  fs.writeFileSync(request, JSON.stringify({ script, parameters, inputs, output: directory, name: "edit", mode: "mesh" }));
+  for (const phase of ["build", "inspect"]) {
+    const result = spawnSync(cadPython, ["-I", "-B", worker, phase, request], { cwd: directory, encoding: "utf8", timeout: 120000 });
+    assert.equal(result.status, 0, result.stderr || String(result.error));
+    if (phase === "inspect") assert.equal(JSON.parse(result.stdout).valid, true);
+  }
+  const manifest = JSON.parse(fs.readFileSync(path.join(directory, "edit.project.json"), "utf8"));
+  const written = await writeCadProject3mf(manifest, path.join(directory, "edit.parts"), inputs, out);
+  assert.equal(written.base, "kit");
+  const listed = await listModelPlates(out);
+  assert.deepEqual(listed.plates.map(plate => plate.parts.map(part => [part.name, part.filament])),
+    [[["Body", 1], ["Badge", 2], ["Trim", 1]], [["Lid", 2]]]);
+  const before = await JSZip.loadAsync(fs.readFileSync(KIT)), after = await JSZip.loadAsync(fs.readFileSync(out));
+  assert.deepEqual(Object.keys(after.files), Object.keys(before.files));
+  const changed = [];
+  for (const entry of Object.keys(before.files)) {
+    if (!(await before.file(entry).async("nodebuffer")).equals(await after.file(entry).async("nodebuffer"))) changed.push(entry);
+  }
+  assert.deepEqual(changed.sort(), ["3D/3dmodel.model", "3D/Objects/object_1.model", "3D/Objects/object_3.model", "Metadata/model_settings.config"]);
+});
+
 const inspection = (name, title) => test(title, { skip: cadReady ? false : "needs the CAD runtime's Python libraries (set CAD_TEST_PYTHON)", timeout: 300000 }, () => {
   const r = spawnSync(cadPython, [cadCheck, name], { encoding: "utf8", timeout: 240000 });
   assert.equal(r.status, 0, r.stderr || r.stdout);

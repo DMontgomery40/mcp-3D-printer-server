@@ -98,7 +98,9 @@ def main():
     # -I omits both cwd and script directory; import only our package-owned helper.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     if mode == 'build':
-        import build123d as cad
+        # Mesh-only runs do not need to start the B-rep kernel. Scripts can still import it explicitly.
+        if request.get('mode', 'solid') != 'mesh':
+            import build123d as cad
         source = Path(request['script']).read_text()
         tree, declaration, merged = parameters(source, json.loads(Path(request['parameters']).read_text()))
         declaration.value = ast.Name(id='__cad_parameters__', ctx=ast.Load())

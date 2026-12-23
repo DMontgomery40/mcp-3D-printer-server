@@ -923,7 +923,7 @@ Why include it: a local comparison made a bottle-holder cavity at 65.800 × 28.8
 
 #### cad_status
 
-Read the pinned version, Python path, platform and last verified readiness. No installation or Python process is started.
+Read the pinned version, Python path, platform and readiness. After an engine update or a change in the disk number macOS reports, the server can verify an unchanged runtime again without installing or downloading anything. It checks storage and repeats the confined Python build and STL and STEP round trip. A changed interpreter or dependency lock still requires setup.
 
 #### cad_setup
 
