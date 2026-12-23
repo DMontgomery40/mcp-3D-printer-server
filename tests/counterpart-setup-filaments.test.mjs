@@ -96,6 +96,47 @@ test("the person's choices are checked against what's loaded now, and painted sl
   assert.equal(proposeFilaments({ trays: P1S, sliced: true, filaments: [{ index: 1, material: "ASA" }] }).problems[0].code, "material-not-loaded");
 });
 
+test("a loaded spool this request can't use is listed with a reason, never offered, and a colour on it isn't called missing", () => {
+  const white = tray(2, "#FFFFFF", "PLA", { label: "A3", name: "White PLA Basic", profile: "/profiles/white.json" });
+  const ready = P1S.slice(0, 2).map(item => ({ ...item, profile: `/profiles/${item.label}.json` }));
+  const row = reason => ({ slot: 2, label: "A3", name: "White PLA Basic", colour: "#FFFFFF", material: "PLA", filamentId: "GFA00", feed: "ams", reason });
+  const filaments = [{ index: 1, colour: "#000000", material: "PLA" }, { index: 2, colour: "#FFFFFF", material: "PLA" }];
+  const painted = [{ index: 3, colour: "#FFFFFF", material: "PLA" }];
+  const propose = (spool, extra) => validate(PROPOSE_FILAMENTS_OUTPUT_SCHEMA, proposeFilaments({ trays: [...ready, spool], names, filaments, painted, ...extra }));
+  const noProfile = "No slicing profile for White PLA Basic matches this printer and nozzle. Choose another spool or install its profile.";
+  for (const [spool, reason, code] of [
+    [{ ...white, sliceable: false, profile: undefined }, noProfile, "no-profile"],
+    [{ ...white, sliceable: false, nozzleIssue: "Check the nozzle at A3." }, "Check the nozzle at A3.", "nozzle-mismatch"],
+    // A hardware reason wins even if the caller also calls the spool sliceable.
+    [{ ...white, nozzleIssue: "Check the nozzle at A3." }, "Check the nozzle at A3.", "nozzle-mismatch"],
+  ]) {
+    const answer = propose(spool);
+    assert.deepEqual(answer.trays.map(item => item.slot), [0, 1]);
+    assert.deepEqual(answer.unavailable, [row(reason)], "identity and reason only: no profile, no nozzle");
+    assert.equal(answer.proposal[1].note, "White is loaded on A3, but that spool can’t be used now. Closest available: A2 Sunflower Yellow PLA Basic.");
+    assert.deepEqual(answer.mapping, [{ index: 1, slot: 0 }, { index: 2, slot: 1 }, { index: 3, slot: 1 }]);
+    const explicit = propose(spool, { chosen: [{ index: 1, slot: 0 }, { index: 2, slot: 2 }] });
+    assert.deepEqual(explicit.problems.map(problem => [problem.code, problem.index]), [[code, 2]]);
+    assert.equal(explicit.mapping, undefined);
+    assert.deepEqual(explicit.unavailable, [row(reason)]);
+    const single = propose(spool, { filaments: [], painted: undefined, single: { slot: 2 } });
+    assert.equal(single.problems[0].code, code);
+    assert.equal(single.single.selection ?? single.single.profile ?? single.mapping, undefined);
+    assert.deepEqual(single.unavailable, [row(reason)]);
+  }
+  const unprofiled = { ...white, sliceable: false, profile: undefined };
+  const sliced = propose(unprofiled, { sliced: true });
+  assert.ok(!("unavailable" in sliced), "a pre-sliced file needs no profile");
+  assert.deepEqual(sliced.mapping, [{ index: 1, slot: 0 }, { index: 2, slot: 2 }, { index: 3, slot: 2 }]);
+  assert.deepEqual(propose({ ...unprofiled, nozzleIssue: "Check the nozzle at A3." }, { sliced: true }).unavailable, [row("Check the nozzle at A3.")]);
+  const recovered = propose(white);
+  assert.ok(!("unavailable" in recovered));
+  assert.equal(recovered.proposal[1].slot, 2);
+  const none = proposeFilaments({ trays: P1S.map(item => ({ ...item, sliceable: false })), filaments });
+  assert.deepEqual([none.trays.length, none.unavailable.length, none.problems[0].code, none.mapping], [0, 4, "no-profile", undefined]);
+  assert.ok(!("unavailable" in proposeFilaments({ trays: [], filaments })), "nothing loaded is not an unavailable spool");
+});
+
 test("spool words: Bambu Studio's colour names, tray labels as Studio prints them", () => {
   const dir = trackedMkdtempSync(path.join(os.tmpdir(), "colour-names-"));
   try {

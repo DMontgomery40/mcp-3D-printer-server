@@ -10,6 +10,7 @@
  * the slicer's BBL/filament profiles, preferring the model-and-nozzle preset.
  */
 import fs from "node:fs";
+import { trayIdNumber, trayPresent } from "../counterpart/tray-presence.js";
 import { isDualNozzleModel, normalizeModel } from "../safety/limits.js";
 import path from "node:path";
 import { detectProfilesRoot } from "../slicer/profile-flatten.js";
@@ -486,7 +487,7 @@ function trayEntry(
   };
 }
 
-/** bambu-printer-mcp's inventory: AMS trays (absolute slot = ams_id * 4 + tray_id), summary and recommendation. */
+/** bambu-printer-mcp's inventory: AMS trays with their absolute print slots, summary and recommendation. */
 export function normalizePrinterFilamentInventory(
   status: any,
   source: FilamentProfileSource | BambuFilamentProfiles,
@@ -499,12 +500,14 @@ export function normalizePrinterFilamentInventory(
   const profiles = resolvedProfiles(source);
 
   const amsArray = Array.isArray(rawAms?.ams) ? rawAms.ams : [];
-  for (const [amsIndex, amsUnit] of amsArray.entries()) {
-    const trayArray = Array.isArray(amsUnit?.tray) ? amsUnit.tray : [];
-    for (const [trayIndex, tray] of trayArray.entries()) {
-      const amsId = parseIntegerOrNull(amsUnit?.id) ?? amsIndex;
-      const trayId = parseIntegerOrNull(tray?.id) ?? trayIndex;
-      const slot = amsId !== null && trayId !== null ? amsId * 4 + trayId : null;
+  for (const amsUnit of amsArray) {
+    const amsId = trayIdNumber(amsUnit?.id);
+    if (amsId === undefined || !Array.isArray(amsUnit?.tray)) continue;
+    for (const tray of amsUnit.tray) {
+      const trayId = trayIdNumber(tray?.id);
+      if (trayId === undefined) continue;
+      // AMS HT has one tray. Both automatic resolution and manual selection use its unit ID.
+      const slot = amsId >= 128 && amsId < 254 ? amsId : amsId * 4 + trayId;
       const state = parseIntegerOrNull(tray?.state) ?? 0;
       trays.push(trayEntry(tray, { amsId, trayId, slot, state }, profiles, bambuModel, nozzleDiameter));
     }
@@ -584,17 +587,18 @@ export function externalSpools(status: any, source: FilamentProfileSource | Bamb
 }
 
 /** counterpart/1 slots: every AMS tray (id "<absolute slot>") and external spool ("254"/"255"); no nulls. */
-export function counterpartSlots(inventory: PrinterFilamentInventory, external: PrinterFilamentTray[]): FilamentSlot[] {
+export function counterpartSlots(inventory: PrinterFilamentInventory, external: PrinterFilamentTray[], ams?: unknown): FilamentSlot[] {
   return [...inventory.trays, ...external].flatMap((tray): FilamentSlot[] => {
-    if (tray.slot === null || !tray.loaded) return [];
-    const rgb = normalizeRgbColor(tray.tray_color);
-    // print_3mf's tray value: an AMS-HT unit (id 128 and up, one tray) is its unit id, not ams_id × 4 + tray.
-    const id = tray.ams_id !== null && tray.ams_id >= 128 && tray.ams_id < 254 ? tray.ams_id : tray.slot;
+    const present = trayPresent(ams, tray.ams_id, tray.tray_id);
+    // Older AMS reports omit the sensor mask. A known material on an occupied tray can still lack a filament ID.
+    const identified = ams !== undefined && tray.state !== 0 && Boolean(tray.tray_type);
+    if (tray.slot === null || !(present ?? (tray.loaded || identified))) return [];
+    const rgb = !tray.tray_type && /^#?[a-f0-9]{6}00$/i.test(tray.tray_color ?? "") ? null : normalizeRgbColor(tray.tray_color);
     return [{
-      id: String(id),
+      id: String(tray.slot),
       ...(tray.tray_type ? { material: tray.tray_type } : {}),
       ...(rgb ? { color: `#${rgb.toUpperCase()}` } : {}),
-      ...(tray.spool_name ? { name: tray.spool_name } : tray.display_name && tray.display_name !== "empty/unknown" ? { name: tray.display_name } : {}),
+      ...(tray.spool_name ? { name: tray.spool_name } : tray.tray_sub_brands ? { name: tray.tray_sub_brands } : {}),
       ...(tray.label ? { label: tray.label } : {}),
       ...(tray.tray_info_idx ? { filamentId: tray.tray_info_idx } : {}),
       source: "printer",

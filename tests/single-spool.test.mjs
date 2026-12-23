@@ -119,7 +119,9 @@ test("a fixed feed distinguishes a profile from a configured material and reject
   assert.equal(configured.single.selection.material, "PLA");
   assert.equal(configured.single.reason, "configured");
   assert.equal(configured.single.profile, "/pla.ini");
-  assert.deepEqual(propose({}, {fixedFeeds:[live]}).trays, [], "a fixed feed has no selectable trays");
+  const fixedFeed = propose({}, {fixedFeeds:[live]});
+  assert.deepEqual(fixedFeed.trays, [], "a fixed feed has no selectable trays");
+  assert.ok(!("unavailable" in fixedFeed), "or unavailable ones");
 });
 
 test("a fresh report cannot turn a missing, fractional or ambiguous AMS address into a physical slot", async () => {
@@ -128,6 +130,12 @@ test("a fresh report cannot turn a missing, fractional or ambiguous AMS address 
     const ams = {ams:[{id:unit, tray:[{id, state:11, tray_info_idx:"GFA00"}]}]};
     for (const report of [{raw:{ams}}, {ams}])
       assert.throws(() => checkedSpoolModel({model:"P1S", ...report}), /ambiguous/);
+  }
+  for (const id of [[2], undefined]) {
+    const tray = {id, state:0, tray_type:"PLA", tray_color:"000000FF", tray_info_idx:"GFA00"};
+    const ams = {tray_exist_bits:"40", ams:[{id:"1", tray:[{id:"2", state:0}, {}, tray]}]};
+    assert.throws(() => checkedSpoolModel({model:"P1S", raw:{ams}}), /ambiguous/);
+    assert.throws(() => checkedSpoolModel({model:"P1S", ams:{...ams, ams:[{id:"1", tray:[tray]}]}}), /ambiguous/);
   }
   assert.throws(() => checkedSpoolModel({model:"P1S"}, "x1c"), /does not match/);
 });

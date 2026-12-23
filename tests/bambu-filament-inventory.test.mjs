@@ -190,9 +190,20 @@ test("counterpart_propose_filaments never offers a sliced file's colours on a du
   };
   const { inventory: proposal } = await inventoryFixture(t, { binary: "Bambu Studio/bambu-studio.exe", profiles: "Bambu Studio/resources/profiles", status, bambuModel: "h2d",
     tool: "counterpart_propose_filaments", args: { sliced: true, filaments: [{ index: 1, colour: "#FFFFFF", material: "PLA" }] } });
-  assert.deepEqual(proposal.trays.map(tray => [tray.slot, tray.label]), [[255, "Right external"], [254, "Left external"]]);
+  assert.deepEqual(proposal.trays, []);
+  assert.deepEqual(proposal.unavailable.map(tray => [tray.slot, tray.label]), [[255, "Right external"], [254, "Left external"]]);
   assert.equal(proposal.mapping, undefined);
   assert.deepEqual(proposal.problems.map(problem => problem.code), ["external-nozzle-unverified"]);
+
+  // White is an exact match on the external holder, but only the loaded AMS spool can be verified.
+  status.ams.ams = [{id: "0", tray: [{id: "0", state: 11, tray_info_idx: "GFL99", tray_type: "PLA", tray_color: "000000FF"}]}];
+  for (const chosen of [undefined, [{index: 1, slot: 255}]]) {
+    const {inventory} = await inventoryFixture(t, {binary: "Bambu Studio/bambu-studio.exe", profiles: "Bambu Studio/resources/profiles", status, bambuModel: "h2d",
+      tool: "counterpart_propose_filaments", args: {sliced: true, filaments: [{index: 1, colour: "#FFFFFF", material: "PLA"}], chosen}});
+    assert.deepEqual(inventory.trays.map(t => t.slot), [0]);
+    assert.deepEqual(inventory.mapping, chosen ? undefined : [{index: 1, slot: 0}]);
+    assert.deepEqual(inventory.problems.map(t => t.code), chosen ? ["external-nozzle-unverified"] : []);
+  }
 });
 
 test("a multi-colour proposal reads a fresh report and names the printer that needs slicer profiles", async t => {
@@ -414,4 +425,18 @@ test("Bambu filament inventory ranks multiple compatible_printers matches by mod
       "Short Name PLA @BBL X1C.json",
     ]
   );
+});
+
+test("an unaddressed row cannot borrow the next spool's sensor or shadow its HT slot", async t => {
+  const tray = {id: "0", state: 0, tray_type: "PLA", tray_info_idx: "GFL99", tray_color: "FFFFFFFF"};
+  const ams = {tray_exist_bits: "10001", ams: [{id: "0", tray: [{}, tray]}, {id: "128", tray: [{}, tray]}]};
+  const status = {connected: true, model: "P1S", status: "IDLE", ams, raw: {ams}};
+  const fixture = {binary: "bin/studio", profiles: "profiles", status, bambuModel: "p1s"};
+  const {inventory} = await inventoryFixture(t, fixture);
+  assert.deepEqual(inventory.trays.map(t => t.slot), [0, 128]);
+  const {inventory: proposal} = await inventoryFixture(t, {...fixture, tool: "counterpart_propose_filaments",
+    args: {filaments: [{index: 1, material: "PLA"}], sliced: true, chosen: [{index: 1, slot: 128}]}});
+  assert.deepEqual(proposal.trays.map(t => t.slot), [0, 128]);
+  assert.equal(proposal.unavailable, undefined);
+  assert.deepEqual(proposal.mapping, [{index: 1, slot: 128}]);
 });

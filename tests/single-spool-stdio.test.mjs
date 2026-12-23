@@ -53,6 +53,32 @@ test("single-colour MCP calls use a new printer report and never ignore a malfor
       if (reads === 7) ams.ams[0].tray = [
         {id:"0",state:11,tray_info_idx:"EXTRA",tray_type:"ABS",tray_color:"313131FF"}
       ];
+      if (reads >= 25) {
+        ams.ams[0].tray = [{id:"0", state:11, tray_type:"PLA", tray_color:"FEC600FF"}];
+        return {connected:true, model:"P1S", status:"IDLE", ams, raw:{ams}};
+      }
+      if (reads === 24) {
+        const partial = {id:"0", state:0, tray_info_idx:"GFG01", tray_sub_brands:"PETG Basic", tray_color:"FFFFFF00"};
+        ams.ams[0].tray = [partial, ams.ams[0].tray[1]];
+        ams.tray_exist_bits = "5";
+        return {connected:true, model:"P1S", status:"IDLE", ams, raw:{ams}};
+      }
+      if (reads >= 18) {
+        const left = {id:"254", state:11, tray_type:"PLA", ...(reads !== 20 && {tray_color:"00000000"})};
+        const right = {id:"255", state:11, tray_type:"PLA", tray_color:"FEC600FF", tray_info_idx:"GFA00"};
+        const vir_slot = reads === 21 ? [left] : reads === 22 ? [right] : reads === 23 ? [{id:"254", tray_type:""}, right] : [left, right];
+        const raw = reads === 18 ? {vt_tray:left} : {vir_slot};
+        ams.ams[0].tray = [{id:"0", state:0}];
+        ams.tray_exist_bits = "0";
+        return {connected:true, model:reads === 18 ? "P1S" : "H2D", status:"IDLE", ams, raw:{...raw, ams}};
+      }
+      if (reads >= 16) {
+        // A1 retains a stale product. A2 has filament but no identity, A3 has a product but no colour.
+        ams.tray_exist_bits = reads === 16 ? "6" : "4";
+        ams.ams[0].tray.push({id:"1",state:0});
+        if (reads === 16) delete ams.ams[0].tray[1].tray_color;
+        return {connected:true, model:"P1S", status:"IDLE", ams, raw:{ams}};
+      }
       if (reads >= 13) {
         ams.ams[0].id = reads === 13 ? "4" : reads === 14 ? "3" : "128";
         ams.ams[0].tray = [{...ams.ams[0].tray[0], id:reads === 14 ? "3" : "0"}];
@@ -145,4 +171,45 @@ test("single-colour MCP calls use a new printer report and never ignore a malfor
     const valid = await call({});
     assert.deepEqual(valid.structuredContent?.single.selection?.amsSlots, [slot], valid.content[0].text);
   }
+  const unknown = (await call({})).structuredContent;
+  assert.deepEqual(unknown.trays, []);
+  assert.equal(unknown.single.needsChoice, true);
+  assert.equal(unknown.single.selection, undefined);
+  assert.deepEqual(unknown.unavailable.map(t => t.slot).sort(), [1, 2]);
+  const minimal = unknown.unavailable.find(t => t.slot === 1);
+  assert.deepEqual(Object.keys(minimal).sort(), ["feed", "label", "reason", "slot"]);
+  assert.match(minimal.reason, /material/);
+  assert.match(unknown.unavailable.find(t => t.slot === 2).reason, /colour/);
+  const recovered = (await call({})).structuredContent;
+  assert.deepEqual(recovered.trays.map(t => t.slot), [2]);
+  assert.equal(recovered.unavailable, undefined);
+  assert.equal(recovered.single.selectedSlot, 2);
+  const sliced = async (dual = false) => {
+    const answer = await client.callTool({name:"counterpart_propose_filaments", arguments:{
+      ...(dual && {bambu_model:"h2d", bambu_serial:"094TEST", bambu_token:"test"}),
+      sliced:true, filaments:[{index:1, material:"PLA", colour:"#FEC600"}]}});
+    assert.notEqual(answer.isError, true, answer.content?.[0]?.text);
+    return answer.structuredContent;
+  };
+  const transparent = await sliced();
+  assert.deepEqual(transparent.mapping, [{index:1, slot:254}]);
+  assert.equal(transparent.trays[0].colour, "#000000");
+  for (const count of [2, 1, 1, 1, 1]) {
+    const both = await sliced(true);
+    assert.deepEqual(both.trays, []);
+    assert.equal(both.unavailable.filter(spool => spool.colour).length, count);
+    assert.equal(both.problems[0].code, "external-nozzle-unverified");
+    assert.equal(both.mapping, undefined);
+  }
+  const partial = await sliced();
+  assert.equal(partial.unavailable[0].name, "PETG Basic");
+  assert.equal(partial.unavailable[0].colour, undefined);
+  assert.match(partial.problems[0].message, /set the filament/);
+  assert.equal(partial.mapping, undefined);
+  const missingId = await sliced();
+  assert.equal(missingId.mapping, undefined);
+  assert.deepEqual(missingId.trays, []);
+  assert.equal(missingId.unavailable[0].material, "PLA");
+  assert.equal(missingId.unavailable[0].colour, "#FEC600");
+  assert.match(missingId.unavailable[0].reason, /filament ID/);
 });

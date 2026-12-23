@@ -155,6 +155,7 @@ import { detectProfilesRoot, resolveBblFilamentProfile } from "./slicer/profile-
 import { buildAmsSlotRequest, filamentProfileFields, type FilamentProfileFields } from "./ams-slot.js";
 import { isConfiguredDefaultHost, isConfiguredDefaultTarget, resolvePrinterHostCredentials } from "./host-credentials.js";
 import { readSingleSpoolRequest } from "./counterpart/single-spool.js";
+import type { IncompleteSpool } from "./counterpart/unavailable-spools.js";
 import { PROPOSE_FILAMENTS_INPUT_PROPERTIES, PROPOSE_FILAMENTS_OUTPUT_SCHEMA, proposeFilaments, type ProposalTray } from "./counterpart/filaments.js";
 import { bambuColourNames } from "./printers/bambu-filaments.js";
 
@@ -1966,7 +1967,7 @@ class ThreeDPrinterMCPServer {
           },
           {
             name: "counterpart_propose_filaments",
-            description: "For one spool, send single with filaments: []. Check single.needsChoice. Use single.selection and single.profile when present. If single.useSlicerDefault is true, keep the slicer preset and ask the person to check the loaded material. Repeat with chosen at index 1 to check a prior spool. On managed fixed feeds, recheck single.spoolId before printing. For multiple colours, use the model filaments. Counterpart contract (counterpart/1): which loaded spool prints each of a model's colours, before slicing. Reads the printer's filaments once (Bambu: the AMS and external spools). trays lists the spools a person may choose (label like \"A2\" or \"External\", a person-readable name, colour, material, feed, and the filament profile slice_stl takes). proposal gives each filament its nearest spool in OKLab colour with the asked-for material preferred, and a verdict: same-colour, closest (that colour isn't loaded; note says so), no-colour or none. One print feeds from one source: the AMS or the external spool. Pass chosen to check the person's spools against what is loaded now; mapping then lists every filament slot's spool (painted slots included), and problems says why a choice can't print.",
+            description: "For one spool, send single with filaments: []. Check single.needsChoice. Use single.selection and single.profile when present. If single.useSlicerDefault is true, keep the slicer preset and ask the person to check the loaded material. Repeat with chosen at index 1 to check a prior spool. On managed fixed feeds, recheck single.spoolId before printing. For multiple colours, use the model filaments. Counterpart contract (counterpart/1): which loaded spool prints each of a model's colours, before slicing. Reads the printer's filaments once (Bambu: the AMS and external spools). trays lists the spools a person may choose (label like \"A2\" or \"External\", a person-readable name, colour, material, feed, and the filament profile slice_stl takes). unavailable lists the other loaded spools and explains why they cannot be chosen for this request. proposal gives each filament its nearest spool in OKLab colour with the asked-for material preferred, and a verdict: same-colour, closest (that colour isn't loaded; note says so), no-colour or none. One print feeds from one source: the AMS or the external spool. Pass chosen to check the person's spools against what is loaded now; mapping then lists every filament slot's spool (painted slots included), and problems says why a choice can't print.",
             inputSchema: {
               type: "object",
               properties: {
@@ -3128,11 +3129,22 @@ class ThreeDPrinterMCPServer {
               bambuModel: proposalModel,
               nozzleDiameter: String(args?.nozzle_diameter || DEFAULT_NOZZLE_DIAMETER),
             } : {});
+            // A dual-nozzle plate binds each external holder to one nozzle. With no binding in this
+            // request, exclude those holders before matching so a usable AMS spool can still win.
+            const dualExternal = args?.sliced === true && isDualNozzleModel(inventory.verifiedModel);
+            const incomplete: IncompleteSpool[] = [];
             const trays: ProposalTray[] = inventory.slots.flatMap(slot => {
               const number = slot.id === "ext" ? 254 : Number(slot.id);
-              if (!Number.isSafeInteger(number) || !slot.color || !slot.material) return [];
+              if (!Number.isSafeInteger(number)) return [];
+              if (!slot.color || !slot.material || (bambu && number < 254 && !slot.filamentId)) {
+                if (bambu) incomplete.push({slot: number, label: slot.label ?? slot.id, feed: number >= 254 ? "external" : "ams",
+                  colour: slot.color, material: slot.material, name: slot.name, filamentId: slot.filamentId});
+                return [];
+              }
               return [{ slot: number, label: slot.label ?? slot.id, name: slot.name ?? slot.material, colour: slot.color, material: slot.material,
                 filamentId: slot.filamentId ?? "", feed: number >= 254 ? "external" : "ams", sliceable: Boolean(slot.profile),
+                ...(dualExternal && number >= 254 ? {nozzleIssueCode: "external-nozzle-unverified",
+                  nozzleIssue: "The external spool for each nozzle can’t be checked here. Use an AMS spool or choose the external spool in Bambu Studio."} : {}),
                 ...(slot.profile ? { profile: slot.profile } : {}) }];
             });
             // When the printer has no material sensor, the configured profile is
@@ -3141,18 +3153,11 @@ class ThreeDPrinterMCPServer {
               && !inventory.slots.some(slot => slot.material?.trim())
               ? await resolveFilamentProfile(single.preferredMaterial, defaultFilamentProfileContext())
               : undefined;
-            const proposal = proposeFilaments({ trays, single: args?.single, ...(proposalModel ? { printerModel: proposalModel } : {}), currentSlot: inventory.current_source === "external" ? 254 : inventory.current_slot ?? undefined,
+            const proposal = proposeFilaments({ trays, incomplete, single: args?.single, ...(inventory.verifiedModel ? { printerModel: inventory.verifiedModel } : {}), currentSlot: inventory.current_source === "external" ? 254 : inventory.current_slot ?? undefined,
               ...(!bambu ? {fixedFeeds: inventory.slots, preferredProfile} : {}), filaments: Array.isArray(args?.filaments) ? args.filaments : [],
               ...(Array.isArray(args?.painted) ? { painted: args.painted } : {}), ...(Array.isArray(args?.chosen) ? { chosen: args.chosen } : {}),
               sliced: args?.sliced === true, // Colour words ("White") come from Bambu Studio's colour table whatever the printer.
               names: bambuColourNames({ slicerType: DEFAULT_SLICER_TYPE, slicerPath: DEFAULT_SLICER_PATH || undefined }) });
-            // A sliced file binds each filament to a nozzle, and each of a dual-nozzle printer's two external spools
-            // feeds one nozzle. This proposal can't read that binding, so it never offers such a mapping as printable.
-            const dualExternal = trays.some(tray => tray.slot === 254) && trays.some(tray => tray.slot === 255);
-            if (args?.sliced === true && dualExternal && proposal.mapping?.some(entry => entry.slot >= 254)) {
-              delete proposal.mapping;
-              proposal.problems.push({ code: "external-nozzle-unverified", message: "This file was sliced for particular nozzles, and the right external spool for each colour can't be checked here. Print these colours from the AMS, or choose the external spools in Bambu Studio." });
-            }
             return structured(proposal);
           }
 
