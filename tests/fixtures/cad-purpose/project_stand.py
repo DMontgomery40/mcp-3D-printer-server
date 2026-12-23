@@ -1,7 +1,9 @@
 """A two-material 3MF stand: a rigid base with a thin grip pad flush in its underside (one object, printed as one
-piece) and a stop printed on its own beside it. use() turns the base on the desk and sets the stop and a tin on it."""
+piece) and a stop printed on its own beside it. use() turns the base on the desk and sets the stop and a tin on it.
+P picks how the stand is built and shown: dot (a 1.4 mm round pad for the wide one), layers (build() adds the base as
+two layers, or use() shows it so), fused (use() fuses the stand's parts first) and case (what is wrong with use())."""
 from build123d import Box, Compound, Cylinder, Location, Pos
-P = {"case": "parts"}
+P = {"case": "parts", "dot": False, "layers": "", "fused": False}
 PURPOSE = {
     "for": "a two-material stand that keeps a tin of screws at hand on a desk",
     "modelled_on": "a weighted desk caddy with a rubber foot",
@@ -9,16 +11,21 @@ PURPOSE = {
     "mounts": [{"body": "desk", "by": "rests"}],
     "material": "PETG",
 }
-PAD = Box(60, 40, 0.2) + Pos(35, 0, 0) * Cylinder(8, 0.2)       # 0.7% of the base: less than any shape tolerance
+WIDE = Box(60, 40, 0.2) + Pos(35, 0, 0) * Cylinder(8, 0.2)      # 0.7% of the base
+DOT = Pos(35, 0, 0) * Cylinder(1.4, 0.2)                        # 0.002% of it
+SHIFT = [0, 0]
 def pad():
-    return Pos(0, 0, 0.1) * PAD
+    return Pos(*SHIFT, 0.1) * (DOT if P["dot"] else WIDE)
 def base():
     return Pos(0, 0, 4) * Box(100, 80, 8) - pad()
+def layers():
+    return [base() & (Pos(0, 0, z) * Box(200, 200, 4)) for z in (2, 6)]
 def stop():
     return Pos(0, 0, 6) * Box(10, 60, 12)
 def build():
     project = project_3mf()
-    project.add_part(base(), name="Base", filament=1, object="Stand")
+    for name, part in zip(("Lower", "Upper"), layers()) if P["layers"] == "build" else [("Base", base())]:
+        project.add_part(part, name=name, filament=1, object="Stand")
     project.add_part(pad(), name="Grip pad", filament=2, object="Stand")
     project.add_part(Pos(80, 0, 0) * stop(), name="Stop", filament=1)
     return project
@@ -29,18 +36,23 @@ def use():
     if case == "project":
         return build()
     turn = Location((200, 50, 0), (0, 0, 30))
-    slip = Pos(0, 6, 0) if case == "slipped" else Pos(0, 0, -20) if case == "apart" else Pos(0, 0, 0)
-    parts = [base(), slip * pad()]
-    if case == "fused":
-        parts = [parts[0].fuse(parts[1])]
-    if case == "no_pad":
-        parts = parts[:1]
+    if case == "relocated":                                     # the recess and the pad in it, both elsewhere
+        SHIFT[:] = [2, 6]
+    bases = layers() if P["layers"] == "use" else [base()]
+    moved = {"slipped": Pos(0, 6, 0), "nudged": Pos(0, 0.1, 0), "apart": Pos(0, 0, -20)}.get(case, Pos(0, 0, 0))
+    parts = bases + ([] if case == "no_pad" else [moved * pad()])
+    if case == "pad_twice":
+        parts.append(pad())
+    if case == "pad_on_top":
+        parts.append(Pos(0, 0, 8) * pad())
+    if P["fused"]:
+        parts = [parts[0].fuse(*parts[1:])]
     if case != "no_stop":
         parts.append(Pos(-40, 0, 8) * stop())                   # another object, touching the base only in use
+    if case == "two_stops":
+        parts.append(Pos(80, 0, 0) * stop())
     tin = Pos(5, 0, (40 if case == "floating_tin" else 8) + 12.5) * Box(50, 50, 25)
-    tin.label = "held:tin"
     desk = Pos(0, 0, -10) * Box(400, 400, 20)
-    desk.label = "world:desk"
     children = [turn * s for s in parts + [tin] + ([] if case == "no_desk" else [desk])]
     for child, label in zip(children[len(parts):], ("held:tin", "world:desk")):
         child.label = label

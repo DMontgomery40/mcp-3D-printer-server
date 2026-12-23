@@ -303,34 +303,79 @@ test("P3-3: multi-solid parts may move independently in use(), while swapping a 
 });
 
 // A solid project_3mf() design that declares PURPOSE is held to it as a Shape is. Its STEP holds one fused body per
-// object, while use() may show the object's parts one by one.
+// object, while use() may show an object's parts one by one, some of them fused, or as one body.
 const stand = (kase, edit) => inspect("project_stand.py", "solid", {}, { case: kase }, edit);
 const BUILT_3MF = /^Build the part in use\(\) from the parts build\(\) adds to project_3mf\(\), each object's parts fused into one body/;
+/** The purpose blocks of many 3MF designs, exported and evaluated in one process: [[fixture, parameters], ...]. */
+function purposes(cases) {
+  const check = fileURLToPath(new URL("./cad_purpose_project_check.py", import.meta.url));
+  const r = spawnSync(python, ["-I", "-B", check, JSON.stringify(cases)], { encoding: "utf8", timeout: 240000 });
+  assert.equal(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout.trim().split("\n").at(-1)).map((purpose, i) => ({ purpose, ready: purpose.ready, said: JSON.stringify(cases[i]) }));
+}
+const refused = (r, says) => {
+  assert.equal(r.ready, false, r.said);
+  assert.equal(find(r, "use is the built part").status, "fail", r.said);
+  assert.match(find(r, "use is the built part").says, says, r.said);
+  assert.match(r.purpose.blocked[0], BUILT_3MF, r.said);
+};
 
-test("a two-material 3MF design is evaluated on use(), its parts shown one by one or fused", runtime, () => {
-  for (const kase of ["parts", "fused"]) {
-    const r = stand(kase);
-    assert.equal(r.valid, true);
-    assert.equal(r.ready, true, `${kase}: ${JSON.stringify(r.purpose.blocked)}`);
-    assert.equal(r.purpose.declared, true);
-    assert.equal(find(r, "holds tin").status, "pass");
-    assert.equal(find(r, "rests on desk").status, "pass");
-    assert.ok(r.purpose.loads.length >= 2, "gravity and a press");
-    assert.ok(r.useRendered, "the in-use view is drawn");
+test("a two-material 3MF design is evaluated on use() and drawn in use", runtime, () => {
+  const r = stand("parts");
+  assert.equal(r.valid, true);
+  assert.equal(r.ready, true, JSON.stringify(r.purpose.blocked));
+  assert.equal(r.purpose.declared, true);
+  assert.equal(find(r, "holds tin").status, "pass");
+  assert.equal(find(r, "rests on desk").status, "pass");
+  assert.ok(r.useRendered, "the in-use view is drawn");
+});
+
+test("however a 3MF object's parts are split or fused in use(), the printed body is accepted and measured alike", runtime, () => {
+  const all = purposes([{}, { fused: true }, { layers: "build" }, { layers: "build", fused: true }, { layers: "use" }, { dot: true }, { dot: true, fused: true }, { dot: true, layers: "build" }]
+    .map((p) => ["project_stand.py", p]));
+  for (const r of all) {
+    assert.equal(r.ready, true, r.said + JSON.stringify(r.purpose.blocked));
     // The 0.2 mm pad lies flush in the base: the recess behind it is within reach of the desk and must not count again.
-    assert.match(find(r, "mounts desk").says, /^8000 mm\^2/, kase);
+    assert.match(find(r, "mounts desk").says, /^8000 mm\^2/, r.said);
+    assert.deepEqual(r.purpose.loads, all[0].purpose.loads, r.said);
   }
 });
 
-test("a 3MF design whose use() is not what it prints is refused, however thin the second material", runtime, () => {
-  for (const [kase, says] of [["no_pad", /leaves out Grip pad/], ["no_stop", /leaves out Stop/], ["slipped", /do not sit together as they print/], ["apart", /do not sit together as they print/]]) {
-    const r = stand(kase);
-    assert.equal(r.valid, true, "the export is sound");
-    assert.equal(r.ready, false, kase);
-    assert.equal(find(r, "use is the built part").status, "fail");
-    assert.match(find(r, "use is the built part").says, says);
-    assert.match(r.purpose.blocked[0], BUILT_3MF);
+test("a 3MF part left out, slipped, moved, added or shown twice in use() is refused, however thin and whatever is fused", runtime, () => {
+  const wrong = [];
+  for (const dot of [false, true]) {
+    for (const fused of [false, true])
+      wrong.push([{ case: "slipped", dot, fused }, /does not show Stand as printed|leaves out Grip pad/], [{ case: "nudged", dot, fused }, /does not show Stand as printed/],
+        [{ case: "no_pad", dot, fused }, /leaves out Grip pad/], [{ case: "no_stop", dot, fused }, /leaves out Stop/], [{ case: "pad_on_top", dot, fused }, /does not show Stand as printed/]);
+    wrong.push([{ case: "pad_twice", dot }, /shows 1 more body than build\(\) prints/], [{ case: "relocated", dot }, /does not show Stand as printed/]);
   }
+  wrong.push([{ case: "two_stops", fused: true }, /shows 1 more body/], [{ case: "apart" }, /does not show Stand/], [{ case: "slipped", layers: "build" }, /does not show Stand/],
+    [{ case: "no_pad", layers: "build", dot: true }, /does not show Stand/]);
+  purposes(wrong.map(([p]) => ["project_stand.py", p])).forEach((r, i) => refused(r, wrong[i][1]));
+});
+
+test("two 3MF objects may stand apart from where they print or touch, their parts shown one by one or fused", runtime, () => {
+  const far = [{}, { fused: "left" }, { fused: "left right" }], near = far.map((p) => ({ ...p, centre: 13 }));
+  const all = purposes([...far, ...near].map((p) => ["project_pair.py", p]));
+  all.forEach((r, i) => {
+    assert.equal(r.ready, true, r.said + JSON.stringify(r.purpose.blocked));
+    assert.deepEqual(r.purpose.loads, all[i < 3 ? 0 : 3].purpose.loads, r.said);
+  });
+});
+
+test("fusing one 3MF object in use() excuses nothing in the other, and neither may be the other's mirror", runtime, () => {
+  const wrong = [[{ fused: "left", no_badge: "right" }, /leaves out Right badge/], [{ fused: "right", no_badge: "left", centre: 13 }, /leaves out Left badge/],
+    [{ case: "two_lefts" }, /mirror image/], [{ case: "two_lefts", fused: "left right" }, /mirror image/], [{ case: "two_lefts", centre: 13 }, /mirror image/]];
+  purposes(wrong.map(([p]) => ["project_pair.py", p])).forEach((r, i) => refused(r, wrong[i][1]));
+});
+
+test("curved, regular, repeated and crowded 3MF bodies are told apart in use()", runtime, () => {
+  const wrong = [["coaster", "moved", /does not show Coaster/], ["plate", "moved", /mirror image/], ["knob", "moved", /does not show Knob/], ["knob", "mirror", /mirror image/], ["signs", "moved", /does not show Second/],
+    ["feet", "moved", /does not show Plate/], ["dominoes", "short", /leaves out Tile \d part \d/], ["bars", "gap", /does not show Cross/]];
+  const designs = [...new Set(wrong.map(([design]) => design))];
+  const all = purposes([...designs.map((design) => ["project_shapes.py", { design }]), ...wrong.map(([design, how]) => ["project_shapes.py", { design, wrong: how }])]);
+  for (const r of all.slice(0, designs.length)) assert.equal(r.ready, true, r.said + JSON.stringify(r.purpose.blocked));
+  all.slice(designs.length).forEach((r, i) => refused(r, wrong[i][2]));
 });
 
 test("a 3MF design with a broken use() assembly keeps its export and is not ready", runtime, () => {
@@ -345,14 +390,6 @@ test("a 3MF design with a broken use() assembly keeps its export and is not read
   const none = stand("parts", (s) => s.replace("def use():", "def used():"));
   assert.equal(none.ready, false);
   assert.match(none.purpose.blocked[0], /^Define use\(\) beside build\(\)/);
-});
-
-test("two 3MF objects of two parts each may stand apart from where they print, but neither may be the other's mirror", runtime, () => {
-  const spaced = inspect("project_pair.py");
-  assert.equal(spaced.ready, true, JSON.stringify(spaced.purpose.blocked));
-  const swapped = inspect("project_pair.py", "solid", {}, { case: "two_lefts" });
-  assert.equal(swapped.ready, false);
-  assert.match(find(swapped, "use is the built part").says, /mirror image/);
 });
 
 test("a 3MF design whose PURPOSE cannot be read is refused, not taken for one without a PURPOSE", runtime, () => {

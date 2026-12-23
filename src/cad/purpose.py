@@ -37,7 +37,10 @@ INSIDE_MM = TOUCH_MM     # a held body may sink this far into the part (its volu
 INSIDE_MM3 = 1.0        # and an overlap below this is a boolean sliver where faces meet, not a body inside the part
 INSIDE_SHARE = 0.5      # more than this share of a held body inside the part is buried, however thin (a 0.3 mm photo in a slab)
 SAME_SHAPE = 0.02       # use()'s part matches build()'s within this fraction: volume, surface area and each principal moment
-SAME_BODY = 1e-4        # and a body of use() is one of a 3MF project's own parts within this: a thin second colour is well under SAME_SHAPE
+EXACT_MM = 0.03         # a 3MF project's use() shows its printed pieces themselves: every edge within this of the piece's surface (a layer is 0.08 mm or more)
+EXACT_MM3 = 0.001       # and the volume within this and 1e-7 of it (the kernel repeats a volume to 1e-9; the least dot a nozzle prints is about 0.01 mm^3)
+GROUPS = 20_000         # at most this many sets of touching bodies weighed when telling which of them print as one piece
+FUSED = 200             # and this many of them, those that weigh as much as a piece, fused and compared with it
 HELD_DENSITY = (0.03, 8.0)  # g/cm^3: a paper-towel roll is about 0.09, expanded foam 0.02 to 0.03, steel tools under 8; outside it the held body is not the object
 FLAT = 0.9              # a patch whose mean normal is shorter than this is not one plane
 WORLD_AREA = 3.0        # a tape or rest surface reaches this many times the contact's area in its plane
@@ -143,9 +146,9 @@ def compile_purpose(p):
     return out
 
 
-def _mesh(shape, tol=0.05):
+def _mesh(shape, tol=0.05, angle=0.2):
     import trimesh
-    v, f = shape.tessellate(tol, 0.2)
+    v, f = shape.tessellate(tol, angle)
     m = trimesh.Trimesh(np.array([[q.X, q.Y, q.Z] for q in v], float), np.array(f, np.int64), process=True)
     m.merge_vertices()
     return m
@@ -275,65 +278,11 @@ def _solid_signature(solid):
     }
 
 
-def _invariants(shape):
-    moments = sorted(float(v) for v in np.linalg.eigvalsh(np.array(shape.matrix_of_inertia, float)))
-    return {'volume': float(shape.volume), 'area': float(shape.area), 'moments': moments}
-
-
 def signature(shape):
     """What a rigid move keeps: volume, surface area, principal moments, and per-solid signatures."""
-    return {**_invariants(shape), 'solids': [_solid_signature(s) for s in _solids(shape)]}
-
-
-def _same_body(a, b):
-    close = lambda x, y, scale: abs(x - y) <= SAME_BODY * scale
-    return (close(a['volume'], b['volume'], b['volume']) and close(a['area'], b['area'], b['area'])
-            and all(close(x, y, b['moments'][-1]) for x, y in zip(a['moments'], b['moments'])))
-
-
-def _pair_off(mine, theirs):
-    """What is left of theirs when each of mine takes one body the same as it, and whether each found one."""
-    left, found = list(theirs), True
-    for m in mine:
-        i = next((i for i, t in enumerate(left) if _same_body(m, t)), None)
-        if i is None:
-            found = False
-        else:
-            del left[i]
-    return left, found
-
-
-def _as_printed(solids, project, built):
-    """The part bodies of a 3MF project's use() as they print: (bodies, what is wrong or None). The parts of one object
-    print as one piece, so where use() shows them one by one they are fused, as build()'s own STEP fuses them; separate
-    objects that only meet in use stay separate. When every body is one of the project's own parts, they must make up
-    exactly the printed bodies: a thin second colour left out or slipped is far below what SAME_SHAPE can see."""
-    from build123d import import_step
-    objects = json.loads(Path(str(project) + '.project.json').read_text())['objects']
-    if sum(len(o['parts']) for o in objects) < 2:
-        return solids, None
-    breps = {c.label: c for c in import_step(str(Path(str(project) + '.parts') / 'parts.step')).children}
-    known = [{'object': o, 'name': p['name'], **_invariants(s)}
-             for o, obj in enumerate(objects) for p in obj['parts'] for s in _solids(breps[str(p['stl'])])]
-    # Which object each body belongs to. Objects that share an identical part (a left and a right bracket, each with
-    # its own inlay) are taken together: whose it is shows in what it touches.
-    bodies, group, homes = [_invariants(s) for s in solids], list(range(len(objects))), []
-    for body in bodies:
-        home = sorted({group[k['object']] for k in known if _same_body(body, k)})
-        group = [home[0] if g in home else g for g in group]
-        homes.append(home[0] if home else None)
-    out = [s for s, home in zip(solids, homes) if home is None]
-    for g in sorted(set(group)):
-        mine = [s for s, home in zip(solids, homes) if home is not None and group[home] == g]
-        several = any(len(obj['parts']) > 1 for o, obj in enumerate(objects) if group[o] == g)
-        out += mine[0].fuse(*mine[1:]).solids() if several and len(mine) > 1 else mine
-    if None in homes:
-        return out, None                # something else stands for the part: held to the shape build() exports, as any design is
-    left, found = _pair_off([_invariants(s) for s in out], built['solids'])
-    if found and not left:
-        return out, None
-    missing = sorted({k['name'] for k in _pair_off(bodies, known)[0]})
-    return out, (f'use() leaves out {", ".join(missing)}'[:300] if missing else 'the parts in use() do not sit together as they print')
+    moments = sorted(float(v) for v in np.linalg.eigvalsh(np.array(shape.matrix_of_inertia, float)))
+    return {'volume': float(shape.volume), 'area': float(shape.area), 'moments': moments,
+            'solids': [_solid_signature(s) for s in _solids(shape)]}
 
 
 def _moments_close(a, b):
@@ -511,9 +460,242 @@ def _overlap(a, b, part_mesh=None):
     return inside, depth
 
 
-def evaluate(use_step, compiled, built=None, project=None):
-    """Each requirement's status on the use() assembly, the computed loads at the mounts, and what blocks ready.
-    project is the run's base path when build() returned a 3MF project."""
+def _exact(solid, bodies=()):
+    """A solid's mass properties and exact points on its surface: its corners, and points along every edge. Whatever sets
+    two solids of one volume apart, a recess or a dot however small, has edges. With the bodies it was fused from, also
+    their corners and points (inner), and all their faces (made_of): where one material ends and the next begins."""
+    from build123d import CenterOf, Compound
+    vals, vecs = np.linalg.eigh(np.array(solid.matrix_of_inertia, float))
+    corners = np.array([tuple(v) for v in solid.vertices()], float).reshape(-1, 3)
+    along = np.array([tuple(e.position_at(t)) for e in solid.edges() for t in (0.25, 0.5, 0.75)], float).reshape(-1, 3)
+    out = {'solid': solid, 'volume': float(solid.volume), 'area': float(solid.area), 'moments': vals, 'axes': vecs,
+           'com': np.array(list(solid.center(CenterOf.MASS)), float), 'corners': corners, 'points': np.concatenate([corners, along])}
+    out['made_of'], out['inner'] = out, None
+    if len(bodies) > 1:
+        within = [_exact(b) for b in bodies]
+        out['corners'] = np.unique(np.concatenate([corners] + [w['corners'] for w in within]).round(5), axis=0)
+        out['inner'] = np.concatenate([w['points'] for w in within])
+        out['made_of'] = {'solid': Compound(list(bodies))}
+    return out
+
+
+def _fine(body):
+    if 'mesh' not in body:
+        body['mesh'] = _mesh(body['solid'], 0.005, 0.05)
+    return body['mesh']
+
+
+def _on_surface(points, body):
+    """Whether every one of the points lies on a body's surface, within EXACT_MM: screened on a fine mesh, whose facets
+    may stand a few hundredths off a curved face, and measured on the exact faces where the screen cannot say."""
+    import trimesh
+    from build123d import Compound, Vertex
+    unsure = []
+    for some in (points[k:k + 256] for k in range(0, len(points), 256)):       # in batches: the screen's memory grows with them
+        off = trimesh.proximity.closest_point(_fine(body), some)[1]
+        unsure += some[off > EXACT_MM].tolist()
+        if (off > 10 * EXACT_MM).any() or len(unsure) > 500:
+            return False
+    skin = Compound(body['solid'].faces()) if unsure else None      # a solid has no distance inside it
+    return all(skin.distance_to(Vertex(*q)) <= EXACT_MM for q in unsure)
+
+
+def _turns(a, b, mirror):
+    """Turns about the centre of mass that may lay solid a on solid b: by their principal axes, then, for a shape too
+    regular for those (a round or square plate with one small dot), by pairs of corners equally far from the centre and
+    from each other, one corner for each distance, the rarest first. With mirror, the same with a reflected."""
+    for signs in np.ndindex(2, 2, 2):
+        turn = b['axes'] @ np.diag(1.0 - 2.0 * np.array(signs)) @ a['axes'].T
+        if (np.linalg.det(turn) < 0) == mirror:
+            yield turn
+    flip = np.diag([-1.0 if mirror else 1.0, 1.0, 1.0])
+    A, B = (a['corners'] - a['com']) @ flip, b['corners'] - b['com']
+    if len(A) < 2 or len(B) < 2:
+        return
+    ra, rb = np.linalg.norm(A, axis=1), np.linalg.norm(B, axis=1)
+    alike = np.abs(ra[:, None] - rb[None]) <= 1e-3
+    order = [i for i in np.lexsort((-ra, alike.sum(axis=1))) if alike[i].any() and ra[i] > 0.1 * ra.max()]
+
+    def unlike(corners, *distances):
+        kept = []
+        for i in corners:
+            if all(max(abs(d[i] - d[k]) for d in distances) > 1e-3 for k in kept):
+                kept.append(i)
+        return kept[:4]
+
+    def frame(p, q):
+        e1, e3 = p / np.linalg.norm(p), np.cross(p, q)
+        e3 = e3 / np.linalg.norm(e3)
+        return np.stack([e1, np.cross(e3, e1), e3], axis=1)
+    tried = 0
+    for i in unlike(order, ra):
+        from_i = np.linalg.norm(A - A[i], axis=1)
+        for j in unlike([j for j in order if np.linalg.norm(np.cross(A[i], A[j])) > 0.2 * ra[i] * ra[j]], ra, from_i):
+            for k in np.flatnonzero(alike[i]):
+                apart = np.linalg.norm(B - B[k], axis=1) - from_i[j]
+                for m in np.flatnonzero(alike[j] & (np.abs(apart) <= 1e-3)):
+                    tried += 1
+                    if tried > 150:
+                        return
+                    yield frame(B[k], B[m]) @ frame(A[i], A[j]).T @ flip
+
+
+def _slack(volume):
+    return EXACT_MM3 + 1e-7 * volume
+
+
+def _same_solid(a, b, mirror=False):
+    """Whether a rigid move (with mirror, a reflection) lays solid a exactly on solid b, and the bodies a was fused from,
+    where it was, along the surfaces of those b is made of."""
+    if abs(a['volume'] - b['volume']) > _slack(b['volume']) or abs(a['area'] - b['area']) > 1e-5 * b['area'] or np.abs(a['moments'] - b['moments']).max() > 1e-5 * b['moments'][-1]:
+        return False
+    for turn in _turns(a, b, mirror):
+        lay = lambda points: (points - a['com']) @ turn.T + b['com']
+        pairs = [(lay(a['points']), b), ((b['points'] - b['com']) @ turn + a['com'], a)] + ([(lay(a['inner']), b['made_of'])] if a['inner'] is not None else [])
+        if all(_on_surface(q[::len(q) // 12 + 1], c) for q, c in pairs) and all(_on_surface(q, c) for q, c in pairs):
+            return True
+    return False
+
+
+def _pieces(step, project):
+    """What a 3MF project prints: every separate solid of each object in build()'s STEP, with the names and the total
+    volume of the parts it is made of (more than its own volume where they overlap)."""
+    from build123d import import_step
+    objects = json.loads(Path(str(project) + '.project.json').read_text())['objects']
+    parts = import_step(str(Path(str(project) + '.parts') / 'parts.step')).children      # by order: STEP gives copies of one shape one label
+    if len(step.children) != len(objects) or len(parts) != sum(len(o['parts']) for o in objects):
+        raise ValueError('the STEP files do not hold one body per object and part of the 3MF project')
+    pieces = []
+    for obj, body in zip(objects, step.children):
+        solids = _solids(body)
+        solids = list(solids[0].fuse(*solids[1:]).solids()) if len(solids) > 1 else solids
+        members = [(p['name'], s) for p in obj['parts'] for s in _solids(parts[p['stl']])]
+        for solid in solids:
+            mine = members if len(solids) == 1 else [m for m in members if _overlap(m[1], solid)[0] > 0.5 * m[1].volume]
+            pieces.append({**_exact(solid, [m[1] for m in mine]), 'object': obj['name'], 'parts': mine, 'most': max(float(solid.volume), sum(float(s.volume) for _, s in mine))})
+    return pieces
+
+
+def _as_printed(solids, pieces):
+    """use()'s part bodies as the pieces a 3MF project prints: (bodies, None), or (bodies, what is wrong). use() may show
+    an object's parts one by one, some of them fused, or as one body, and separate objects may touch in it, so the
+    bodies are sorted by what they make: a set of touching bodies that fuses into exactly one printed piece may be that
+    piece, and every body and every piece must be taken once. Nothing is let through on a likeness: a second colour
+    left out, slipped or shown twice is far smaller than SAME_SHAPE. What use() has fused has no inner boundary left to
+    check: a flush second colour is held to its place only where use() shows it as a body."""
+    import manifold3d as mf
+    kinds, kind_of = [], []                 # pieces that are the same solid are told apart by nothing
+    for p in pieces:
+        kind = next((k for k, q in enumerate(kinds) if abs(p['most'] - q['most']) <= _slack(q['most']) and _same_solid(p, q) and _same_solid(q, p)), len(kinds))
+        kinds += [p] if kind == len(kinds) else []
+        kind_of.append(kind)
+    volume = [float(s.volume) for s in solids]
+    weigh = lambda bodies: sum(volume[i] for i in bodies)
+    fits = lambda bodies: [k for k, q in enumerate(kinds) if q['volume'] - _slack(q['volume']) <= weigh(bodies) <= q['most'] + _slack(q['volume'])]
+    most = max(q['most'] + _slack(q['volume']) for q in kinds)
+    lo, hi = (np.array([tuple(getattr(s.bounding_box(), end)) for s in solids], float) for end in ('min', 'max'))
+    # Which bodies may touch, on fine meshes: a near miss only costs a try, the fuse decides.
+    touch, closed = [set() for _ in solids], {}
+    def manifold(i):
+        if i not in closed:
+            m = _fine({'solid': solids[i]})
+            closed[i] = mf.Manifold(mf.Mesh(np.asarray(m.vertices, np.float32), np.asarray(m.faces, np.uint32)))
+        return closed[i]
+    def touching(i, j):
+        a, b = manifold(i), manifold(j)
+        return any(m.status() != mf.Error.NoError for m in (a, b)) or a.min_gap(b, 0.2) < 0.1 or (a ^ b).volume() > 0
+    for i in range(len(solids)):
+        for j in np.flatnonzero(((lo[:i] <= hi[i] + 1e-3) & (hi[:i] >= lo[i] - 1e-3)).all(axis=1)).tolist():
+            if touching(i, j):
+                touch[i].add(j); touch[j].add(i)
+    # A body that is no piece by itself and touches one other (a letter let into a plate) prints with that one.
+    nodes = [frozenset([i]) for i in range(len(solids))]
+    beside = lambda node: [n for n in nodes if n != node and any(touch[i] & n for i in node)]
+    while (lone := next(((n, by[0]) for n in nodes if not fits(n) and len(by := beside(n)) == 1), None)) is not None:
+        nodes = [n for n in nodes if n not in lone] + [lone[0] | lone[1]]
+    near = {n: beside(n) for n in nodes}
+    fuse = lambda bodies: list(bodies[0].fuse(*bodies[1:]).solids()) if len(bodies) > 1 else bodies
+    made = {}                               # a set of bodies: the one solid they fuse into, or None
+
+    def gather(joining):
+        """Fuse every set of touching bodies that weighs as much as a piece, joining only these; whether all were tried."""
+        seen, todo = set(), [frozenset([n]) for n in joining]
+        while todo:
+            group = todo.pop()
+            bodies = frozenset().union(*group)
+            if group in seen or weigh(bodies) > most:
+                continue
+            if len(seen) >= GROUPS or len(made) >= FUSED + len(solids):
+                return False
+            seen.add(group)
+            if bodies not in made and fits(bodies):
+                one = fuse([solids[i] for i in sorted(bodies)])
+                made[bodies] = _exact(one[0], [solids[i] for i in sorted(bodies)]) if len(one) == 1 else None
+            todo += [group | {n} for g in group for n in near[g] if n in joining and n not in group]
+        return True
+
+    def cover(mirror=False):
+        """The solids that make up every piece and use every body, or None, and every set that makes a piece."""
+        places = [(bodies, k, body['solid']) for bodies, body in made.items() if body is not None
+                  for k in fits(bodies) if _same_solid(body, kinds[k]) or (mirror and _same_solid(body, kinds[k], True))]
+        want, tries = [kind_of.count(k) for k in range(len(kinds))], [GROUPS]
+
+        def rest(free):
+            tries[0] -= 1
+            if not free or tries[0] < 0:
+                return None if any(want) or free else []
+            first = min(free)
+            for bodies, k, solid in places:
+                if first in bodies and bodies <= free and want[k]:
+                    want[k] -= 1
+                    found = rest(free - bodies)
+                    want[k] += 1
+                    if found is not None:
+                        return [solid] + found
+            return None
+        return rest(frozenset(range(len(solids)))), places
+
+    for i in range(len(solids)):
+        if fits([i]):
+            made[frozenset([i])] = _exact(solids[i])
+    # First only bodies that are no piece themselves are joined; whole pieces join into others (dominoes) if that fails.
+    gather([n for n in nodes if not fits(n)] + [n for n in nodes if len(n) > 1 and fits(n)])
+    found, places = cover()
+    all_tried = True
+    if found is None:
+        all_tried = gather(nodes)
+        found, places = cover()
+    if found is not None:
+        return found, None
+    whole = fuse(solids)                    # one skin, so that no contact is measured twice
+    same = '(the same bodies, moved into the pose it is used in)'
+    if cover(mirror=True)[0] is not None:
+        return whole, ('the part in use() is a mirror image of the part build() exports, which no rigid move can produce', 'using only translations and rotations (do not mirror it)')
+    if not all_tried:
+        return whole, ('too many bodies touch in use() to tell which of them print as one piece', same)
+    # What to say: the pieces that are there, then what is left of the bodies and of the pieces.
+    free, gone = set(range(len(solids))), list(range(len(pieces)))
+    for bodies, k, _ in sorted(places, key=lambda place: -len(place[0])):
+        piece = next((g for g in gone if kind_of[g] == k), None)
+        if piece is not None and bodies <= free:
+            free -= bodies; gone.remove(piece)
+    names = lambda items: ', '.join(dict.fromkeys(items))[:200]
+    if not gone:
+        return whole, (f'use() shows {len(free)} more bod{"y" if len(free) == 1 else "ies"} than build() prints', same)
+    absent, known = [(name, _exact(s)) for g in gone for name, s in pieces[g]['parts']], 0
+    for i in free:
+        body = _exact(solids[i])
+        part = next((n for n, (_, q) in enumerate(absent) if _same_solid(body, q)), None)
+        if part is not None:
+            del absent[part]; known += 1
+    if known == len(free) and absent:
+        return whole, (f'use() leaves out {names(name for name, _ in absent)}', same)
+    return whole, (f'use() does not show {names(pieces[g]["object"] for g in gone)} as printed', same)
+
+
+def evaluate(use_step, compiled, built=None, pieces=None):
+    """Each requirement's status on the use() assembly, the computed loads at the mounts, and what blocks ready. The part
+    in use() is held to built, the signature() of build()'s shape, or to pieces, what build()'s 3MF project prints."""
     from build123d import Compound, import_step, CenterOf
     results, loads, notes = [], [], []
     for name, problem in compiled['requirements']:
@@ -539,22 +721,19 @@ def evaluate(use_step, compiled, built=None, project=None):
         results.append({'requirement': 'use', 'status': 'not_modelled', 'says': 'use() returned no part bodies besides held: and world: ones',
                         'fix': 'Return the part itself in use() too, beside its held: and world: bodies (label it anything else)'})
         return results, loads, notes
-    # What use() is built from: build() of a 3MF project returns the project, not a shape to pose.
-    origin, apart = 'build()', None
-    if project is not None and built:
-        origin = 'the parts build() adds to project_3mf(), each object\'s parts fused into one body'
-        part, apart = _as_printed(part, project, built)
+    if pieces is not None:
+        part, wrong = _as_printed(part, pieces)
+        if wrong:
+            results.append({'requirement': 'use is the built part', 'status': 'fail', 'says': wrong[0],
+                            'fix': f'Build the part in use() from the parts build() adds to project_3mf(), each object\'s parts fused into one body {wrong[1]}: {wrong[0]}, so nothing checked in use() is the part that prints'})
     part_shape = Compound(children=part) if len(part) > 1 else part[0]
     part_mesh = _mesh(part_shape)
     vol = sum(s.volume for s in part)
     part_mass = vol * compiled['density'] / 1000.0                     # g
     build_volume = built['volume'] if built else None
-    if apart:
-        results.append({'requirement': 'use is the built part', 'status': 'fail', 'says': apart,
-                        'fix': f'Build the part in use() from {origin} (the same bodies, moved into the pose it is used in): {apart}, so nothing checked in use() is the part that prints'})
-    elif build_volume and abs(vol - build_volume) > SAME_SHAPE * build_volume + 1.0:
+    if build_volume and abs(vol - build_volume) > SAME_SHAPE * build_volume + 1.0:
         results.append({'requirement': 'use is the built part', 'status': 'fail', 'says': f'the part in use() is {vol:.0f} mm^3, the part build() exports {build_volume:.0f} mm^3',
-                        'fix': f'Build the part in use() from {origin} (the same bodies, moved into the pose it is used in): its {vol:.0f} mm^3 is not the {build_volume:.0f} mm^3 build() exports, so nothing checked in use() is the part that prints'})
+                        'fix': f'Build the part in use() from build() (the same bodies, moved into the pose it is used in): its {vol:.0f} mm^3 is not the {build_volume:.0f} mm^3 build() exports, so nothing checked in use() is the part that prints'})
     elif build_volume:
         # Match solids one by one so multi-solid parts (e.g. two wall brackets) may move independently into their used
         # spacing, while still verifying every solid's volume, area, principal moments and chiral handedness (no mirror).
@@ -565,7 +744,7 @@ def evaluate(use_step, compiled, built=None, project=None):
             if len(u_solids) != len(b_solids):
                 results.append({'requirement': 'use is the built part', 'status': 'fail',
                                 'says': f'the part in use() has {len(u_solids)} solid(s) against {len(b_solids)} in build()',
-                                'fix': f'Build the part in use() from {origin} (the same bodies, moved into the pose it is used in): its shape is not the shape build() exports ({len(u_solids)} solid(s) instead of {len(b_solids)}), so nothing checked in use() is the part that prints'})
+                                'fix': f'Build the part in use() from build() (the same bodies, moved into the pose it is used in): its shape is not the shape build() exports ({len(u_solids)} solid(s) instead of {len(b_solids)}), so nothing checked in use() is the part that prints'})
             else:
                 proper_adj, any_adj = [], []
                 for us in u_solids:
@@ -584,17 +763,17 @@ def evaluate(use_step, compiled, built=None, project=None):
                     if _bipartite_match(any_adj, len(b_solids)) == len(b_solids):
                         results.append({'requirement': 'use is the built part', 'status': 'fail',
                                         'says': 'the part in use() is a mirror image of the part build() exports, which no rigid move can produce',
-                                        'fix': f'Build the part in use() from {origin} using only translations and rotations (do not mirror it): a mirrored chiral part is not the shape build() exports, so nothing checked in use() is the part that prints'})
+                                        'fix': 'Build the part in use() from build() using only translations and rotations (do not mirror it): a mirrored chiral part is not the shape build() exports, so nothing checked in use() is the part that prints'})
                     else:
                         results.append({'requirement': 'use is the built part', 'status': 'fail',
                                         'says': f'the part in use() has {vol:.0f} mm^3 like the part build() exports, but {mine["area"]:.0f} mm^2 of surface against {built["area"]:.0f} mm^2 and other moments of inertia',
-                                        'fix': f'Build the part in use() from {origin} (the same bodies, moved into the pose it is used in): its shape is not the shape build() exports ({mine["area"]:.0f} mm^2 of surface, not {built["area"]:.0f} mm^2, though both are {vol:.0f} mm^3), so nothing checked in use() is the part that prints'})
+                                        'fix': f'Build the part in use() from build() (the same bodies, moved into the pose it is used in): its shape is not the shape build() exports ({mine["area"]:.0f} mm^2 of surface, not {built["area"]:.0f} mm^2, though both are {vol:.0f} mm^3), so nothing checked in use() is the part that prints'})
         else:
             off = lambda a, b: abs(a - b) > SAME_SHAPE * abs(b) + 1e-6 * max(built['moments'][-1], 1.0)
             if abs(mine['area'] - built['area']) > SAME_SHAPE * built['area'] + 1.0 or any(off(a, b) for a, b in zip(mine['moments'], built['moments'])):
                 results.append({'requirement': 'use is the built part', 'status': 'fail',
                                 'says': f'the part in use() has {vol:.0f} mm^3 like the part build() exports, but {mine["area"]:.0f} mm^2 of surface against {built["area"]:.0f} mm^2 and other moments of inertia',
-                                'fix': f'Build the part in use() from {origin} (the same bodies, moved into the pose it is used in): its shape is not the shape build() exports ({mine["area"]:.0f} mm^2 of surface, not {built["area"]:.0f} mm^2, though both are {vol:.0f} mm^3), so nothing checked in use() is the part that prints'})
+                                'fix': f'Build the part in use() from build() (the same bodies, moved into the pose it is used in): its shape is not the shape build() exports ({mine["area"]:.0f} mm^2 of surface, not {built["area"]:.0f} mm^2, though both are {vol:.0f} mm^3), so nothing checked in use() is the part that prints'})
     part_com = np.array(list(part_shape.center(CenterOf.MASS)), float) if vol > 0 else part_mesh.center_mass
     masses = [('the part', part_mass, part_com)]
     held_faces = []
@@ -799,7 +978,9 @@ def inspect_purpose(request, built=None):
                 'loads': [], 'not_checked': [], 'blocked': [why + '.'], 'ready': False}
     compiled = compile_purpose(p)
     try:
-        results, loads, notes = evaluate(Path(str(base) + '.use.step'), compiled, signature(built) if built is not None else None, base if project else None)
+        use_step = Path(str(base) + '.use.step')
+        printed = _pieces(built, base) if project and use_step.exists() else None      # the parts are exported only for a use()
+        results, loads, notes = evaluate(use_step, compiled, None if project or built is None else signature(built), printed)
     except Exception as e:   # a measurement that failed proves nothing: reported, and it blocks ready
         loads, notes = [], []
         results = [{'requirement': n, 'status': 'fail' if pr else 'pass', 'says': pr or 'stated'} for n, pr in compiled['requirements']]
