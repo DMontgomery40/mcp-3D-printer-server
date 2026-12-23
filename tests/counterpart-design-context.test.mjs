@@ -56,7 +56,7 @@ function p1sReport(overrides = {}) {
 test("configured-only Bambu design context gives the configured model's limits and an unknown inventory without a read", async () => {
   const { service, reads } = bambuService(p1sReport());
   const result = await service.designContext(target("p1s"), true);
-  assert.deepEqual(result, { contract: "counterpart/1", model: "p1s", inventory: "unknown", volumeMm: [256, 256, 256], maxC: { nozzle: 300, bed: 100, chamber: 0 } });
+  assert.deepEqual(result, { contract: "counterpart/1", model: "p1s", inventory: "unknown", volumeMm: [256, 256, 256], maxC: { nozzle: 300, bed: 100, chamber: 0 }, slicing: { mixedNozzleDiameters: false } });
   assert.deepEqual(reads, []);
   // A serial's prefix names the model when none is configured; a status-only printer is named and never read.
   assert.equal((await service.designContext(target(undefined, "030FIXTURE"), true)).model, "a1mini");
@@ -82,7 +82,7 @@ test("a fresh Bambu report adds nozzles, feed capacity and loaded spools without
 });
 
 test("a stale, mismatched, failed or late Bambu read keeps the configured limits and leaves the inventory unknown", async t => {
-  const configured = { contract: "counterpart/1", model: "p1s", inventory: "unknown", volumeMm: [256, 256, 256], maxC: { nozzle: 300, bed: 100, chamber: 0 } };
+  const configured = { contract: "counterpart/1", model: "p1s", inventory: "unknown", volumeMm: [256, 256, 256], maxC: { nozzle: 300, bed: 100, chamber: 0 }, slicing: { mixedNozzleDiameters: false } };
   const stale = p1sReport();
   stale.observation = { ...stale.observation, receivedAt: Date.now() - 31_000 };
   const future = p1sReport();
@@ -119,6 +119,7 @@ test("a dual-nozzle Bambu report lists both external holders, an AMS HT unit and
   const result = await service.designContext(target("h2d", "094FIXTURE"));
   assert.equal(result.inventory, "reported");
   assert.deepEqual(result.volumeMm, [350, 320, 325]);
+  assert.deepEqual(result.slicing, { mixedNozzleDiameters: false }, "two nozzle diameters are reported, and a slice never mixes them");
   assert.equal(result.amsSlots, 1);
   assert.equal(result.externalHolders, 2);
   assert.deepEqual(result.tools, [{ id: 0, diameterMm: 0.4, type: "stainlesssteel", flow: "standard" }, { id: 1, diameterMm: 0.6, type: "hardenedsteel", flow: "highflow" }]);
@@ -175,7 +176,7 @@ test("over MCP, Bambu design context is a read-only tool with its outputSchema a
   assert.equal(tool.annotations.readOnlyHint, true);
   assert.equal(tool.inputSchema.properties.configured_only.type, "boolean");
   const result = await context(client, { configured_only: true });
-  assert.deepEqual(result, { contract: "counterpart/1", model: "a1mini", inventory: "unknown", volumeMm: [180, 180, 180], maxC: { nozzle: 300, bed: 80, chamber: 0 } });
+  assert.deepEqual(result, { contract: "counterpart/1", model: "a1mini", inventory: "unknown", volumeMm: [180, 180, 180], maxC: { nozzle: 300, bed: 80, chamber: 0 }, slicing: { mixedNozzleDiameters: false } });
   const info = (await client.callTool({ name: "counterpart_printer_info", arguments: { configured_only: true } })).structuredContent;
   assert.equal(info.printer.model, result.model, "a client compares the two models");
 });

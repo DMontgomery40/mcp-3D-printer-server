@@ -12,7 +12,7 @@
 - Re-read slicer filament profiles when the profile tree changes, so a newly installed slicer or preset is used without a restart. When the printer reports loaded spools but the slicer has no matching profile, `counterpart_propose_filaments` says so (`no-profile`) and names the printer model, instead of reporting nothing loaded.
 - `counterpart_propose_filaments` reads a fresh Bambu report for every proposal, not only single-spool ones, so a multi-colour proposal never uses a cached display report.
 - Bambu HMS text falls back to the Bambu Studio installation `SLICER_PATH` selects, so error descriptions work before Studio's first launch has filled its own HMS cache.
-- Validation for these changes uses offline unit tests, stdio MCP tests against loopback OctoPrint and Moonraker mocks, stubbed Bambu reports and the local CAD runtime; no printer was contacted and no physical print was run.
+- Validation for these changes uses offline unit tests, stdio MCP tests against loopback OctoPrint and Moonraker mocks, stubbed Bambu reports and the local CAD runtime. A three-project, two-filament P1S plate from `layout: "plate"` sliced with local Bambu Studio 02.08.02.61, both with the CLI's own arrangement and with `arrange: false`, using both filaments and a prime tower. No printer was contacted and no physical print was run.
 - Thanks to [@Fzhiyu1](https://github.com/Fzhiyu1) for contributing [bambu-printer-mcp#226](https://github.com/DMontgomery40/bambu-printer-mcp/pull/226) and the sanitized live P3C status report. Validation uses offline unit and fixture regressions without a P3C on hand.
 
 ## [1.2.98] – 2026-12-16

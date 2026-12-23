@@ -19,6 +19,8 @@ export interface DesignContext {
   observedAt?: string;
   volumeMm?: [number, number, number];
   maxC?: { nozzle: number; bed: number; chamber: number };
+  /** What this server's slicing route supports, not a hardware limit: every part of one slice uses one nozzle diameter. */
+  slicing?: { mixedNozzleDiameters: boolean };
   amsSlots?: number;
   externalHolders?: number;
   tools?: DesignTool[];
@@ -68,7 +70,9 @@ export function bambuDesignContext(model: string | undefined, observation?: {
     ...(label ? { model: label } : {}),
     inventory: "unknown",
     ...(limits ? { volumeMm: [...limits.volume] as [number, number, number],
-      maxC: { nozzle: limits.nozzle, bed: limits.bed, chamber: limits.chamber } } : {}),
+      maxC: { nozzle: limits.nozzle, bed: limits.bed, chamber: limits.chamber },
+      // slice_stl loads one machine preset for one nozzle_diameter, so nozzles of different diameters are never mixed.
+      slicing: { mixedNozzleDiameters: false } } : {}),
   };
   if (!key || !limits || !observation) return base;
   const { raw, receivedAt, trays } = observation;
@@ -152,6 +156,7 @@ export const DESIGN_CONTEXT_OUTPUT_SCHEMA = {
     observedAt: { type: "string", description: "When the printer reported the inventory (ISO 8601). Older than 30 s is stale." },
     volumeMm: { type: "array", items: { type: "number", exclusiveMinimum: 0 }, minItems: 3, maxItems: 3 },
     maxC: { type: "object", properties: { nozzle: integer, bed: integer, chamber: integer }, required: ["nozzle", "bed", "chamber"] },
+    slicing: { type: "object", properties: { mixedNozzleDiameters: { type: "boolean" } }, required: ["mixedNozzleDiameters"] },
     amsSlots: integer,
     externalHolders: integer,
     tools: { type: "array", items: { type: "object", properties: { id: integer, diameterMm: { type: "number" }, type: text, flow: text },
