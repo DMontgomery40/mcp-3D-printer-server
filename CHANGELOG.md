@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Add `counterpart_filament_presets` to list installed Bambu Studio, OrcaSlicer, and PrusaSlicer system and user filament presets with flattened, editable temperature, flow, volumetric speed, cooling, retraction, drying, and opacity defaults, and advertise `capabilities.filamentPresets` and `capabilities.customFilaments` in `counterpart_printer_info`.
+- Add `custom_filaments` to `slice_stl` and `slice_with_template` so custom Filament Library profiles compile into real slicer filament files (JSON for Bambu Studio and OrcaSlicer, INI for PrusaSlicer/Slic3r), enforcing per-model Bambu limits and generic heater ceilings.
+- Preserve translucent (`#RRGGBBAA`) and clear (`#00000000`) filament colours and `opacity` (`opaque`, `translucent`, `clear`) across `get_printer_filaments`, `counterpart_propose_filaments`, `counterpart_design_context`, and slicing, keeping Clear distinct from Black in OKLab matching and spool-change validation.
+- Validation uses offline unit and stdio MCP regressions, PrusaSlicer INI compilation checks, and real Bambu Studio P1S slices inspecting `project_settings.config`; no physical print was run.
+
 ## [1.2.101] – 2026-12-24
 
 - Show the active spool’s Studio location and, when confirmed, its RFID catalogue name or the name entered with `set_ams_slot`. Match product and opacity, keep manual names off the printer, and discard them on observed spool changes.
