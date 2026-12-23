@@ -2,6 +2,7 @@
 
 ## [1.2.100] – 2026-12-23
 
+- Update Axios to 1.23.0 to address [GHSA-26pv-57r2-4g6r](https://github.com/advisories/GHSA-26pv-57r2-4g6r).
 - Show loaded spools that a plate cannot use in a separate optional `unavailable` list in `counterpart_propose_filaments`. Each row explains why the spool is unavailable. A pre-sliced plate can still use a matching spool without a local slicing profile. A fresh AMS sensor reading takes precedence over stored colours and slot state, including on AMS HT units. Tests cover simulated inventories and changes between reads. H3C support remains status only in this server.
 
 ## [1.2.99] – 2026-12-23

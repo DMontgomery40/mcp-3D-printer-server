@@ -136,7 +136,7 @@
     "license": "GPL-2.0",
     "dependencies": {
         "@modelcontextprotocol/sdk": "^1.32.2",
-        "axios": "^1.21.1",
+        "axios": "^1.23.0",
         "bambu-node": "3.22.21",
         "basic-ftp": "^6.2.6",
         "dotenv": "^16.6.1",
