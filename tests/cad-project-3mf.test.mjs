@@ -158,6 +158,34 @@ test("a new project puts each object on its plate as Bambu Studio lays plates ou
   assert.deepEqual(items, [["4", "1 0 0 0 1 0 0 0 1 128 128 0"], ["5", "1 0 0 0 1 0 0 0 1 405.2 128 0"]]);
 });
 
+test("named CAD plates retain the requested material on the original filament index, without print presets", async t => {
+  const plates = ['Frame & "ball"', 'Grips <soft>'];
+  for (const count of [1, 2]) {
+    const run = job(t, Array.from({length:count}, () => [[0, 0, 0], [7, 8, 3]]));
+    await writeCadProject3mf({version:1, plate_names:plates.slice(0,count), materials:["PC","TPU"].slice(0,count),
+      objects:plates.slice(0,count).map((name,i) => ({name, plate:i+1, parts:[{stl:i, name, filament:i+1, color:i?"#76ACFF":"#222222"}]}))},
+      run.parts, {}, run.out);
+    const listed = await listModelPlates(run.out);
+    assert.deepEqual(listed.plates.map(p => p.name), plates.slice(0,count));
+    assert.deepEqual(listed.plates.map(p => p.filaments.map(f => [f.index,f.material,f.colour])),
+      [[[1,"PC","#222222"]], [[2,"TPU","#76ACFF"]]].slice(0,count));
+    const zip = await JSZip.loadAsync(fs.readFileSync(run.out));
+    assert.deepEqual(JSON.parse(await zip.file("Metadata/project_settings.config").async("string")),
+      {filament_colour:["#222222","#76ACFF"].slice(0,count), filament_type:["PC","TPU"].slice(0,count)});
+  }
+});
+
+test("CAD plate names and materials must describe the new project's actual plates and filament slots", async t => {
+  const run = job(t, [[[0,0,0],[3,3,3]]]);
+  const fresh = {version:1, objects:[{name:"Shell", plate:1, parts:[{stl:0, name:"Shell", filament:1}]}]};
+  for (const key of ["plate_names","materials"]) {
+    for (const bad of ["PC",[],["PC","TPU"],[true],[" "],["a\u0001b"],["z".repeat(201)]])
+      await assert.rejects(writeCadProject3mf({...fresh, [key]:bad}, run.parts, {}, run.out), new RegExp(key));
+    await assert.rejects(writeCadProject3mf({version:1, base:"kit", [key]:["x"], edits:[]},run.parts,{kit:KIT},run.out),/new project/);
+  }
+  assert.equal(fs.existsSync(run.out), false);
+});
+
 test("project manifests the sandbox could forge are refused before anything is written", async (t) => {
   const run = job(t, [[[0, 0, 0], [1, 1, 1]]]);
   const edit = edits => writeCadProject3mf({ version: 1, base: "kit", edits }, run.parts, { kit: KIT }, run.out);
@@ -203,7 +231,7 @@ const NEW = `from build123d import Box, Cylinder, Pos
 P = {"size": 20.0, "inlay": 1.0}
 
 def build():
-    project = project_3mf()
+    project = project_3mf(plate_names=["Tile & inlay", "Spare"], materials=["PLA", "PLA", "PETG"])
     project.add_part(Pos(0, 0, 1.5) * Box(P["size"], P["size"], 3), name="Tile", filament=1, object="Coaster")
     project.add_part(Pos(0, 0, 3 + P["inlay"] / 2) * Cylinder(4, P["inlay"]), name="Dot", filament=2, object="Coaster")
     project.add_part(Pos(30, 0, 5) * Box(10, 10, 10), name="Cube", filament=3, plate=2)
@@ -240,6 +268,8 @@ test("cad_run edits a designer's 3MF and makes a new two-plate project (real CAD
   assert.equal(made.valid, true);
   assert.deepEqual(made.problems, [], "an object's own parts are one body for the checks: the inlay is not a fused-bodies problem");
   assert.ok(made.step, "an all-solid new project keeps its STEP");
+  assert.deepEqual(made.three_mf_project.plates.map(plate => plate.name), ["Tile & inlay", "Spare"]);
+  assert.deepEqual(made.three_mf_project.project_filaments.map(f => f.material), ["PLA","PLA","PETG"]);
   assert.deepEqual(made.three_mf_project.plates.map(plate => plate.parts.map(part => [part.name, part.filament])), [[["Tile", 1], ["Dot", 2]], [["Cube", 3]]]);
   assert.equal(made.purpose, undefined, "a project that declares no PURPOSE is not held to one");
   assert.equal(made.ready, undefined);

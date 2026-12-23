@@ -220,8 +220,10 @@ def _name(value, label):
 class Project3mf:
     """What build() returns for a 3MF project. Made by project_3mf(base=None)."""
 
-    def __init__(self, base, base_path):
+    def __init__(self, base, base_path, *, plate_names=None, materials=None):
         self.base = base
+        self.plate_names = plate_names
+        self.materials = materials
         self.objects, self.filaments = _read(base_path) if base_path else ([], 0)
         self._new = []      # new project: {object, plate, name, filament, geometry}
         self._edits = []    # edit: operations on the base
@@ -313,10 +315,12 @@ class Project3mf:
 def project_factory(inputs):
     declared = dict(inputs)
 
-    def project_3mf(base=None):
-        """A 3MF project for build() to return: new (base=None) or an edit of the declared input 3MF `base`."""
+    def project_3mf(base=None, *, plate_names=None, materials=None):
+        """A new project can name its plates and declare each filament's material, in index order."""
         if base is None:
-            return Project3mf(None, None)
+            return Project3mf(None, None, plate_names=plate_names, materials=materials)
+        if plate_names is not None or materials is not None:
+            raise ValueError('plate_names and materials apply only to a new project.')
         if base not in declared or not str(declared[base]).lower().endswith('.3mf'):
             raise ValueError('project_3mf(base) needs the name of a declared .3mf input.')
         return Project3mf(base, declared[base])
@@ -420,6 +424,10 @@ def export(project, out, mode):
         for key in objects:
             combined += _fused(meshes[key])
         manifest['objects'] = list(objects.values())
+        if project.plate_names is not None:
+            manifest['plate_names'] = project.plate_names
+        if project.materials is not None:
+            manifest['materials'] = project.materials
         shapes = [p['geometry'] for p in project._new]
         if mode == 'solid':
             import build123d as cad
