@@ -1,10 +1,11 @@
 /**
  * Read-only decoding of a tool-rack printer's report, as Bambu Studio reads it, for get_printer_status.
  *
- * Source: Bambu Studio v02.09.01.70 (commit 56a57d00a591360cf41bf21383915ee5bf357be5),
+ * Source: Bambu Studio v02.09.01.70 (commit 56a57d00a591360cf41bf21383915ee5bf357be5) and v02.09.02.62,
  * src/slic3r/GUI/DeviceCore: DevNozzleRack.h/.cpp (ParseRackInfoV1_0), DevNozzleSystem.cpp (ParseV2_0),
  * DevFilaSystem.cpp (ParseAmsInfo), DevDefs.h (DevAmsType) and DevUtil.cpp (get_flag_bits).
- * No H3C report has been captured: the field layout is Studio's, not an observed printer's.
+ * No H3C report has been captured here: the H3C field layout is Studio's. P3C fields were compared with a
+ * contributor-supplied sanitized live P3C report (seven docks, B-type rack, AMS-B).
  *
  * This only names what the report says. It is never safety evidence: nothing here selects a nozzle, a filament or a
  * spool, and a rack position, a nozzle id, a logical filament and a profile variant stay separate values.
@@ -55,14 +56,22 @@ export interface ToolRackNozzle {
   colour?: string;
 }
 export interface ToolRackAms { id: string; type: string; trays: number }
+export type ToolRackModel = "h3c" | "p3c";
 export interface ToolRack {
   source: string;
   holder?: ToolRackHolder;
   nozzles: ToolRackNozzle[];
   rackAms: ToolRackAms[];
+  /** Source nozzle ID from `device.nozzle.src_id`, when reported as a non-negative integer. */
+  sourceId?: number;
+  /** Target nozzle ID from `device.nozzle.tar_id`, when reported as a non-negative integer. */
+  targetId?: number;
 }
 
-const SOURCE = "Bambu Studio 02.09.01.70 field layout (DevNozzleRack, DevNozzleSystem, DevFilaSystem); not verified against an H3C report";
+const SOURCES: Record<ToolRackModel, string> = {
+  h3c: "Bambu Studio 02.09.01.70 field layout (DevNozzleRack, DevNozzleSystem, DevFilaSystem); not verified against an H3C report",
+  p3c: "Bambu Studio 02.09.01.70 / 02.09.02.62 P3C field layout (DevNozzleRack, DevNozzleSystem V2, DevFilaSystem); status fields compared with a live P3C report",
+};
 
 /** An integer field, as Studio's `.get<int>()` reads it: a JSON integer only, never a numeric string. */
 function int(value: unknown): number | undefined {
@@ -109,10 +118,11 @@ function decodeNozzle(entry: Record<string, any>, nozzle: Record<string, any>, r
   const addrId = int(entry.addr_id);
   if (addrId !== undefined && addrId >= 0) {
     decoded.addrId = addrId;
-    if (rack.info2 !== undefined) decoded.dockCalibrated = bits(rack.info2, 5 + addrId) === 1;
+    // info2 and exist are 32-bit fields. A bit above 31 is not reported, so it stays unknown rather than false.
+    if (rack.info2 !== undefined && 5 + addrId < 32) decoded.dockCalibrated = bits(rack.info2, 5 + addrId) === 1;
   }
   const exist = int(nozzle.exist);
-  if (exist !== undefined && exist >= 0) decoded.present = bits(exist, id) === 1;
+  if (exist !== undefined && exist >= 0 && id < 32) decoded.present = bits(exist, id) === 1;
   const diameter = typeof entry.diameter === "number" ? entry.diameter : typeof entry.diameter === "string" ? Number(entry.diameter) : undefined;
   if (diameter !== undefined && Number.isFinite(diameter) && diameter > 0) decoded.diameter = diameter;
   if (typeof entry.type === "string" && entry.type) decoded.type = entry.type;
@@ -148,7 +158,7 @@ function rackAmsUnits(raw: Record<string, any>): ToolRackAms[] {
 }
 
 /** The tool rack, nozzles and rack AMS units a report describes, or undefined when it describes none of them. */
-export function decodeToolRack(raw: unknown): ToolRack | undefined {
+export function decodeToolRack(raw: unknown, model: ToolRackModel = "h3c"): ToolRack | undefined {
   if (!object(raw)) return undefined;
   const decoded = object(raw.device?.holder) ? decodeHolder(raw.device.holder) : undefined;
   const holder = decoded?.holder;
@@ -163,5 +173,14 @@ export function decodeToolRack(raw: unknown): ToolRack | undefined {
     : [];
   const rackAms = rackAmsUnits(raw);
   if (!holder && nozzles.length === 0 && rackAms.length === 0) return undefined;
-  return { source: SOURCE, ...(holder ? { holder } : {}), nozzles, rackAms };
+  const sourceId = int(nozzle?.src_id);
+  const targetId = int(nozzle?.tar_id);
+  return {
+    source: SOURCES[model],
+    ...(holder ? { holder } : {}),
+    nozzles,
+    rackAms,
+    ...(sourceId !== undefined && sourceId >= 0 ? { sourceId } : {}),
+    ...(targetId !== undefined && targetId >= 0 ? { targetId } : {}),
+  };
 }

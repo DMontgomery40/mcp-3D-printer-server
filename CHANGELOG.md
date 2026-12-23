@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Decode Bambu Lab P3C (`N11`) live seven-nozzle reports through the shared read-only `toolRack` shape in `get_printer_status`, including its calibrated B-type holder, seven nozzle entries, optional non-negative `sourceId`/`targetId` swap IDs and seven-tray `AMS-B` unit, ported from bambu-printer-mcp 1.1.124. The H3C and P3C remain status-only: no printing, upload, heating, resume or AMS writes.
+- Guard the 32-bit `nozzle.exist` (`id < 32`) and `holder.info2` (`5 + addr_id < 32`) bit checks so out-of-range IDs omit `present`/`dockCalibrated` instead of reporting `false`, and omit negative `src_id`/`tar_id` sentinels.
+- Thanks to [@Fzhiyu1](https://github.com/Fzhiyu1) for contributing [bambu-printer-mcp#226](https://github.com/DMontgomery40/bambu-printer-mcp/pull/226) and the sanitized live P3C status report. Validation uses offline unit and fixture regressions without a P3C on hand.
+
 ## [1.2.98] – 2026-12-16
 
 - Detect Bambu Authorization Control from `raw.fun` bit 29 (`0x20000000`, `MQTT_SIGNATURE_REQUIRED`), surface `mqttSignatureRequired` on Bambu `get_printer_status` when `raw.fun` is present, and emit an optional `printAdvisory` (`code: "authorization-control-active"`) on `counterpart_print_progress` when the active route requires unsigned local commands (direct `lan_mqtt_ftps` or macOS `bambu_native`), matching `bambu-printer-mcp`. Kept separate from `problems[]` so idle status reads never trigger live print-failure alerts, and omitted when Developer Mode is enabled (`fun` bit 29 clear), on `bambu_network` / `bambu_connect` / Linux `bambu_native`, on status-only printers, or when `raw.fun` is absent.
