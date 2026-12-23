@@ -536,7 +536,7 @@ export async function writeCadProject3mf(manifest: unknown, partsDir: string, in
       if (!Array.isArray(values) || values.length !== count) fail(`${key} needs exactly ${count} entries in index order.`);
       return Array.from(values, value => {
         const name = nonEmptyText(value, key).trim();
-        if (name.length > limit || /[\u0000-\u001f\u007f\ufffe\uffff]/.test(name))
+        if (name.length > limit || /[\u0000-\u001f\u007f-\u009f\u2028\u2029\ufffe\uffff]/.test(name))
           fail(`${key} entries must be single lines of at most ${limit} characters.`);
         return name;
       });

@@ -179,7 +179,7 @@ test("CAD plate names and materials must describe the new project's actual plate
   const run = job(t, [[[0,0,0],[3,3,3]]]);
   const fresh = {version:1, objects:[{name:"Shell", plate:1, parts:[{stl:0, name:"Shell", filament:1}]}]};
   for (const key of ["plate_names","materials"]) {
-    for (const bad of ["PC",[],["PC","TPU"],[true],[" "],["a\u0001b"],["z".repeat(201)]])
+    for (const bad of ["PC",[],["PC","TPU"],[true],[" "],["a\u0001b"],["a\u0085b"],["a\u2028b"],["a\u2029b"],["z".repeat(201)]])
       await assert.rejects(writeCadProject3mf({...fresh, [key]:bad}, run.parts, {}, run.out), new RegExp(key));
     await assert.rejects(writeCadProject3mf({version:1, base:"kit", [key]:["x"], edits:[]},run.parts,{kit:KIT},run.out),/new project/);
   }
