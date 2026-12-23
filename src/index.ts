@@ -148,7 +148,7 @@ import { checkedFile } from "./printers/bambu.js";
 import { CONFIRMATION_UNAVAILABLE, confirmationTimedOut, confirmationTimeoutMs } from "./safety/confirmation.js";
 import { validateExpectedPeaks, type ExpectedPeakTemperatures, type PrintSafetyOptions } from "./safety/expected-peaks.js";
 import { DESIGN_PROMPTS, FDM_CAPABILITY_GUIDANCE, FDM_CAPABILITY_RESOURCE, FDM_CAPABILITY_URI, FDM_FIT_GUIDANCE, FDM_FIT_RESOURCE, FDM_FIT_URI, FDM_SLICING_PROMPT, SERVER_INSTRUCTIONS, slicingGuidance } from "./design-guidance.js";
-import { DISCOVER_OUTPUT_SCHEMA, discoverPrinters } from "./counterpart/discovery.js";
+import { DISCOVER_OUTPUT_SCHEMA, discoverPrinters, modelFromSerial } from "./counterpart/discovery.js";
 import { SETUP_FIELDS_OUTPUT_SCHEMA, genericSetupFields, slicerSetup, type SlicerSetup } from "./counterpart/setup.js";
 import { detectProfilesRoot, resolveBblFilamentProfile } from "./slicer/profile-flatten.js";
 import { buildAmsSlotRequest, filamentProfileFields, type FilamentProfileFields } from "./ams-slot.js";
@@ -1973,10 +1973,11 @@ class ThreeDPrinterMCPServer {
           },
           {
             name: "counterpart_make_3mf",
-            description: "Counterpart contract (counterpart/1): combine STL parts exported separately (for example each body of a design) into one new 3MF for multi-colour printing. The parts keep their relative positions as one assembly, and each part prints with its filament number (default: part 1 uses filament 1, part 2 filament 2, and so on). Slice it with slice_stl, passing one load_filaments profile per filament number, then print it with print_3mf and ams_mapping or ams_slots. Never overwrites a file.",
+            description: "Counterpart contract (counterpart/1): combine STL parts into a new 3MF. The default keeps their relative positions in one assembly, and each part prints with its filament number (default: part 1 uses filament 1, part 2 filament 2, and so on). With capabilities.plateLayout use layout plate for separate projects sharing one print. Slice with slice_stl and one load_filaments profile per filament number, then print with print_3mf and ams_mapping or ams_slots. Never overwrites a file.",
             inputSchema: {
               type: "object",
               properties: {
+                layout: { type: "string", enum: ["assembly", "plate"], description: "Keep aligned parts together (assembly, default) or place each STL independently on one plate of the configured printable Bambu printer at full size (plate, 2 to 64 projects). Reuse a filament number to share a spool. Layouts that do not fit the plate are refused and nothing is written." },
                 parts: {
                   type: "array",
                   minItems: 1,
@@ -3069,7 +3070,10 @@ class ThreeDPrinterMCPServer {
             return structured(await this.counterpart.printProgress(target, type.toLowerCase() === "bambu" ? { connectionMode: resolveConnection({}).mode } : {}));
 
           case "counterpart_make_3mf":
-            return structured(await makeCounterpart3mf(args ?? {}));
+            // A plate needs a printable Bambu model: the configured or requested one, else the serial's prefix.
+            // A status-only printer is passed by name so the layout is refused as status-only.
+            return structured(await makeCounterpart3mf(args ?? {},
+              type.toLowerCase() === "bambu" ? target.bambuModel || modelFromSerial(bambuSerial) : undefined));
 
           case "counterpart_part_meshes":
             return structured(await partMeshes(args ?? {}));

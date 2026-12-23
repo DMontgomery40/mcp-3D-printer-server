@@ -10,7 +10,8 @@ import {CAD_CAPABILITY,cadEnabled} from "../cad/contracts.js";
  * adapters supply firmware reads; this module turns them into the shared
  * results, detects capabilities, and fetches camera snapshots.
  */
-import { sliceCapabilities } from "../slicer/capabilities.js";
+import { sliceCapabilities, usesBambuCli } from "../slicer/capabilities.js";
+import { plateLayoutSupported } from "./make-3mf.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isAxiosError, type AxiosInstance } from "axios";
@@ -259,6 +260,9 @@ export class CounterpartService {
         print3mf: !statusOnly, gcode: !statusOnly,
         slicing: statusOnly ? {supports: false, copies: false, orient: false}
           : sliceCapabilities(this.bambuProfileSource().slicerType ?? "bambustudio", true),
+        // Only a printable model with a known plate area, sliced through the Bambu-compatible CLI.
+        ...(!statusOnly && plateLayoutSupported(model) && usesBambuCli(this.bambuProfileSource().slicerType ?? "bambustudio", true)
+          ? {plateLayout: true} : {}),
       },
     };
   }
