@@ -22,12 +22,19 @@ const runtime = {
   timeout: 300000,
 };
 
-function inspect(fixture, mode = "solid", extra = {}) {
+function inspect(fixture, mode = "solid", extra = {}, parameters = {}, edit = undefined) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cad-purpose-"));
   try {
-    fs.writeFileSync(path.join(dir, "p.json"), "{}");
+    fs.writeFileSync(path.join(dir, "p.json"), JSON.stringify(parameters));
     const request = path.join(dir, "request.json");
-    fs.writeFileSync(request, JSON.stringify({ output: dir, name: "part", script: path.join(fixtures, fixture), parameters: path.join(dir, "p.json"), mode, ...extra }));
+    let script = path.join(fixtures, fixture);
+    if (edit) {
+      const source = fs.readFileSync(script, "utf8"), edited = edit(source);
+      assert.notEqual(edited, source, "the edit changes the fixture");
+      script = path.join(dir, "edited.py");
+      fs.writeFileSync(script, edited);
+    }
+    fs.writeFileSync(request, JSON.stringify({ output: dir, name: "part", script, parameters: path.join(dir, "p.json"), mode, ...extra }));
     for (const step of ["build", "inspect"]) {
       const r = spawnSync(python, ["-I", "-B", worker, step, request], { encoding: "utf8", timeout: 240000 });
       assert.equal(r.status, 0, r.stderr);
@@ -293,4 +300,95 @@ test("P3-3: multi-solid parts may move independently in use(), while swapping a 
   assert.ok(check, JSON.stringify(swapped.purpose.requirements));
   assert.equal(check.status, "fail");
   assert.match(check.says, /mirror image/);
+});
+
+// A solid project_3mf() design that declares PURPOSE is held to it as a Shape is. Its STEP holds one fused body per
+// object, while use() may show the object's parts one by one.
+const stand = (kase, edit) => inspect("project_stand.py", "solid", {}, { case: kase }, edit);
+const BUILT_3MF = /^Build the part in use\(\) from the parts build\(\) adds to project_3mf\(\), each object's parts fused into one body/;
+
+test("a two-material 3MF design is evaluated on use(), its parts shown one by one or fused", runtime, () => {
+  for (const kase of ["parts", "fused"]) {
+    const r = stand(kase);
+    assert.equal(r.valid, true);
+    assert.equal(r.ready, true, `${kase}: ${JSON.stringify(r.purpose.blocked)}`);
+    assert.equal(r.purpose.declared, true);
+    assert.equal(find(r, "holds tin").status, "pass");
+    assert.equal(find(r, "rests on desk").status, "pass");
+    assert.ok(r.purpose.loads.length >= 2, "gravity and a press");
+    assert.ok(r.useRendered, "the in-use view is drawn");
+    // The 0.2 mm pad lies flush in the base: the recess behind it is within reach of the desk and must not count again.
+    assert.match(find(r, "mounts desk").says, /^8000 mm\^2/, kase);
+  }
+});
+
+test("a 3MF design whose use() is not what it prints is refused, however thin the second material", runtime, () => {
+  for (const [kase, says] of [["no_pad", /leaves out Grip pad/], ["no_stop", /leaves out Stop/], ["slipped", /do not sit together as they print/], ["apart", /do not sit together as they print/]]) {
+    const r = stand(kase);
+    assert.equal(r.valid, true, "the export is sound");
+    assert.equal(r.ready, false, kase);
+    assert.equal(find(r, "use is the built part").status, "fail");
+    assert.match(find(r, "use is the built part").says, says);
+    assert.match(r.purpose.blocked[0], BUILT_3MF);
+  }
+});
+
+test("a 3MF design with a broken use() assembly keeps its export and is not ready", runtime, () => {
+  for (const [kase, fix, drawn] of [["no_desk", /^Model the desk as world:desk/, true], ["floating_tin", /^Put held:tin where it really rests/, true],
+    ["raises", /^Fix use\(\) \(it raised RuntimeError: no pose\)/, false], ["project", /^Fix use\(\) \(it raised ValueError: use\(\) must return a build123d Shape/, false]]) {
+    const r = stand(kase);
+    assert.equal(r.valid, true);
+    assert.equal(r.ready, false, kase);
+    assert.match(r.purpose.blocked[0], fix);
+    assert.equal(r.useRendered, drawn, kase);
+  }
+  const none = stand("parts", (s) => s.replace("def use():", "def used():"));
+  assert.equal(none.ready, false);
+  assert.match(none.purpose.blocked[0], /^Define use\(\) beside build\(\)/);
+});
+
+test("two 3MF objects of two parts each may stand apart from where they print, but neither may be the other's mirror", runtime, () => {
+  const spaced = inspect("project_pair.py");
+  assert.equal(spaced.ready, true, JSON.stringify(spaced.purpose.blocked));
+  const swapped = inspect("project_pair.py", "solid", {}, { case: "two_lefts" });
+  assert.equal(swapped.ready, false);
+  assert.match(find(swapped, "use is the built part").says, /mirror image/);
+});
+
+test("a 3MF design whose PURPOSE cannot be read is refused, not taken for one without a PURPOSE", runtime, () => {
+  for (const [edit, why] of [[(s) => s.replace("PURPOSE = {", "PURPOSE: dict = {"), /^Fix PURPOSE: declare it as one plain top-level assignment/],
+    [(s) => s.replace('"material": "PETG"', '"material": str("PETG")'), /^Fix PURPOSE: PURPOSE must be a literal dictionary/]]) {
+    const r = stand("parts", edit);
+    assert.equal(r.valid, true);
+    assert.equal(r.ready, false);
+    assert.equal(r.purpose.declared, false);
+    assert.match(r.purpose.blocked[0], why);
+  }
+});
+
+test("a 3MF project with no PURPOSE, in mesh mode or in a check run is as it was: no purpose, no ready, use() not called", runtime, () => {
+  const undeclared = (s) => s.replace("PURPOSE = {", "NOTES = {");
+  for (const r of [stand("raises", undeclared), inspect("project_stand.py", "mesh", {}, { case: "raises" }), inspect("project_stand.py", "solid", { role: "check" }, { case: "raises" })]) {
+    assert.equal(r.valid, true);
+    assert.equal(r.purpose, undefined);
+    assert.equal(r.ready, undefined);
+    assert.equal(r.renders.use, undefined);
+    assert.ok(r.files.includes("part.project.json"));
+    assert.ok(!r.files.some((f) => /\.use\.(step|error)$/.test(f)), r.files.join(", "));
+  }
+});
+
+test("PURPOSE set in any form but one plain assignment is a declaration to fix; a name inside a function is not one", runtime, () => {
+  const read = (source) => {
+    const code = `import sys, json, tempfile, os; sys.path.insert(0, ${JSON.stringify(path.dirname(worker))}); from purpose import read
+with tempfile.TemporaryDirectory() as d:
+    f = os.path.join(d, "s.py"); open(f, "w").write(sys.argv[1]); print(json.dumps(read(f)))`;
+    const r = spawnSync(python, ["-I", "-B", "-c", code, source], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  for (const source of ['if True:\n    PURPOSE = {"for": "x"}', "P, PURPOSE = {}, {}", "from x import PURPOSE", 'PURPOSE: dict = {"for": "x"}'])
+    assert.match(read(source)[1] ?? "", /plain top-level assignment/, source);
+  for (const source of ["P = {}", "def build():\n    PURPOSE = 1", 'x = "PURPOSE"  # PURPOSE']) assert.deepEqual(read(source), [null, null], source);
+  assert.deepEqual(read('PURPOSE = {"for": "x"}'), [{ for: "x" }, null]);
 });

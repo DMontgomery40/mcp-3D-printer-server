@@ -1,0 +1,25 @@
+"""A left and a right two-colour stand, mirror images with the same round badge let into each: two 3MF objects of two
+parts, printed 40 mm apart. use() places them 70 mm apart, their parts one by one, with a bar across both."""
+from build123d import Box, Compound, Cylinder, Plane, Pos, mirror
+P = {"case": "spaced"}
+PURPOSE = {"for": "a pair of desktop stands to support a bar", "modelled_on": "pair of bookend-style stands",
+           "holds": [{"body": "bar", "mass_g": 120}], "mounts": [{"body": "desk", "by": "rests"}]}
+BADGE = Pos(6, 16, 23.8) * Cylinder(4, 0.4)
+def _left():
+    base = Pos(0, 0, 4) * Box(26, 44, 8)
+    back = Pos(6, 16, 16) * Box(14, 12, 16)
+    lug = Pos(-7, -14, 12) * Box(12, 12, 8)
+    return [base + back + lug - BADGE, BADGE]
+def _right():
+    return [mirror(s, Plane.YZ) for s in _left()]
+def build():
+    project = project_3mf()
+    for x, name, parts in ((-20, "Left", _left()), (20, "Right", _right())):
+        for part, what, filament in zip(parts, ("stand", "badge"), (1, 2)):
+            project.add_part(Pos(x, 0, 0) * part, name=f"{name} {what}", filament=filament, object=name)
+    return project
+def use():
+    right = _left() if P["case"] == "two_lefts" else _right()
+    bar = Pos(0, 16, 30) * Box(90, 30, 12); bar.label = "held:bar"
+    desk = Pos(0, 0, -10) * Box(300, 300, 20); desk.label = "world:desk"
+    return Compound(children=[Pos(-35, 0, 0) * s for s in _left()] + [Pos(35, 0, 0) * s for s in right] + [bar, desk])

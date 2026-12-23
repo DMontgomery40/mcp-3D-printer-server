@@ -8,6 +8,7 @@ used, with what it holds (held:<name>) and what it meets (world:<name>). The for
 computed from that geometry, never supplied. cad_run records final only when every requirement passes.
 """
 import ast
+import json
 import math
 import re
 from pathlib import Path
@@ -36,6 +37,7 @@ INSIDE_MM = TOUCH_MM     # a held body may sink this far into the part (its volu
 INSIDE_MM3 = 1.0        # and an overlap below this is a boolean sliver where faces meet, not a body inside the part
 INSIDE_SHARE = 0.5      # more than this share of a held body inside the part is buried, however thin (a 0.3 mm photo in a slab)
 SAME_SHAPE = 0.02       # use()'s part matches build()'s within this fraction: volume, surface area and each principal moment
+SAME_BODY = 1e-4        # and a body of use() is one of a 3MF project's own parts within this: a thin second colour is well under SAME_SHAPE
 HELD_DENSITY = (0.03, 8.0)  # g/cm^3: a paper-towel roll is about 0.09, expanded foam 0.02 to 0.03, steel tools under 8; outside it the held body is not the object
 FLAT = 0.9              # a patch whose mean normal is shorter than this is not one plane
 WORLD_AREA = 3.0        # a tape or rest surface reaches this many times the contact's area in its plane
@@ -50,7 +52,7 @@ def read(script):
         return None, f'the script could not be read ({type(e).__name__})'
     found = [n for n in tree.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'PURPOSE' for t in n.targets)]
     if not found:
-        return None, None
+        return None, ('declare it as one plain top-level assignment, PURPOSE = {...}' if _binds_purpose(tree) else None)
     if len(found) > 1:
         return None, 'declare exactly one top-level PURPOSE'
     try:
@@ -58,6 +60,27 @@ def read(script):
     except ValueError:
         return None, 'PURPOSE must be a literal dictionary (no names or calls)'
     return (value, None) if isinstance(value, dict) else (None, 'PURPOSE must be a dictionary')
+
+
+def _binds_purpose(tree):
+    """Whether module code outside functions and classes sets PURPOSE in a form read() cannot take (annotated,
+    conditional, unpacked, imported): a declaration to fix, not an absent one."""
+    nodes = list(tree.body)
+    while nodes:
+        n = nodes.pop()
+        if (isinstance(n, ast.Name) and n.id == 'PURPOSE' and isinstance(n.ctx, ast.Store)) or (isinstance(n, ast.alias) and (n.asname or n.name) == 'PURPOSE'):
+            return True
+        if not isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            nodes += ast.iter_child_nodes(n)
+    return False
+
+
+def applies(request, project):
+    """Whether a run is held to a PURPOSE: every solid design, but a 3MF project only when its script declares one,
+    however badly (without one its result stays as it was). A check part or reference export is not the design."""
+    if request.get('mode', 'solid') != 'solid' or request.get('role') == 'check':
+        return False
+    return not project or read(request['script']) != (None, None)
 
 
 def compile_purpose(p):
@@ -252,11 +275,65 @@ def _solid_signature(solid):
     }
 
 
+def _invariants(shape):
+    moments = sorted(float(v) for v in np.linalg.eigvalsh(np.array(shape.matrix_of_inertia, float)))
+    return {'volume': float(shape.volume), 'area': float(shape.area), 'moments': moments}
+
+
 def signature(shape):
     """What a rigid move keeps: volume, surface area, principal moments, and per-solid signatures."""
-    moments = sorted(float(v) for v in np.linalg.eigvalsh(np.array(shape.matrix_of_inertia, float)))
-    return {'volume': float(shape.volume), 'area': float(shape.area), 'moments': moments,
-            'solids': [_solid_signature(s) for s in _solids(shape)]}
+    return {**_invariants(shape), 'solids': [_solid_signature(s) for s in _solids(shape)]}
+
+
+def _same_body(a, b):
+    close = lambda x, y, scale: abs(x - y) <= SAME_BODY * scale
+    return (close(a['volume'], b['volume'], b['volume']) and close(a['area'], b['area'], b['area'])
+            and all(close(x, y, b['moments'][-1]) for x, y in zip(a['moments'], b['moments'])))
+
+
+def _pair_off(mine, theirs):
+    """What is left of theirs when each of mine takes one body the same as it, and whether each found one."""
+    left, found = list(theirs), True
+    for m in mine:
+        i = next((i for i, t in enumerate(left) if _same_body(m, t)), None)
+        if i is None:
+            found = False
+        else:
+            del left[i]
+    return left, found
+
+
+def _as_printed(solids, project, built):
+    """The part bodies of a 3MF project's use() as they print: (bodies, what is wrong or None). The parts of one object
+    print as one piece, so where use() shows them one by one they are fused, as build()'s own STEP fuses them; separate
+    objects that only meet in use stay separate. When every body is one of the project's own parts, they must make up
+    exactly the printed bodies: a thin second colour left out or slipped is far below what SAME_SHAPE can see."""
+    from build123d import import_step
+    objects = json.loads(Path(str(project) + '.project.json').read_text())['objects']
+    if sum(len(o['parts']) for o in objects) < 2:
+        return solids, None
+    breps = {c.label: c for c in import_step(str(Path(str(project) + '.parts') / 'parts.step')).children}
+    known = [{'object': o, 'name': p['name'], **_invariants(s)}
+             for o, obj in enumerate(objects) for p in obj['parts'] for s in _solids(breps[str(p['stl'])])]
+    # Which object each body belongs to. Objects that share an identical part (a left and a right bracket, each with
+    # its own inlay) are taken together: whose it is shows in what it touches.
+    bodies, group, homes = [_invariants(s) for s in solids], list(range(len(objects))), []
+    for body in bodies:
+        home = sorted({group[k['object']] for k in known if _same_body(body, k)})
+        group = [home[0] if g in home else g for g in group]
+        homes.append(home[0] if home else None)
+    out = [s for s, home in zip(solids, homes) if home is None]
+    for g in sorted(set(group)):
+        mine = [s for s, home in zip(solids, homes) if home is not None and group[home] == g]
+        several = any(len(obj['parts']) > 1 for o, obj in enumerate(objects) if group[o] == g)
+        out += mine[0].fuse(*mine[1:]).solids() if several and len(mine) > 1 else mine
+    if None in homes:
+        return out, None                # something else stands for the part: held to the shape build() exports, as any design is
+    left, found = _pair_off([_invariants(s) for s in out], built['solids'])
+    if found and not left:
+        return out, None
+    missing = sorted({k['name'] for k in _pair_off(bodies, known)[0]})
+    return out, (f'use() leaves out {", ".join(missing)}'[:300] if missing else 'the parts in use() do not sit together as they print')
 
 
 def _moments_close(a, b):
@@ -434,8 +511,9 @@ def _overlap(a, b, part_mesh=None):
     return inside, depth
 
 
-def evaluate(use_step, compiled, built=None):
-    """Each requirement's status on the use() assembly, the computed loads at the mounts, and what blocks ready."""
+def evaluate(use_step, compiled, built=None, project=None):
+    """Each requirement's status on the use() assembly, the computed loads at the mounts, and what blocks ready.
+    project is the run's base path when build() returned a 3MF project."""
     from build123d import Compound, import_step, CenterOf
     results, loads, notes = [], [], []
     for name, problem in compiled['requirements']:
@@ -461,14 +539,22 @@ def evaluate(use_step, compiled, built=None):
         results.append({'requirement': 'use', 'status': 'not_modelled', 'says': 'use() returned no part bodies besides held: and world: ones',
                         'fix': 'Return the part itself in use() too, beside its held: and world: bodies (label it anything else)'})
         return results, loads, notes
+    # What use() is built from: build() of a 3MF project returns the project, not a shape to pose.
+    origin, apart = 'build()', None
+    if project is not None and built:
+        origin = 'the parts build() adds to project_3mf(), each object\'s parts fused into one body'
+        part, apart = _as_printed(part, project, built)
     part_shape = Compound(children=part) if len(part) > 1 else part[0]
     part_mesh = _mesh(part_shape)
     vol = sum(s.volume for s in part)
     part_mass = vol * compiled['density'] / 1000.0                     # g
     build_volume = built['volume'] if built else None
-    if build_volume and abs(vol - build_volume) > SAME_SHAPE * build_volume + 1.0:
+    if apart:
+        results.append({'requirement': 'use is the built part', 'status': 'fail', 'says': apart,
+                        'fix': f'Build the part in use() from {origin} (the same bodies, moved into the pose it is used in): {apart}, so nothing checked in use() is the part that prints'})
+    elif build_volume and abs(vol - build_volume) > SAME_SHAPE * build_volume + 1.0:
         results.append({'requirement': 'use is the built part', 'status': 'fail', 'says': f'the part in use() is {vol:.0f} mm^3, the part build() exports {build_volume:.0f} mm^3',
-                        'fix': f'Build the part in use() from build() (the same bodies, moved into the pose it is used in): its {vol:.0f} mm^3 is not the {build_volume:.0f} mm^3 build() exports, so nothing checked in use() is the part that prints'})
+                        'fix': f'Build the part in use() from {origin} (the same bodies, moved into the pose it is used in): its {vol:.0f} mm^3 is not the {build_volume:.0f} mm^3 build() exports, so nothing checked in use() is the part that prints'})
     elif build_volume:
         # Match solids one by one so multi-solid parts (e.g. two wall brackets) may move independently into their used
         # spacing, while still verifying every solid's volume, area, principal moments and chiral handedness (no mirror).
@@ -479,7 +565,7 @@ def evaluate(use_step, compiled, built=None):
             if len(u_solids) != len(b_solids):
                 results.append({'requirement': 'use is the built part', 'status': 'fail',
                                 'says': f'the part in use() has {len(u_solids)} solid(s) against {len(b_solids)} in build()',
-                                'fix': f'Build the part in use() from build() (the same bodies, moved into the pose it is used in): its shape is not the shape build() exports ({len(u_solids)} solid(s) instead of {len(b_solids)}), so nothing checked in use() is the part that prints'})
+                                'fix': f'Build the part in use() from {origin} (the same bodies, moved into the pose it is used in): its shape is not the shape build() exports ({len(u_solids)} solid(s) instead of {len(b_solids)}), so nothing checked in use() is the part that prints'})
             else:
                 proper_adj, any_adj = [], []
                 for us in u_solids:
@@ -498,17 +584,17 @@ def evaluate(use_step, compiled, built=None):
                     if _bipartite_match(any_adj, len(b_solids)) == len(b_solids):
                         results.append({'requirement': 'use is the built part', 'status': 'fail',
                                         'says': 'the part in use() is a mirror image of the part build() exports, which no rigid move can produce',
-                                        'fix': 'Build the part in use() from build() using only translations and rotations (do not mirror it): a mirrored chiral part is not the shape build() exports, so nothing checked in use() is the part that prints'})
+                                        'fix': f'Build the part in use() from {origin} using only translations and rotations (do not mirror it): a mirrored chiral part is not the shape build() exports, so nothing checked in use() is the part that prints'})
                     else:
                         results.append({'requirement': 'use is the built part', 'status': 'fail',
                                         'says': f'the part in use() has {vol:.0f} mm^3 like the part build() exports, but {mine["area"]:.0f} mm^2 of surface against {built["area"]:.0f} mm^2 and other moments of inertia',
-                                        'fix': f'Build the part in use() from build() (the same bodies, moved into the pose it is used in): its shape is not the shape build() exports ({mine["area"]:.0f} mm^2 of surface, not {built["area"]:.0f} mm^2, though both are {vol:.0f} mm^3), so nothing checked in use() is the part that prints'})
+                                        'fix': f'Build the part in use() from {origin} (the same bodies, moved into the pose it is used in): its shape is not the shape build() exports ({mine["area"]:.0f} mm^2 of surface, not {built["area"]:.0f} mm^2, though both are {vol:.0f} mm^3), so nothing checked in use() is the part that prints'})
         else:
             off = lambda a, b: abs(a - b) > SAME_SHAPE * abs(b) + 1e-6 * max(built['moments'][-1], 1.0)
             if abs(mine['area'] - built['area']) > SAME_SHAPE * built['area'] + 1.0 or any(off(a, b) for a, b in zip(mine['moments'], built['moments'])):
                 results.append({'requirement': 'use is the built part', 'status': 'fail',
                                 'says': f'the part in use() has {vol:.0f} mm^3 like the part build() exports, but {mine["area"]:.0f} mm^2 of surface against {built["area"]:.0f} mm^2 and other moments of inertia',
-                                'fix': f'Build the part in use() from build() (the same bodies, moved into the pose it is used in): its shape is not the shape build() exports ({mine["area"]:.0f} mm^2 of surface, not {built["area"]:.0f} mm^2, though both are {vol:.0f} mm^3), so nothing checked in use() is the part that prints'})
+                                'fix': f'Build the part in use() from {origin} (the same bodies, moved into the pose it is used in): its shape is not the shape build() exports ({mine["area"]:.0f} mm^2 of surface, not {built["area"]:.0f} mm^2, though both are {vol:.0f} mm^3), so nothing checked in use() is the part that prints'})
     part_com = np.array(list(part_shape.center(CenterOf.MASS)), float) if vol > 0 else part_mesh.center_mass
     masses = [('the part', part_mass, part_com)]
     held_faces = []
@@ -701,10 +787,11 @@ def evaluate(use_step, compiled, built=None):
 
 
 def inspect_purpose(request, built=None):
-    """The purpose block of a solid result, or None for mesh mode and 3MF projects (their paths are unchanged)."""
+    """The purpose block of a solid result, or None where applies() says there is nothing to hold the run to."""
     base = Path(request['output']) / request['name']
-    if request.get('mode', 'solid') != 'solid' or Path(str(base) + '.project.json').exists() or request.get('role') == 'check':
-        return None                     # a check part or reference export is not the design: nothing to hold it to
+    project = Path(str(base) + '.project.json').exists()
+    if not applies(request, project):
+        return None
     p, error = read(request['script'])
     if p is None:
         why = (f'Fix PURPOSE: {error}' if error else 'Add PURPOSE = {"for": ..., "modelled_on": ...} beside P: what the part is for in the person\'s words and the bought product it follows (plus holds, mounts and use() when it carries something), so its use can be checked')
@@ -712,7 +799,7 @@ def inspect_purpose(request, built=None):
                 'loads': [], 'not_checked': [], 'blocked': [why + '.'], 'ready': False}
     compiled = compile_purpose(p)
     try:
-        results, loads, notes = evaluate(Path(str(base) + '.use.step'), compiled, signature(built) if built is not None else None)
+        results, loads, notes = evaluate(Path(str(base) + '.use.step'), compiled, signature(built) if built is not None else None, base if project else None)
     except Exception as e:   # a measurement that failed proves nothing: reported, and it blocks ready
         loads, notes = [], []
         results = [{'requirement': n, 'status': 'fail' if pr else 'pass', 'says': pr or 'stated'} for n, pr in compiled['requirements']]

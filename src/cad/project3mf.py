@@ -436,3 +436,14 @@ def export(project, out, mode):
             cad.export_step(cad.Compound(children=labelled), str(out) + '.step')
     trimesh.util.concatenate(combined).export(str(out) + '.stl')
     Path(str(out) + '.project.json').write_text(json.dumps(manifest))
+
+
+def export_parts(project, out):
+    """The B-rep of each part of a new project, labelled with its STL number in the manifest. The combined STEP holds
+    one fused body per object, while use() may show an object's parts one by one: the inspection reads these to tell
+    which of use()'s bodies print as one piece (purpose.py)."""
+    import build123d as cad
+    parts = [p['geometry'].moved(cad.Location()) for p in project._new]
+    for index, part in enumerate(parts):
+        part.label = str(index)
+    cad.export_step(cad.Compound(children=parts), str(Path(str(out) + '.parts') / 'parts.step'))
