@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [1.2.99] – 2026-12-23
 
 - Decode Bambu Lab P3C (`N11`) live seven-nozzle reports through the shared read-only `toolRack` shape in `get_printer_status`, including its calibrated B-type holder, seven nozzle entries, optional non-negative `sourceId`/`targetId` swap IDs and seven-tray `AMS-B` unit, ported from bambu-printer-mcp 1.1.124. The H3C and P3C remain status-only: no printing, upload, heating, resume or AMS writes.
 - Guard the 32-bit `nozzle.exist` (`id < 32`) and `holder.info2` (`5 + addr_id < 32`) bit checks so out-of-range IDs omit `present`/`dockCalibrated` instead of reporting `false`, and omit negative `src_id`/`tar_id` sentinels.
