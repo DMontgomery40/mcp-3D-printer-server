@@ -180,7 +180,7 @@ async function buildNameIndex(
  *   - Unknown name (broken `inherits` reference).
  *   - Cycles (A -> B -> A).
  */
-function flattenByName(
+export function flattenByName(
   leafName: string,
   index: NameIndex,
   visiting = new Set<string>()

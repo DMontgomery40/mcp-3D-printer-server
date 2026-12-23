@@ -11,6 +11,7 @@ import {CAD_CAPABILITY,cadEnabled} from "../cad/contracts.js";
  * results, detects capabilities, and fetches camera snapshots.
  */
 import { sliceCapabilities, usesBambuCli } from "../slicer/capabilities.js";
+import { supportsFilamentPresets } from "../slicer/filament-presets.js";
 import { plateLayoutSupported } from "./make-3mf.js";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -334,6 +335,8 @@ export class CounterpartService {
         // Only a printable model with a known plate area, sliced through the Bambu-compatible CLI.
         ...(!statusOnly && plateLayoutSupported(model) && usesBambuCli(this.bambuProfileSource().slicerType ?? "bambustudio", true)
           ? {plateLayout: true} : {}),
+        ...(!statusOnly && supportsFilamentPresets(this.bambuProfileSource().slicerType ?? "bambustudio")
+          ? {filamentPresets: true, customFilaments: true} : {}),
       },
     };
   }
@@ -350,10 +353,12 @@ export class CounterpartService {
       ({identity, capabilities} = this.bambuInfo(model, serial));
     } else {
       // Unknown until the printer answers: reported as not available rather than guessed.
+      const genericSlicer = this.bambuProfileSource().slicerType ?? "prusaslicer";
       capabilities = {
         progress: true, layers: false, camera: overrideSnapshotUrl() ? "http-snapshot" : "none", filaments: "single",
         pause: false, resume: false, cancel: true, print3mf: false, gcode: true,
-        slicing: sliceCapabilities(this.bambuProfileSource().slicerType ?? "prusaslicer", false),
+        slicing: sliceCapabilities(genericSlicer, false),
+        ...(supportsFilamentPresets(genericSlicer) ? {filamentPresets: true, customFilaments: true} : {}),
       };
     }
     if (cadEnabled()) capabilities.cad = CAD_CAPABILITY;
@@ -396,10 +401,12 @@ export class CounterpartService {
         generic.supportsPauseResume(host, port, apiKey).catch(() => false),
         this.cameraCapability(generic, target),
       ]);
+      const genericSlicer = this.bambuProfileSource().slicerType ?? "prusaslicer";
       capabilities = {
         progress: true, layers, camera, filaments: "single",
         pause: pauseResume, resume: pauseResume, cancel: true, print3mf: false, gcode: true,
-        slicing: sliceCapabilities(this.bambuProfileSource().slicerType ?? "prusaslicer", false),
+        slicing: sliceCapabilities(genericSlicer, false),
+        ...(supportsFilamentPresets(genericSlicer) ? {filamentPresets: true, customFilaments: true} : {}),
       };
     }
     if (cadEnabled()) capabilities.cad = CAD_CAPABILITY;

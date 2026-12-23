@@ -193,7 +193,8 @@ test("single-colour MCP calls use a new printer report and never ignore a malfor
   };
   const transparent = await sliced();
   assert.deepEqual(transparent.mapping, [{index:1, slot:254}]);
-  assert.equal(transparent.trays[0].colour, "#000000");
+  assert.equal(transparent.trays[0].colour, "#00000000");
+  assert.equal(transparent.trays[0].opacity, "clear");
   for (const count of [2, 1, 1, 1, 1]) {
     const both = await sliced(true);
     assert.deepEqual(both.trays, []);

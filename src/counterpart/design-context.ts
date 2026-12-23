@@ -7,11 +7,12 @@
 import { MACHINE_LIMITS, isDualNozzleModel, normalizeModel } from "../safety/limits.js";
 import { reportedNozzles } from "../safety/printer-state.js";
 import { feedFromBambuReport } from "../slicer/filament-feed.js";
+import { filamentOpacity, normalizeFilamentColour } from "../slicer/filament-presets.js";
 import { COUNTERPART_CONTRACT, type FilamentSlot } from "./contract.js";
 
 export type DesignInventory = "unknown" | "partial" | "reported";
 export interface DesignTool { id: number; diameterMm: number; type?: string; flow?: string }
-export interface DesignSpool { slot: number; feed: string; label?: string; name?: string; material?: string; colour?: string }
+export interface DesignSpool { slot: number; feed: string; label?: string; name?: string; material?: string; colour?: string; opacity?: "opaque" | "translucent" | "clear" }
 export interface DesignContext {
   contract: typeof COUNTERPART_CONTRACT;
   model?: string;
@@ -37,10 +38,8 @@ interface Tray {
 export const boundedText = (value: unknown, max = 80): string | undefined =>
   typeof value === "string" ? value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ").trim().slice(0, max) || undefined : undefined;
 
-const hexColour = (value: unknown): string | undefined => {
-  const match = /^#?([0-9a-f]{6})(?:[0-9a-f]{2})?$/i.exec(typeof value === "string" ? value.trim() : "");
-  return match ? `#${match[1].toUpperCase()}` : undefined;
-};
+const hexColour = (value: unknown): string | undefined =>
+  typeof value === "string" ? normalizeFilamentColour(value) ?? undefined : undefined;
 
 /** Installed nozzles from a Bambu report. Unreliable telemetry is unknown, never a guessed 0.4 mm. */
 export function reportedTools(raw: Record<string, any>, model: string): DesignTool[] {
@@ -84,8 +83,10 @@ export function bambuDesignContext(model: string | undefined, observation?: {
     const slot = tray.ams_id !== null && tray.ams_id >= 128 ? tray.ams_id : tray.slot;
     const material = boundedText(tray.tray_type), name = boundedText(tray.spool_name), place = boundedText(tray.label);
     const colour = hexColour(tray.tray_color);
+    const opacity = filamentOpacity(tray.tray_color, name ?? material);
     return [{ slot, feed: slot >= 254 ? "external" : "ams", ...(place ? { label: place } : {}),
-      ...(material ? { material } : {}), ...(name && name !== material ? { name } : {}), ...(colour ? { colour } : {}) }];
+      ...(material ? { material } : {}), ...(name && name !== material ? { name } : {}), ...(colour ? { colour } : {}),
+      ...(opacity !== "opaque" ? { opacity } : {}) }];
   }).slice(0, 64);
   return {
     ...base, observedAt: new Date(receivedAt).toISOString(), inventory: feed.known ? "reported" : "partial",
@@ -128,9 +129,11 @@ export function genericDesignContext(input: {
   const known = (slots ?? []).filter(slot => slot.source !== "unknown" && boundedText(slot.material));
   const loaded = known.map((slot): DesignSpool => {
     const material = boundedText(slot.material), name = boundedText(slot.name), colour = hexColour(slot.color);
+    const opacity = filamentOpacity(slot.color, name ?? material);
     // The one fixed feed of a single-extruder printer, numbered as a Bambu external spool.
     return { slot: 254, feed: "external", label: "Spool", ...(material ? { material } : {}),
-      ...(name && name !== material ? { name } : {}), ...(colour ? { colour } : {}) };
+      ...(name && name !== material ? { name } : {}), ...(colour ? { colour } : {}),
+      ...(opacity !== "opaque" ? { opacity } : {}) };
   }).slice(0, 64);
   const inventory: DesignInventory = !slots?.length || !known.length ? "unknown"
     : known.length === slots.length && loaded.every(spool => spool.colour) ? "reported" : "partial";
@@ -162,7 +165,8 @@ export const DESIGN_CONTEXT_OUTPUT_SCHEMA = {
     tools: { type: "array", items: { type: "object", properties: { id: integer, diameterMm: { type: "number" }, type: text, flow: text },
       required: ["id", "diameterMm"] } },
     loaded: { type: "array", maxItems: 64, items: { type: "object", properties: { slot: integer, feed: text, label: text, material: text, name: text,
-      colour: { type: "string", pattern: "^#[0-9A-F]{6}$" } }, required: ["slot", "feed"] } },
+      colour: { type: "string", pattern: "^#[0-9A-F]{6}([0-9A-F]{2})?$" },
+      opacity: { type: "string", enum: ["opaque", "translucent", "clear"] } }, required: ["slot", "feed"] } },
   },
   required: ["contract", "inventory"],
 } as const;
