@@ -235,7 +235,8 @@ The optional FULU **BambuNetwork bridge** is a separate runtime. With `BAMBU_DEF
 - `counterpart_discover_printers` finds printers on the local network without contacting them: Bambu Lab printers from their own SSDP announcements (serial, `bambu_model` value, name, firmware), and OctoPrint, Klipper (Moonraker) and PrusaLink hosts from their Bonjour adverts (`dns-sd` on macOS, `avahi-browse` on Linux). When an OctoPrint instance advertises a [path in its Bonjour TXT record](https://docs.octoprint.org/en/master/bundledplugins/discovery.html), use the returned `url` for setup and approval. `host` and `port` remain available. Discovery ignores login fields and keeps two paths on one host separate.
 - `counterpart_setup_fields` lists every `PRINTER_TYPE` this server drives and the `.env` settings it reads for each (field role, variable, label, hint, required, the Bambu model choices and the model each serial prefix names, and `cameraSnapshot`: whether `camera_snapshot` reads the printer's camera with only those settings, `false` for every kind here), so a client can offer printer setup without printer tables of its own, and the slicer it would run (type, path, whether it is there, and the Bambu profiles folder) with the `SLICER_TYPE`, `SLICER_PATH` and `BAMBU_PROFILES_ROOT` fields, required only when what they default to is missing
 - `counterpart_propose_filaments` proposes which loaded spool prints each of a model's colours before slicing: nearest OKLab colour with the asked-for material preferred, one feed per print (the AMS or the external spool), a `verdict` and a person-readable `note` per part ("White isn't loaded. Closest loaded: A2 Sunflower Yellow PLA Basic."), each spool's `label`, `name` and slicer `profile`, and, with the person's `chosen` spools, a check against what is loaded now and the full `mapping` including painted slots
-- `counterpart_make_3mf` combines STL parts exported separately into one new 3MF for multi-colour printing: one assembly whose parts keep their relative positions, each printing with its own filament number
+- `counterpart_make_3mf` combines STL parts exported separately into one new 3MF for multi-colour printing: one assembly whose parts keep their relative positions, each printing with its own filament number. With `layout: "plate"` it places 2 to 64 independent STLs on one plate of a printable Bambu Lab printer at full size, sharing or separating filament groups
+- `counterpart_design_context` gives a design worker compact printer facts: build volume and heater limits where known, installed nozzles, feed capacity and the spools the printer reports now, with `inventory` saying how complete that list is. It never authorizes a print
 - `get_printer_filaments` slots carry `label` ("A2", "External", "Spool") and a `name` a person reads (Bambu: Bambu Studio's colour name and the product, "Sunflower Yellow PLA Basic")
 - Errors carry their details in `structuredContent` (`status`, `retryable`, `suggestion`, `message`); a printer refusal on `print_3mf` also carries a stable `code`: `printer-command-rejected`, `printer-not-ready`, or `printer-upload-failed` when the file didn't reach the printer and no print command was sent, so a client can act on the code instead of the wording. A Bambu `print_3mf` call made with a progress token reports its LAN upload as MCP progress: `progress` is bytes sent, `total` the file's bytes, and `_meta["counterpart/stage"]` is `"upload"`, at most once per whole percent.
 - STL tools: inspect dimensions, scale, rotate, translate, extend the base, merge vertices, center, lay flat, transform one section of a model, and render multi-angle SVG previews
@@ -598,6 +599,25 @@ Describe the printer in the shared `counterpart/1` shape: the server's name and 
 
 `capabilities.diagnostics` is `true` when this server has `counterpart_diagnostics`; an older server leaves it out.
 
+`capabilities.plateLayout` is `true` when `counterpart_make_3mf` can place independent projects on one plate for this printer (`layout: "plate"`): a printable Bambu Lab model with a verified plate area (P1P, P1S, X1 Carbon, X1E, A1, A1 mini, H2D), sliced through Bambu Studio or another Bambu-compatible CLI. It is absent for status-only printers (H3C, P3C) and other printer types. `plateFilamentLimit` is left out: an AMS printer has no fixed filament count to promise, so a client shows no limit warning.
+
+#### counterpart_design_context
+
+Compact design facts for the selected printer, in the shared `counterpart/1` shape, for a design worker. It is a hint, never evidence for printing: print tools read the printer again. It returns no serials, addresses, credentials, file paths, raw reports or job details. `configured_only: true` answers from configuration alone, with `inventory: "unknown"`. Otherwise it reads the printer once, for at most 3 seconds (`DESIGN_CONTEXT_LIVE_MS`), and a failed or late read keeps the configured facts with an unknown inventory.
+
+- `model`: the same value `counterpart_printer_info` reports, so a client can compare the two.
+- `volumeMm` and `maxC` (`nozzle`, `bed`, `chamber`): Bambu printers use this server's machine limits for the model. Other printer types report `volumeMm` only from a rectangular OctoPrint printer profile, and `maxC` only when `PRINTER_MAX_NOZZLE_TEMP`, `PRINTER_MAX_BED_TEMP` and `PRINTER_MAX_CHAMBER_TEMP` are all set. Klipper axis travel is not a build volume, and the built-in heater defaults are this server's safety caps, not the printer's.
+- `tools`: installed nozzle diameters. Bambu reports `id`, `diameterMm`, and `type`/`flow` where the printer reports them; unreliable nozzle telemetry is left out, never guessed. Other printer types report one nozzle from OctoPrint's printer profile, Klipper's `[extruder] nozzle_diameter` or PrusaLink's `nozzle_diameter`.
+- `inventory`, `observedAt`, `amsSlots`, `externalHolders` and `loaded` (`slot`, `feed`, `label`, `material`, `name`, `colour` as `#RRGGBB`): what the printer reports now. A Bambu read must be a fresh MQTT report under 30 seconds old from the configured model; a stale, mismatched or failed read leaves `inventory: "unknown"`. Spoolman's active spool on Klipper and Creality (Moonraker) appears as slot 254, `feed: "external"`. `inventory` is `reported` when every feed is known, `partial` when some are, and `unknown` otherwise.
+- The status-only H3C and P3C report their model and `inventory: "unknown"`. They are never read for design.
+
+```json
+{ "contract": "counterpart/1", "model": "p1s", "inventory": "reported", "observedAt": "2026-12-23T12:00:00.000Z",
+  "volumeMm": [256, 256, 256], "maxC": { "nozzle": 300, "bed": 100, "chamber": 0 }, "amsSlots": 4, "externalHolders": 1,
+  "tools": [{ "id": 0, "diameterMm": 0.4, "type": "hardenedsteel", "flow": "standard" }],
+  "loaded": [{ "slot": 0, "feed": "ams", "label": "A1", "material": "PLA", "colour": "#FF0000" }] }
+```
+
 #### counterpart_self_check
 
 Whether this install's own runtime dependencies loaded: `{contract, server: {name, version}, ok, checks: [{name, ok, optional?, version?, message?}]}`. One check says the running server is its installed package's version; one per dependency in `package.json` says it resolves from this install, loads, and its installed version meets the exact pin (such as `bambu-node`), `^` or `~` range; `web crypto` says the global Web Crypto API the streamable HTTP transport needs is present. `sharp`, an optional dependency, is marked `optional` and does not make `ok` false. Run it after an update. It contacts no printer. bambu-printer-mcp returns the same shape.
@@ -630,6 +650,8 @@ Takes `{parts: [{stl_path, name, filament?}], out_path}` and writes a new 3MF fo
 ```json
 { "parts": [{ "stl_path": "/Users/yourname/parts/body.stl", "name": "Body" }, { "stl_path": "/Users/yourname/parts/lid.stl", "name": "Lid", "filament": 2 }], "out_path": "/Users/yourname/parts/assembly.3mf" }
 ```
+
+`layout: "plate"` places independent projects on one plate instead, when `counterpart_printer_info` advertises `capabilities.plateLayout`. Each of 2 to 64 STLs becomes its own object at full size in its own orientation, resting on the bed, with 8 mm between footprints and a 6 mm margin. Parts that reuse a filament number share a spool; filament numbers must run from 1 without gaps. The plate area comes from the configured model's Bambu Studio 02.08.02.61 machine preset: the P1P, P1S, X1 Carbon and X1E keep clear of the excluded front-left strip (x below 18 mm), and the H2D uses the 25 to 325 mm overlap that both nozzles reach. A part too large for that area, or projects that cannot all fit at full size, are refused and nothing is written; no model is ever scaled. `objects` is then the number of projects. Status-only printers and other printer types are refused. Read the result with `list_3mf_plates` and slice it with `slice_stl`, as any 3MF.
 
 #### camera_snapshot
 
