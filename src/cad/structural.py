@@ -27,6 +27,7 @@ result: status 'ok' or 'refused' (then refusal {code, message, details}). Only '
 refusal had already measured (levels, reactions) is kept as diagnostics. body.geometry_sha256 is of the vertices as
 little-endian float64 followed by the faces as little-endian int64, both as given: compare it with the printed body's.
 """
+from concurrent.futures import ThreadPoolExecutor
 import copy
 import hashlib
 import math
@@ -35,7 +36,7 @@ import time
 import numpy as np
 import scipy.sparse as sp
 import scipy.sparse.linalg as sla
-from numpy.polynomial import legendre
+from scipy.linalg.lapack import dtrtri
 from scipy.ndimage import maximum_filter
 from scipy.optimize import nnls
 from scipy.sparse.csgraph import connected_components
@@ -48,7 +49,7 @@ MAX_PIECES = 600_000         # triangles after clipping to the finest grid
 MAX_PATCHES = 32
 DOF = (3_000, 120_000, 300_000)      # smallest accepted, default and largest budget: unknowns on the finest grid
 SECONDS = (1.0, 120.0, 200.0)        # the same for wall time: on THREADS threads this stays inside worker.py's 900 s of CPU
-THREADS = 4                  # BLAS threads
+THREADS = 4                  # parallel row and cell batches
 TOLERANCE = (0.10, 0.20)     # default and largest accepted estimated mesh error, relative
 # The finest cells a feature must span. One quadratic cell bends as a wall does, but the two sides of a gap that share a
 # cell move as if glued. Both are floors: whether the answer has settled is then judged on the three grids.
@@ -92,12 +93,36 @@ class Refusal(Exception):
 
 # ---------------------------------------------------------------- reference cell: ordered Legendre and quadratic bases
 
+_NORMALIZATION = np.sqrt(np.arange(5) + 0.5)
+
+
 def _legendre(x):
-    return np.stack([math.sqrt(a + 0.5) * legendre.legval(x, np.eye(5)[a]) for a in range(5)], -1)
+    """Degrees 0 through 4, with the same evaluation order as the Legendre recurrence."""
+    x = np.asarray(x, dtype=float)
+    p = np.empty((*x.shape, 5))
+    p[..., 0] = 1
+    p[..., 1] = x
+    p[..., 2] = -0.5 + (1.5 * x) * x
+    u = (5 / 3) * x
+    p[..., 3] = -0.5 * u + (-2 / 3 + u * x * 1.5) * x
+    v = 1.75 * x
+    w = -0.75 + v * x * (5 / 3)
+    p[..., 4] = -0.5 * w + (-v * (2 / 3) + w * x * 1.5) * x
+    p *= _NORMALIZATION
+    return p
 
 
 def _legendre_integral(x):
-    return np.stack([math.sqrt(a + 0.5) * legendre.legval(x, legendre.legint(np.eye(5)[a], lbnd=-1)) for a in range(5)], -1)
+    """Exact integrals from -1 to x of orthonormal Legendre polynomials P_0..P_4, closed-form vectorized."""
+    x = np.asarray(x, dtype=np.float64)
+    x2 = x * x
+    out = np.empty((*x.shape, 5), dtype=np.float64)
+    out[..., 0] = _NORMALIZATION[0] * (x + 1.0)
+    out[..., 1] = _NORMALIZATION[1] * (0.5 * x2 - 0.5)
+    out[..., 2] = _NORMALIZATION[2] * x * (0.5 * x2 - 0.5)
+    out[..., 3] = _NORMALIZATION[3] * ((0.625 * x2 - 0.75) * x2 + 0.125)
+    out[..., 4] = _NORMALIZATION[4] * x * ((0.875 * x2 - 1.25) * x2 + 0.375)
+    return out
 
 
 def _shape(x):
@@ -150,6 +175,7 @@ def _controls():
 LATTICE, TRIANGLE_CONTROLS, CELL_CONTROLS = _controls()
 QUARTERS = np.array([[[2, 0, 0], [1, 1, 0], [1, 0, 1]], [[1, 1, 0], [0, 2, 0], [0, 1, 1]], [[1, 0, 1], [0, 1, 1], [0, 0, 2]], [[1, 1, 0], [0, 1, 1], [1, 0, 1]]]) / 2
 INSIDE = np.stack(np.meshgrid(*[np.linspace(-1, 1, 9)] * 3, indexing='ij'), -1).reshape(-1, 3)
+INSIDE_BASIS = _tensor(*(_shape(INSIDE[:, i]) for i in range(3)))
 
 
 def _elastic(modulus, poisson):
@@ -648,11 +674,18 @@ def _up(cells):
 class _Level:
     """One grid: its cells, nodes and moments, the stiffness built from them, and one multigrid smoothing step."""
 
-    def __init__(self, h, dims, cells, moments, patches):
+    def __init__(self, h, dims, cells, moments, patches, pool=None):
         self.h, self.dims, self.cells, self.moments, self.patches = h, dims, cells, moments, patches
         nodes, first, link = np.unique(_key(2 * cells[:, None] + OFFSETS, 2 * dims + 1), return_index=True, return_inverse=True)
         self.link, self.size = link.reshape(-1, 27), len(nodes)
         self.home, self.corner = np.divmod(first, 27)                   # a cell each node belongs to, and its place in it
+
+        self.pool = pool
+        # Material changes alter the block values, but never their positions or the node gather.
+        self.pairs, self.slot = np.unique((self.link[:, :, None] * self.size + self.link[:, None, :]).ravel(), return_inverse=True)
+        self.rows = np.searchsorted(self.pairs, np.arange(self.size + 1) * self.size).astype(np.int32)
+        self.cols = (self.pairs % self.size).astype(np.int32)
+        self.gather = sp.csr_array((np.ones(self.link.size), (self.link.ravel(), np.arange(self.link.size))), shape=(self.size, self.link.size))
 
     def coarser(self):
         """The same solid and patches on cells twice the size, exactly: moments are summed, nothing is re-measured."""
@@ -669,7 +702,7 @@ class _Level:
             for c in range(8):
                 total[where[child[at] == c]] += amount[child[at] == c] @ CHILDREN[c].T
             patches.append((cells, total))
-        level = _Level(2 * self.h, dims, parent[first], moments, patches)
+        level = _Level(2 * self.h, dims, parent[first], moments, patches, self.pool)
         # Interpolation: a coarse displacement as it stands at this grid's nodes, which it reaches without error
         at = (2 * (child[self.home][:, None] // np.array([4, 2, 1]) % 2) + OFFSETS[self.corner]) / 2 - 1
         weight = _tensor(*(_shape(at[:, i]) for i in range(3)))
@@ -685,34 +718,68 @@ class _Level:
         for (cells, amount), (stiffness, hold) in zip(self.patches, springs):
             local[cells] += np.einsum('cab,ij->caibj', (amount @ MASS.reshape(729, 125).T).reshape(-1, 27, 27), stiffness * hold)
         local = local.transpose(0, 1, 3, 2, 4).reshape(-1, 9)
-        pairs, slot = np.unique((self.link[:, :, None] * self.size + self.link[:, None, :]).ravel(), return_inverse=True)
+        pairs, slot = self.pairs, self.slot
         blocks = np.stack([np.bincount(slot, local[:, i], len(pairs)) for i in range(9)], -1).reshape(-1, 3, 3)
         del local
-        rows = np.searchsorted(pairs, np.arange(self.size + 1) * self.size)
-        self.matrix = sp.bsr_array((blocks, pairs % self.size, rows), shape=(3 * self.size,) * 2)
+        self.matrix = sp.bsr_array((blocks, self.cols, self.rows), shape=(3 * self.size,) * 2)
+        self.stripes = []
         if direct:
             self.factor = sla.splu(self.matrix.tocsc(), permc_spec='MMD_AT_PLUS_A', diag_pivot_thresh=0.0, options={'SymmetricMode': True})
             return
+        # Each stripe computes whole rows in the original summation order.
+        if self.pool and self.size >= 2000:
+            cuts = np.searchsorted(self.rows, np.linspace(0, self.rows[-1], THREADS + 1))
+            for first, end in zip(cuts, cuts[1:]):
+                lo, hi = self.rows[first], self.rows[end]
+                stripe = sp.bsr_array((blocks[lo:hi], self.cols[lo:hi], self.rows[first:end + 1] - lo),
+                                      shape=(3 * (end - first), 3 * self.size))
+                self.stripes.append(stripe)
+
         # Overlapping solves, one per cell: they alone smooth cells the solid only just enters. Kept as triangular
         # factors in single precision, whose product stays symmetric and positive however it is rounded.
         scale = 1 / np.sqrt(np.einsum('nii->ni', blocks[np.searchsorted(pairs, np.arange(self.size) * (self.size + 1))]))
         slot, self.solves = slot.reshape(-1, 27, 27), np.empty((len(self.cells), 81, 81), np.float32)
-        for start in range(0, len(self.cells), 500):
-            part = slice(start, start + 500)
+
+        def invert(part):
             s = scale[self.link[part]].reshape(-1, 81)
             block = blocks[slot[part]].transpose(0, 1, 3, 2, 4).reshape(-1, 81, 81) * s[:, :, None] * s[:, None, :]
             block[:, np.arange(81), np.arange(81)] += 1e-9
-            inverse = np.linalg.inv(np.linalg.cholesky(block))
+            # The transpose is a Fortran-contiguous upper triangle. Invert in place before rescaling.
+            inverse = np.linalg.cholesky(block)
+            for factor in inverse:
+                upper, info = dtrtri(factor.T, overwrite_c=1)
+                if info:
+                    raise np.linalg.LinAlgError('Singular cell factor')
+                factor[:] = upper.T
             self.solves[part] = inverse * s[:, None, :]
-        self.gather = sp.csr_array((np.ones(self.link.size), (self.link.ravel(), np.arange(self.link.size))), shape=(self.size, self.link.size))
+
+        count = len(self.cells)
+        self.parts = [slice(k, min(k + 128, count)) for k in range(0, count, 128)]
+        if self.pool and count >= 256:
+            list(self.pool.map(invert, self.parts))
+        else:
+            invert(slice(None))
         x = np.random.default_rng(0).standard_normal(3 * self.size)
         for _ in range(12):                                             # the smoother's largest eigenvalue
-            x = self.relax(self.matrix @ (x / np.linalg.norm(x)), 1.0)
+            x = self.relax(self.matvec(x / np.linalg.norm(x)), 1.0)
         self.damping = 1 / (1.1 * np.linalg.norm(x))
+
+    def matvec(self, v):
+        if not self.stripes:
+            return self.matrix @ v
+        return np.concatenate(list(self.pool.map(lambda stripe: stripe @ v, self.stripes)))
 
     def relax(self, r, damping=None):
         local = r.reshape(-1, 3)[self.link].reshape(-1, 81, 1).astype(np.float32)
-        local = self.solves.transpose(0, 2, 1) @ (self.solves @ local)
+
+        def solve(part):
+            factors = self.solves[part]
+            local[part] = factors.transpose(0, 2, 1) @ (factors @ local[part])
+
+        if self.pool and len(self.cells) >= 256:
+            list(self.pool.map(solve, self.parts))
+        else:
+            solve(slice(None))
         return (self.damping if damping is None else damping) * (self.gather @ local.reshape(-1, 3).astype(float)).ravel()
 
 
@@ -722,9 +789,9 @@ def _cycle(levels, i, r):
     if i == 0:
         return level.factor.solve(r)
     x = level.relax(r)
-    down = level.interpolate.T @ (r - level.matrix @ x).reshape(-1, 3)
+    down = level.interpolate.T @ (r - level.matvec(x)).reshape(-1, 3)
     x += (level.interpolate @ _cycle(levels, i - 1, down.ravel()).reshape(-1, 3)).ravel()
-    return x + level.relax(r - level.matrix @ x)
+    return x + level.relax(r - level.matvec(x))
 
 
 def _solve(levels, i, load, clock, start=None):
@@ -737,9 +804,10 @@ def _solve(levels, i, load, clock, start=None):
         x, failed = level.factor.solve(load), 0
     else:
         n = len(load)
-        x, failed = sla.cg(level.matrix, load, start, rtol=1e-9, maxiter=400, callback=step,
+        matrix = sla.LinearOperator((n, n), lambda v: level.matvec(np.ravel(v)), dtype=float)
+        x, failed = sla.cg(matrix, load, start, rtol=1e-9, maxiter=400, callback=step,
                            M=sla.LinearOperator((n, n), lambda r: _cycle(levels, i, np.ravel(r)), dtype=float))
-    left = float(np.linalg.norm(level.matrix @ x - load) / np.linalg.norm(load))
+    left = float(np.linalg.norm(level.matvec(x) - load) / np.linalg.norm(load))
     if failed or not np.isfinite(x).all() or left > 1e-8:
         raise Refusal('solver-failed', 'The equations were not solved to the required accuracy. ' + NARROW, cell_mm=level.h, residual=left, iterations=steps[0])
     return x, steps[0]
@@ -922,7 +990,7 @@ def _farthest(grid, level, solid, terms, clock):
     for start in range(0, len(hot), 500):
         clock('finding the largest displacement')
         some = hot[start:start + 500]
-        size = _length(np.einsum('qa,pait->pqit', _tensor(*(_shape(INSIDE[:, i]) for i in range(3))), nodal[some], optimize=True)).reshape(-1, 9, 9, 9)
+        size = _length(np.einsum('qa,pait->pqit', INSIDE_BASIS, nodal[some], optimize=True)).reshape(-1, 9, 9, 9)
         peak = np.argwhere((size > best[0] * (1 + PEAK)) & (size == maximum_filter(size, size=(1, 3, 3, 3), mode='nearest')))
         if not len(peak):
             continue
@@ -988,7 +1056,7 @@ def _budget(request):
     return dof, clock
 
 
-def _analyse(request, out):
+def _analyse(request, out, pool):
     if not isinstance(request, dict):
         raise Refusal('bad-request', 'The request must be a dictionary.')
     max_dof, clock = _budget(request)
@@ -1014,7 +1082,7 @@ def _analyse(request, out):
     _lay(supports + loads, grid, solid)
     clock('laying the patches on the grid')
 
-    fine = _Level(grid['h'], grid['dims'], grid['cells'], grid['moments'], [(s['cells'], s['moments']) for s in supports])
+    fine = _Level(grid['h'], grid['dims'], grid['cells'], grid['moments'], [(s['cells'], s['moments']) for s in supports], pool)
     levels = [fine.coarser()]
     levels = [levels[0].coarser(), levels[0], fine]
     forces = [None, None, _loads(loads, fine, solid)]
@@ -1029,8 +1097,11 @@ def _analyse(request, out):
             x = level.interpolate @ x
         return x
     solutions, out['levels'] = [], []
+    # The unit cell material law is identical on every grid. Geometry, supports
+    # and scale still enter separately in each level's assembly.
+    elastic = _elastic(modulus, poisson)
     for i, level in enumerate(levels):
-        level.stiffen(_elastic(modulus, poisson), springs, direct=i == 0)
+        level.stiffen(elastic, springs, direct=i == 0)
         clock('assembling')
         x, steps = _solve(levels, i, forces[i].ravel(), clock,
                           (levels[i].interpolate @ solutions[-1].reshape(-1, 3)).ravel() if i else None)
@@ -1112,8 +1183,9 @@ def _analyse(request, out):
         if value == poisson:
             changes.append(np.zeros((fine.size, 3, 2)))
             continue
+        elastic = _elastic(modulus, value)
         for i in (0, 1):
-            levels[i].stiffen(_elastic(modulus, value), springs, direct=i == 0)
+            levels[i].stiffen(elastic, springs, direct=i == 0)
             clock('trying the Poisson range')
         coarse, middle = (finest(_solve(levels, i, forces[i].ravel(), clock, solutions[i])[0], i) - u[:, :, i] for i in (0, 1))
         changes.append(np.stack([middle, left * (middle - coarse)], -1))
@@ -1148,8 +1220,8 @@ def screen(request):
     started = time.monotonic()
     out = {'schema': SCHEMA, 'status': 'refused', 'refusal': None, 'displacement': None, 'limit': None, 'limitations': list(LIMITATIONS)}
     try:
-        with threadpool_limits(THREADS):
-            _analyse(request, out)
+        with threadpool_limits(1, user_api="blas"), ThreadPoolExecutor(max_workers=THREADS) as pool:
+            _analyse(request, out, pool)
         out['status'] = 'ok'
     except Refusal as e:
         out['refusal'] = {'code': e.code, 'message': e.message, 'details': e.details}

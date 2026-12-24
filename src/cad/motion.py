@@ -220,15 +220,36 @@ def _off(face, real, pts, uv, floor):
     three = lambda q: (q.X(), q.Y(), q.Z())
     gap = np.linalg.norm(np.array([three(real.Value(*p)) for p in uv.tolist()]) - pts, axis=1)
     limit = max(floor, MESH_MM / 1.2)
+    p, du, dv = gp_Pnt(), gp_Vec(), gp_Vec()
     for k in np.flatnonzero(gap > limit):
-        at, p, du, dv = uv[k], gp_Pnt(), gp_Vec(), gp_Vec()
+        u_cur, v_cur = float(uv[k, 0]), float(uv[k, 1])
+        px, py, pz = float(pts[k, 0]), float(pts[k, 1]), float(pts[k, 2])
+        gk = float(gap[k])
         for _ in range(4):
-            real.D1(float(at[0]), float(at[1]), p, du, dv)
-            miss = pts[k] - three(p)
-            gap[k] = min(gap[k], float(np.linalg.norm(miss)))
-            if gap[k] <= limit:
-                break
-            at = at + np.linalg.lstsq(np.array([three(du), three(dv)]).T, miss, rcond=None)[0]
+            real.D1(u_cur, v_cur, p, du, dv)
+            mx, my, mz = px - p.X(), py - p.Y(), pz - p.Z()
+            d = math.sqrt(mx * mx + my * my + mz * mz)
+            if d < gk:
+                gk = d
+                if gk <= limit:
+                    break
+            ux, uy, uz = du.X(), du.Y(), du.Z()
+            vx, vy, vz = dv.X(), dv.Y(), dv.Z()
+            g00 = ux * ux + uy * uy + uz * uz
+            g01 = ux * vx + uy * vy + uz * vz
+            g11 = vx * vx + vy * vy + vz * vz
+            b0 = ux * mx + uy * my + uz * mz
+            b1 = vx * mx + vy * my + vz * mz
+            det = g00 * g11 - g01 * g01
+            if det > 1e-10 * (g00 + g11) ** 2:
+                inv = 1.0 / det
+                u_cur += (g11 * b0 - g01 * b1) * inv
+                v_cur += (g00 * b1 - g01 * b0) * inv
+            else:
+                step = np.linalg.lstsq(np.array([[ux, vx], [uy, vy], [uz, vz]]), np.array([mx, my, mz]), rcond=None)[0]
+                u_cur += float(step[0])
+                v_cur += float(step[1])
+        gap[k] = gk
     for _ in range(100):
         k = int(np.argmax(gap))
         if gap[k] <= limit:
@@ -269,8 +290,15 @@ def _skin(solid, chord, angle):
         uv = np.array([(q.X(), q.Y()) for q in (mesh.UVNode(k) for k in range(1, mesh.NbNodes() + 1))])
         long = np.linalg.norm(xyz[tri] - xyz[np.roll(tri, 1, axis=1)], axis=2).max(axis=1)
         tri, real = tri[np.argsort(-long)[:300]], BRepAdaptor_Surface(face.wrapped)
-        spots = [(1 / 3, 1 / 3, 1 / 3), (0.5, 0.5, 0), (0, 0.5, 0.5), (0.5, 0, 0.5)]
-        off = max(off, _off(face, real, *(np.concatenate([np.einsum('k,nkj->nj', w, some[tri]) for w in spots]) for some in (xyz, uv)), off))
+        # Adjacent triangles share edge nodes. Deduplicate by node, not position:
+        # different UVs at a seam must still be checked separately.
+        edges = np.sort(tri[:, [[0, 1], [1, 2], [0, 2]]].transpose(1, 0, 2).reshape(-1, 2), axis=1)
+        _, first = np.unique(edges[:, 0] * len(xyz) + edges[:, 1], return_index=True)
+        edges = edges[np.sort(first)]
+        def samples(values):
+            centres = np.einsum('k,nkj->nj', [1 / 3] * 3, values[tri])
+            return np.concatenate([centres, values[edges].mean(axis=1)])
+        off = max(off, _off(face, real, samples(xyz), samples(uv), off))
     return np.concatenate(verts), np.concatenate(faces), 1.1 * off + 1e-4
 
 
@@ -387,6 +415,8 @@ class _Part:
         self.solid, self.err = body.solid.transform(_affine(frame.T)[:3]), body.err
         self.verts = np.asarray(self.solid.to_mesh64().vert_properties, float)[:, :3]
         self.arm = move.reach(self.verts)
+        lo, hi = np.asarray(self.solid.bounding_box()).reshape(2, 3)
+        self.centre, self.radius = (lo + hi) / 2, (hi - lo) / 2
         self._mesh = self._near = None
 
     @property
@@ -398,26 +428,11 @@ class _Part:
         return self._mesh
 
     def within(self, pts, floor):
-        """How far the furthest of some points is from the body's surface; at floor or less, that or a little more. The
-        distance to a few triangles near each point is never too small, so the points it puts furthest are measured
-        first, until no other can be further: none is left out, however many the facets of a ball in its socket make."""
-        import trimesh
-        from scipy.spatial import cKDTree
+        """The exact sampled depth, even below the mesh error used for the pass/fail decision."""
+        from geometry import _Proximity, fast_max_distance
         if self._near is None:
-            self._near = cKDTree(self.mesh.triangles_center)
-        tri, most = np.asarray(self.mesh.triangles), np.full(len(pts), np.inf)
-        for count in (1, 8):
-            far = np.flatnonzero(most > floor)
-            if len(far):
-                q = np.repeat(pts[far], min(count, len(tri)), axis=0)
-                near = tri[self._near.query(pts[far], min(count, len(tri)))[1].reshape(-1)]
-                most[far] = np.linalg.norm(trimesh.triangles.closest_point(near, q) - q, axis=1).reshape(len(far), -1).min(axis=1)
-        order, best = np.argsort(-most), 0.0
-        for k in range(0, len(order), 64):
-            if most[order[k]] <= max(best, floor):
-                return max(best, float(most[order[k]]))
-            best = max(best, float(trimesh.proximity.closest_point(self.mesh, pts[order[k:k + 64]])[1].max()))
-        return best
+            self._near = _Proximity(self.mesh)
+        return fast_max_distance(self._near, pts, floor)
 
 
 class _Pair:
@@ -431,11 +446,21 @@ class _Pair:
     def lay(self, i, t):
         return np.linalg.inv(self.b.move.matrix(i, t)) @ self.a.move.matrix(i, t)
 
-    def _placed(self, i, t):
+    def _placed(self, i, t, search=None):
         if self.b.move.rigid:
             lay = self.lay(i, t)
             if abs(float(np.linalg.det(lay[:3, :3]))) < 1e-6:
                 raise NotMeasured(f'Body {self.a.name} collapses to zero length along the path')
+            if search is not None:
+                # Each row's absolute coefficients give the half-width of the
+                # transformed box on that axis, including a stretched spring.
+                # Pad outwards for roundoff even when large translations cancel.
+                linear, offset = lay[:3, :3], lay[:3, 3]
+                delta = linear @ self.a.centre + offset - self.b.centre
+                radius = np.abs(linear) @ self.a.radius + self.b.radius
+                scale = np.abs(linear) @ np.abs(self.a.centre) + np.abs(offset) + np.abs(self.b.centre) + radius
+                if np.any(np.abs(delta) > radius + search + 1e-12 * (1 + scale)):
+                    return None
             return self.a.solid.transform(lay[:3]), self.b.solid, lay, None
         ma, mb = self.a.move.matrix(i, t), self.b.move.matrix(i, t)
         if abs(float(np.linalg.det(ma[:3, :3]))) < 1e-6 or abs(float(np.linalg.det(mb[:3, :3]))) < 1e-6:
@@ -511,11 +536,19 @@ class _Pair:
         each other the depth is the deepest point's, otherwise a rough one, enough to rank the poses."""
         self.run.tick()
         self.count += 1
-        a, b, ma, mb = self._placed(i, t)
+        placed = self._placed(i, t, search)
+        if placed is None:
+            return search
+        a, b, ma, mb = placed
         p, q = np.array(a.bounding_box()), np.array(b.bounding_box())
         apart = np.maximum(0, np.maximum(p[:3] - q[3:], q[:3] - p[3:]))
-        if float(np.linalg.norm(apart)) >= search:
+        distance = float(np.linalg.norm(apart))
+        if distance >= search:
             return search
+        # Disjoint boxes prove zero intersection volume, including for a completely
+        # enclosed body (whose boxes necessarily overlap). Still measure the surface gap.
+        if distance > 0:
+            return min(a.min_gap(b, search), search)
         both = a ^ b
         volume = both.volume()
         if volume <= SPECK_MM3:
@@ -858,6 +891,17 @@ def _held(walls, ways):
     return bool(walls) and bool(((ways @ np.array(walls).T) < -0.2).any(axis=1).all())
 
 
+def _engagement_edge(engaged, outside, inside):
+    """Refine a bracket of at most 0.125 mm to under 0.000008 mm in either travel direction."""
+    for _ in range(14):
+        mid = (outside + inside) / 2
+        if engaged(mid):
+            inside = mid
+        else:
+            outside = mid
+    return (outside + inside) / 2
+
+
 def _engaged(pair, pin, spec, frame):
     """The least length of a pin that its bore holds on every side, over poses at most 1 mm apart where that is possible."""
     found = _cylinder_intervals(pin, frame)
@@ -868,18 +912,20 @@ def _engaged(pair, pin, spec, frame):
     bore = pair.b if pair.a is pin else pair.a
 
     pin_bearing_cache = {}
+    probe_out = r + 0.05
+    probes = ring * probe_out
 
     def pin_bearing(s):
         """Whether the pin itself presents bearing material at radius r around axial coordinate s."""
-        key = round(float(s), 4)
+        key = float(s)  # rounding would alias distinct points during boundary refinement
         cached = pin_bearing_cache.get(key)
         if cached is not None:
             return cached
         m = at + s * u
-        probe_out = r + 0.05
+        centre = m.tolist()
         hits = []
-        for dir_v in ring:
-            hit = pin.solid.ray_cast(tuple(m + dir_v * probe_out), tuple(m))
+        for start in (m + probes).tolist():
+            hit = pin.solid.ray_cast(start, centre)
             hits.append(bool(hit) and hit[0].distance * probe_out <= 0.12)
         result = _round(hits)
         pin_bearing_cache[key] = result
@@ -893,13 +939,6 @@ def _engaged(pair, pin, spec, frame):
     pin_proj = (pin.verts - at) @ u
     min_lo, max_hi = intervals[0][0], intervals[-1][1]
     pin_breaks = pin_proj[(pin_proj >= min_lo - 1e-3) & (pin_proj <= max_hi + 1e-3)]
-
-    def engaged_at_s(lay, d, s):
-        if not pin_bearing(s):
-            return False
-        m = (at + s * u) @ lay[:3, :3].T + lay[:3, 3]
-        walls = [h[0].normal for h in (bore.solid.ray_cast(tuple(m + w * start_r), tuple(m + w * (r + WALL_MM))) for w in d) if h]
-        return _held(walls, d)
 
     def _breakpoints_for_pose(lay):
         """Exact axial breakpoints along the pin axis from bore and pin vertices, plus the bore's axial span.
@@ -940,6 +979,7 @@ def _engaged(pair, pin, spec, frame):
         pair.run.tick()
         lay = np.linalg.inv(bore.move.matrix(i, t)) @ pin.move.matrix(i, t)
         d = ring @ lay[:3, :3].T
+        starts, ends = d * start_r, d * (r + WALL_MM)
         bps, bore_span = _breakpoints_for_pose(lay)
         if bore_span is None:
             return 0.0
@@ -947,15 +987,13 @@ def _engaged(pair, pin, spec, frame):
         max_sub = min(0.25, max(0.05, needed / 4)) if needed > 0 else 0.25
         total_len = 0.0
 
-        def bisect_edge(s_out, s_in):
-            a_s, b_s = s_out, s_in
-            for _ in range(9):
-                mid = (a_s + b_s) / 2
-                if engaged_at_s(lay, d, mid):
-                    b_s = mid
-                else:
-                    a_s = mid
-            return (a_s + b_s) / 2
+        def engaged_at_s(s):
+            if not pin_bearing(s):
+                return False
+            m = (at + s * u) @ lay[:3, :3].T + lay[:3, 3]
+            rays = zip((m + starts).tolist(), (m + ends).tolist())
+            walls = [h[0].normal for a, b in rays if (h := bore.solid.ray_cast(a, b))]
+            return _held(walls, d)
 
         for lo, hi in intervals:
             lo_c, hi_c = max(lo, b_lo), min(hi, b_hi)
@@ -977,23 +1015,23 @@ def _engaged(pair, pin, spec, frame):
                     continue
                 eps = min(1e-3, span / 8)
                 mid = (a_s + b_s) / 2
-                f_l = engaged_at_s(lay, d, a_s + eps)
-                f_m = engaged_at_s(lay, d, mid)
-                f_r = engaged_at_s(lay, d, b_s - eps)
+                f_l = engaged_at_s(a_s + eps)
+                f_m = engaged_at_s(mid)
+                f_r = engaged_at_s(b_s - eps)
                 if f_l and f_m and f_r:
                     total_len += span
                 elif not f_l and not f_m and not f_r:
                     continue
                 else:
-                    # Transition inside [a_s, b_s]: bisect left and/or right half to < 0.001 mm accuracy.
+                    # Transition inside [a_s, b_s]: refine each half that changes.
                     for h_l, h_r, fl, fr in ((a_s + eps, mid, f_l, f_m), (mid, b_s - eps, f_m, f_r)):
                         if fl and fr:
                             total_len += (h_r - h_l)
                         elif fl and not fr:
-                            edge = bisect_edge(h_r, h_l)
+                            edge = _engagement_edge(engaged_at_s, h_r, h_l)
                             total_len += max(0.0, edge - h_l)
                         elif not fl and fr:
-                            edge = bisect_edge(h_l, h_r)
+                            edge = _engagement_edge(engaged_at_s, h_l, h_r)
                             total_len += max(0.0, h_r - edge)
         return total_len
 

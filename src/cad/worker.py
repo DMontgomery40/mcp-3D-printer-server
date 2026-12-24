@@ -152,6 +152,13 @@ def main():
                 Path(str(out) + '.use.error').write_text(f'{type(e).__name__}: {e}'[:300])
     elif mode == 'inspect':
         from geometry import inspect
+        if os.environ.get('CAD_WAIT_FOR_EXPORTS') == '1':
+            if request.get('mode', 'solid') == 'solid':
+                import build123d
+            # Only the parent can write this pipe. Never take a signal from a file
+            # in the job directory, which the design script can also write.
+            if sys.stdin.readline() != 'inspect\n':
+                raise RuntimeError('Inspection was not released by the host.')
         print(json.dumps(inspect(request), allow_nan=False))
     elif mode == 'fit':
         from geometry import fit

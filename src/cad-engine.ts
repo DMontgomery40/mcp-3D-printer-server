@@ -181,6 +181,7 @@ export class CadEngine {
     timeoutMs: number,
     signal?: AbortSignal,
     inputDirectories: string[] = [],
+    exportsReady?: Promise<unknown>,
   ): Promise<{ stdout: string; stderr?: string }> {
     const python = path.join(this.dataDir, "runtime", "bin", "python");
     const sandbox = await cadSandbox(this.system.platform, {
@@ -206,6 +207,7 @@ export class CadEngine {
       ],
       {
         env: this.environment(job),
+        exportsReady,
         cwd: job,
         timeoutMs,
         signal,
@@ -785,40 +787,50 @@ export class CadEngine {
             mode: 0o600,
           });
           const t = performance.now();
-          const built = await this.confined(
-            "build",
+          // The two sandboxes can import the CAD kernel concurrently. Only the host
+          // can release inspection, after build exits and every export passes lstat.
+          const workerTimeout = remaining();
+          const build = async () => {
+            const built = await this.confined(
+              "build",
+              request,
+              job,
+              protectedFiles,
+              workerTimeout,
+              signal,
+              readableInputs,
+            );
+            await fs.writeFile(
+              path.join(job, "build.log"),
+              (built.stdout + "\n" + (built.stderr ?? "")).slice(-200_000),
+              { mode: 0o600, flag: "wx" },
+            );
+            for (const ext of mode === "solid" ? ["stl", "step"] : ["stl"]) {
+              const st = await fs.lstat(path.join(job, `${name}.${ext}`));
+              if (!st.isFile() || st.size === 0 || st.size > 64 * 1024 * 1024)
+                throw new Error(
+                  `CAD ${ext} export is missing, unsafe or too large.`,
+                );
+            }
+            return built;
+          };
+          const building = build();
+          const inspecting = this.confined(
+            "inspect",
             request,
             job,
             protectedFiles,
-            remaining(),
+            workerTimeout,
             signal,
             readableInputs,
+            building,
           );
-          await fs.writeFile(
-            path.join(job, "build.log"),
-            (built.stdout + "\n" + (built.stderr ?? "")).slice(-200_000),
-            { mode: 0o600, flag: "wx" },
-          );
-          for (const ext of mode === "solid" ? ["stl", "step"] : ["stl"]) {
-            const st = await fs.lstat(path.join(job, `${name}.${ext}`));
-            if (!st.isFile() || st.size === 0 || st.size > 64 * 1024 * 1024)
-              throw new Error(
-                `CAD ${ext} export is missing, unsafe or too large.`,
-              );
-          }
-          const checked = JSON.parse(
-            (
-              await this.confined(
-                "inspect",
-                request,
-                job,
-                protectedFiles,
-                remaining(),
-                signal,
-                readableInputs,
-              )
-            ).stdout,
-          );
+          // Drain both processes before releasing the job lock, including on cancellation.
+          const [buildResult, inspection] = await Promise.allSettled([building, inspecting]);
+          if (buildResult.status === "rejected") throw buildResult.reason;
+          if (inspection.status === "rejected") throw inspection.reason;
+          const built = buildResult.value;
+          const checked = JSON.parse(inspection.value.stdout);
           const partStlHashes: Record<string, string> | undefined =
             checked._part_stl_sha256 && typeof checked._part_stl_sha256 === "object"
               ? checked._part_stl_sha256

@@ -82,17 +82,15 @@ def _printed_mesh(path, root):
 
 def _verify_surface(mesh, source):
     """Check both directions, including the insides of faces and voids. Bounds and volume alone miss moved slots."""
-    import trimesh
+    from geometry import _Proximity
     from purpose import _on_surface, EXACT_MM
     if not _on_surface(mesh.vertices, source) or not _on_surface(mesh.triangles_center, source):
         raise ValueError('The print mesh leaves the surface of the selected component')
-    for start in range(0, len(source['points']), 256):
-        distances = trimesh.proximity.closest_point(mesh, source['points'][start:start + 256])[1]
-        if not np.isfinite(distances).all() or np.any(distances > EXACT_MM):
-            raise ValueError('The print mesh misses part of the selected component')
+    if _Proximity(mesh).outside(source['points'], EXACT_MM).any():
+        raise ValueError('The print mesh misses part of the selected component')
 
 
-def _place(base, solid, name, angles, mesh):
+def _place(base, solid, name, angles, mesh, run):
     """Apply the declared rigid rotation about the solid's unrounded volume centre and verify the posed B-rep."""
     from build123d import import_step
     from scipy.spatial.transform import Rotation
@@ -102,16 +100,19 @@ def _place(base, solid, name, angles, mesh):
     dst = src
     use = Path(str(base) + '.use.step')
     if use.exists():
-        shape = import_step(str(use))
+        shape = run.shape if run and run.shape is not None else import_step(str(use))
         matches = [c for c in shape.children if _plain(c.label or '') == _plain(name)]
-        if len(matches) != 1 or len(_solids(matches[0])) != 1:
+        solids = []
+        if len(matches) == 1:
+            solids = [s for s in run.children(matches[0]) if s.volume > 0] if run else _solids(matches[0])
+        if len(solids) != 1:
             raise ValueError('Label exactly one entire printed solid by its object name in use()')
-        dst = _exact(_solids(matches[0])[0])
+        dst = _exact(solids[0])
         if not _matching_properties(src, dst) or not _lays(src, dst, turn):
             raise ValueError('print_to_use_deg does not place the printed body on its named solid in use()')
     elif np.any(angles):
         raise ValueError('Show the rotated component in use() or measure it as printed')
-    box = solid.bounding_box()
+    box = run.bounds(solid) if run else solid.bounding_box()
     if not np.allclose(mesh.bounds, np.array([list(box.min), list(box.max)]), atol=0.03, rtol=0):
         raise ValueError('The print mesh and the named solid have different bounds')
     if not mesh.is_volume or abs(mesh.volume - src['volume']) > max(0.001, 0.01 * src['volume']):
@@ -121,7 +122,7 @@ def _place(base, solid, name, angles, mesh):
     return np.asarray(mesh.vertices) @ turn.T + shift, turn, shift
 
 
-def _bound(case, base, built, project, declared, payloads):
+def _bound(case, base, built, project, declared, payloads, run=None):
     from purpose import _number
     from structural import screen
     _keys(case, 'body print_to_use_deg material infill_percent temperature supports loads max_displacement_mm tolerance budget', 'structural')
@@ -140,7 +141,7 @@ def _bound(case, base, built, project, declared, payloads):
     path, solid = _print(base, built, name, project, case['material'].get('name'), declared)
     angles = _xyz(case.get('print_to_use_deg', [0, 0, 0]), 'print_to_use_deg')
     printed, raw_stl = _printed_mesh(path, Path(base).parent)
-    v, turn, shift = _place(base, solid, name, angles, printed)
+    v, turn, shift = _place(base, solid, name, angles, printed, run)
     faces = np.asarray(printed.faces)
     tri = v[faces]
     supports = [_patch(s, tri, True) for s in case['supports']]
@@ -164,10 +165,10 @@ def _bound(case, base, built, project, declared, payloads):
     return result
 
 
-def inspect_structural(case, base, built, project, declared, payloads):
+def inspect_structural(case, base, built, project, declared, payloads, run=None):
     from structural import SCHEMA
     try:
-        result = _bound(case, base, built, project, declared, payloads)
+        result = _bound(case, base, built, project, declared, payloads, run)
     except Exception as exc:
         result = {'schema': SCHEMA, 'status': 'refused', 'displacement': None, 'limit': None,
                   'refusal': {'code': 'unbound-case', 'message': str(exc)[:300], 'details': {}}}

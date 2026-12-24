@@ -7,6 +7,8 @@ export interface CadProcessOptions {
   cwd?: string;
   timeoutMs: number;
   signal?: AbortSignal;
+  /** Release a preloading inspector on its private stdin only after the build is verified. */
+  exportsReady?: Promise<unknown>;
 }
 export interface CadSystem {
   platform: NodeJS.Platform;
@@ -26,9 +28,9 @@ export function runCadProcess(
   return new Promise((resolve, reject) => {
     options.signal?.throwIfAborted();
     const child = spawn(file, args, {
-      env: options.env,
+      env: options.exportsReady ? { ...options.env, CAD_WAIT_FOR_EXPORTS: "1" } : options.env,
       cwd: options.cwd,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [options.exportsReady ? "pipe" : "ignore", "pipe", "pipe"],
       detached: process.platform !== "win32",
     });
     let stdout = "",
@@ -65,12 +67,20 @@ export function runCadProcess(
         ),
       );
     options.signal?.addEventListener("abort", abort, { once: true });
-    child.stdout.on("data", (b) => {
+    if (options.exportsReady && child.stdin) {
+      const gate = child.stdin;
+      gate.on("error", stop);
+      options.exportsReady.then(
+        () => { if (gate.writable) gate.end("inspect\n"); },
+        () => { if (gate.writable) stop(new Error("CAD build failed before inspection.")); },
+      );
+    }
+    child.stdout!.on("data", (b) => {
       stdout += b.toString();
       if (Buffer.byteLength(stdout) > 2 * 1024 * 1024)
         stop(new Error("CAD process exceeded its output limit."));
     });
-    child.stderr.on("data", (b) => {
+    child.stderr!.on("data", (b) => {
       stderr += b.toString();
       if (Buffer.byteLength(stderr) > 2 * 1024 * 1024)
         stop(new Error("CAD diagnostics exceeded their output limit."));
