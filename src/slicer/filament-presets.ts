@@ -843,15 +843,27 @@ export async function compileCustomFilamentProfile(
   let userPresetOverrides: Record<string, unknown> | undefined;
   let searchBase = spec.basePreset?.trim();
   if (searchBase) {
-    const direct = entries.find(e => String(e.data.name) === searchBase);
-    if (direct && direct.source === "user") {
-      userPresetOverrides = { ...direct.data };
+    const userChain: Record<string, unknown>[] = [];
+    const visited = new Set<string>();
+    let cursor: string | undefined = searchBase;
+    while (cursor && !visited.has(cursor)) {
+      visited.add(cursor);
+      const direct = entries.find(e => String(e.data.name) === cursor);
+      if (!direct || direct.source !== "user") break;
+      userChain.push(direct.data);
+      cursor = typeof direct.data.inherits === "string" ? direct.data.inherits.trim() || undefined : undefined;
+    }
+    if (userChain.length > 0) {
+      userPresetOverrides = {};
+      for (const layer of userChain.reverse()) {
+        Object.assign(userPresetOverrides, layer);
+      }
       delete userPresetOverrides.name;
       delete userPresetOverrides.inherits;
       delete userPresetOverrides.from;
       delete userPresetOverrides.version;
       delete userPresetOverrides.filament_settings_id;
-      searchBase = typeof direct.data.inherits === "string" ? direct.data.inherits.trim() : undefined;
+      searchBase = cursor;
     }
   }
 
