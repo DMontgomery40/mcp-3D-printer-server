@@ -234,7 +234,7 @@ test("design guidance covers H3C AMS-3H 1.75 mm TPU routing, sparesOnHand librar
   }
   // Published Bambu Lab TDS elastomer properties and multi-shore vs TPU-to-rigid bonding.
   assert.match(FDM_FLEXURES, /Bambu TPU 85A.*1\.18 g\/cm³.*12\.0 MPa.*>700%/);
-  assert.match(FDM_FLEXURES, /Bambu TPU 90A.*1\.19 g\/cm³.*12\.5 MPa.*>650%/);
+  assert.match(FDM_FLEXURES, /Bambu TPU 90A.*1\.24 g\/cm³.*12\.5 MPa.*>650%/);
   assert.match(FDM_FLEXURES, /Bambu TPU 95A HF.*1\.22 g\/cm³.*9\.8 MPa.*27\.3 MPa.*123\.2 kJ\/m²/);
   assert.match(FDM_FLEXURES, /Bambu TPU for AMS.*Shore 68D.*1\.26 g\/cm³.*22\.4 MPa.*124\.3 kJ\/m²/);
   assert.match(FDM_FLEXURES, /thermally fuse directly across printed interfaces/i);
