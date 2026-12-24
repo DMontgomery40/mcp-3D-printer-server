@@ -8,6 +8,7 @@ used, with what it holds (held:<name>) and what it meets (world:<name>). The for
 computed from that geometry, never supplied. cad_run records final only when every requirement passes.
 """
 import ast
+import itertools
 import json
 import math
 import re
@@ -40,6 +41,7 @@ EXACT_MM = 0.03         # a 3MF project's use() shows its printed pieces themsel
 EXACT_MM3 = 0.001       # and the volume within this and 1e-7 of it (the kernel repeats a volume to 1e-9; the least dot a nozzle prints is about 0.01 mm^3)
 GROUPS = 20_000         # at most this many sets of touching bodies weighed when telling which of them print as one piece
 FUSED = 200             # and this many of them, those that weigh as much as a piece, fused and compared with it
+DOUBTS = 6              # with at most this many held bodies nothing shows it to bear, a structure is worked out for every set of them
 HELD_DENSITY = (0.03, 8.0)  # g/cm^3: a paper-towel roll is about 0.09, expanded foam 0.02 to 0.03, steel tools under 8; outside it the held body is not the object
 FLAT = 0.9              # a patch whose mean normal is shorter than this is not one plane
 WORLD_AREA = 3.0        # a tape or rest surface reaches this many times the contact's area in its plane
@@ -551,14 +553,18 @@ def _grips(p):
 
 def _hangs(pieces, held, standing, one=()):
     """What carries what in use(), from the pieces standing on a mount outwards: the pieces and held bodies something
-    real carries, the structures that share a load, and what is taken on trust. By number, held bodies after pieces.
+    real carries, the structures that share a load, and what is taken on trust. By number, held bodies after pieces;
+    standing gives the directions in which each piece that stands on a mount meets it.
 
     A held body is carried by any carried piece it touches (a clamp holds it by its sides). A piece is carried by one it
     lies on, is held in or is joined to face to face (glue and screws are the designer's), and by a held body (a bought
     pin, a jar under its lid) only where that bears it: what merely leans on the load it helps to hold hangs in the air.
-    A structure is what such contacts tie together. Two pieces that each stand on a mount and only lie side by side are
-    two, and so are the pieces that hold a body up and one that only touches it, at its side or from above: neither lends
-    the other its tape or its footprint. The pairs in one print as one piece."""
+    A structure is what such contacts tie together. Two pieces that each stand on a mount and only lie side by side, or
+    one above the other on a wall, are two: only a piece between another and the mount carries that one to it. So are the
+    pieces that hold a body up and one that only touches it, at its side or from above: neither lends the other its tape
+    or its footprint. Only what bears a body, under it or closely round it, shares it. Where nothing does and pieces of
+    several structures touch it, nothing shows which of them has it: it is in each of those, with what hangs on it, and
+    in doubt there. The pairs in one print as one piece."""
     n, bodies = len(pieces), pieces + held
     touching = [set() for _ in bodies]
     for i in range(n):
@@ -581,6 +587,28 @@ def _hangs(pieces, held, standing, one=()):
         return bears[i, j]
     joined = lambda i, j: (min(i, j), max(i, j)) in one or lies(max(i, j), min(i, j)) is not None
 
+    def under(j, able):
+        """Those of the pieces that a body rests on. One within TOUCH_MM of it that it does not reach has none of its
+        weight while it lies steady on those it does reach: its centre of mass is over them."""
+        from shapely.geometry import MultiPoint, Point
+        rests = [i for i in able if how(i, j) == 'rests']
+        reach, corners = [], []
+        for i in rests if len(rests) > 1 else ():
+            p = _lies(bodies[j], bodies[i], PATCH_MM)
+            up = None if p is None else p['normals'][:, 2] < -0.5
+            if up is not None and p['areas'][up].sum() >= FACE_MM2:
+                reach.append(i); corners += p['tri'][up][:, :, :2].reshape(-1, 2).tolist()
+        return reach if corners and MultiPoint(corners).convex_hull.buffer(1e-6).contains(Point(*bodies[j]['com'][:2])) else rests
+
+    def between(i, j):
+        """Whether piece i, itself on a mount, has j lying on it on the side away from that mount; where both stand on
+        mounts that face one way, away from each of those: a bracket's foot on a desk lends the wall no tape."""
+        if how(i, j) != 'rests':
+            return False
+        p, both = lies(j, i), [w for w in standing[i] if any(w @ v > FLAT for v in standing[j])]
+        away = [p['areas'][np.abs(p['normals'] @ w) > FLAT].sum() >= FACE_MM2 for w in both or standing[i]]
+        return all(away) if both else any(away)
+
     def flanks(i, j):
         """Whether body i has a face to body j anywhere but on top of it."""
         p = lies(j, i)
@@ -601,7 +629,7 @@ def _hangs(pieces, held, standing, one=()):
         for j in sorted(k for k in touching[i] if i < k < n and joined(i, k)):
             if (i, j) in one:
                 tied[i].add(j); tied[j].add(i)
-            elif not (i in standing and j in standing) or 'rests' in (how(i, j), how(j, i)) or _grips(lies(j, i)):
+            elif not (i in standing and j in standing) or between(i, j) or between(j, i) or _grips(lies(j, i)):
                 tied[i].add(j); tied[j].add(i); joints.append((i, j))
             else:
                 beside.append((i, j))
@@ -611,25 +639,42 @@ def _hangs(pieces, held, standing, one=()):
         neighbours = tied[todo.pop()] - anchored
         anchored.update(neighbours)
         todo.extend(neighbours)
+    doubt = {}                          # the held bodies nothing bears: the pieces that touch each
     for j in range(n, len(bodies)):
         # What holds it up is what it rests on, else what grips it, else what has it by a side. A piece above it holds it
         # only where nothing else does, and one that hangs on the body itself holds nothing.
         able = touching[j] & reached(j) or touching[j]
-        under = [i for i in able if how(i, j) == 'rests'] or [i for i in able if how(i, j) == 'grips'] or [i for i in able if flanks(i, j)] or able
+        bearing = under(j, able) or [i for i in able if how(i, j) == 'grips']
+        if not bearing and able:
+            doubt[j] = [i for i in able if flanks(i, j)] or sorted(able)
         carried_by_load = {i for i in touching[j] if i not in anchored and how(j, i)}
-        for i in set(under) | carried_by_load or {min(range(n), key=lambda i: float(bodies[j]['solid'].distance_to(bodies[i]['solid'])))}:
+        for i in set(bearing) | carried_by_load or (() if able else {min(range(n), key=lambda i: float(bodies[j]['solid'].distance_to(bodies[i]['solid'])))}):
             tied[i].add(j); tied[j].add(i)          # one that floats, which is reported, weighs on the piece it is nearest to
-    left, structures = set(range(len(bodies))), []
+
+    def together(start, shut):
+        """What is tied to one of the bodies, directly or through others, going into none of those shut."""
+        some, todo = set(), [start]
+        while todo:
+            k = todo.pop()
+            if k not in some:
+                some.add(k); todo += tied[k] - shut
+        return some
+    while (sure := next((j for j, by in doubt.items() if set(by) <= together(by[0], set(doubt))), None)) is not None:
+        for i in doubt.pop(sure):                   # one structure has it, by however many of its pieces
+            tied[i].add(sure); tied[sure].add(i)
+    left, structures, doubts = set(range(n)), [], []
     for i in range(n):
         if i in left:
-            some, todo = set(), [i]
-            while todo:
-                k = todo.pop()
-                if k not in some:
-                    some.add(k); todo += tied[k]
-            left -= some; structures.append(sorted(some))
-    gripped = [(j, i) for (j, i), v in bears.items() if v == 'grips' and j >= n > i and i in carried - standing and not any(how(k, i) == 'rests' or (k < n and joined(k, i)) for k in touching[i] & carried)]
-    return {'touching': touching, 'carried': carried, 'structures': structures, 'joints': joints, 'beside': beside, 'gripped': gripped}
+            sure = together(i, set(doubt))
+            left -= sure
+            some, maybe, waiting = set(sure), [], dict(doubt)
+            while (j := next((j for j, by in waiting.items() if some & set(by)), None)) is not None:
+                maybe.append(together(j, set(doubt) | anchored) - sure)
+                some |= maybe[-1]
+                del waiting[j]
+            structures.append(sorted(some)); doubts.append(maybe)
+    gripped = [(j, i) for (j, i), v in bears.items() if v == 'grips' and j >= n > i and i in carried - set(standing) and not any(how(k, i) == 'rests' or (k < n and joined(k, i)) for k in touching[i] & carried)]
+    return {'touching': touching, 'carried': carried, 'structures': structures, 'doubts': doubts, 'joints': joints, 'beside': beside, 'gripped': gripped}
 
 
 def _exact(solid, bodies=()):
@@ -656,6 +701,13 @@ def _fine(body):
     if 'mesh' not in body:
         body['mesh'] = _mesh(body['solid'], 0.005, 0.05)
     return body['mesh']
+
+
+def _closed(body):
+    """A body's fine mesh for boolean work, or None where it does not close."""
+    if 'closed' not in body:
+        body['closed'] = _manifold(_fine(body))
+    return body['closed']
 
 
 def _on_surface(points, body):
@@ -748,31 +800,38 @@ def _deep(rest):
 
 def _once(a, b, turn):
     """Whether the bodies solid a was fused from, laid on b, are each accounted for by parts of b of their own. Bodies
-    that share no volume fill a exactly once. Where they overlap, the parts must too: every body is a part, or several
-    fused, or one of the cuts left over from the rest; one more body in the overlap of two parts is one too many."""
+    that share no place fill a exactly once. Where they overlap, the parts must too: every body is a part, or several
+    fused, or one of the cuts left over from the rest; one more body in the overlap of two parts is one too many. Every
+    place answers for itself: a sum over a whole body, or a share of it, has room for a dot shown twice."""
     import manifold3d as mf
     bodies, parts = a.get('bodies', []), b.get('bodies') or [b]
-    if sum(float(x['solid'].volume) for x in bodies) <= a['volume'] + _slack(a['volume']):
+    if not bodies:
         return True
-    for x in bodies + parts:
-        x.setdefault('closed', _manifold(_fine(x)))
-        if x['closed'] is None:
-            return False
+    apart = sum(float(x['solid'].volume) for x in bodies) <= a['volume'] + _slack(a['volume'])      # but for what that slack may hide
+    if any(_closed(x) is None for x in bodies):
+        return apart and all(_overlap(x['solid'], y['solid'])[0] <= EXACT_MM3 for k, x in enumerate(bodies) for y in bodies[:k])
     move = np.column_stack([turn, b['com'] - turn @ a['com']])
-    shown, free = [x['closed'].transform(move) for x in bodies], [x['closed'] for x in parts]
-    join = lambda some: mf.Manifold.batch_boolean(list(some), mf.OpType.Add)
-    within = lambda x, y: (x - y).volume() <= 0.01 * x.surface_area()       # but for a skin of the meshes' error
+    lay = lambda x: {'closed': _closed(x).transform(move), 'holds': lambda q: x['solid'].is_inside(tuple((q - b['com']) @ turn + a['com']))}
+    stay = lambda x: {'closed': _closed(x), 'holds': lambda q: x['solid'].is_inside(tuple(q))}
+    join = lambda some: mf.Manifold.batch_boolean([x['closed'] for x in some], mf.OpType.Add)
 
+    # The meshes say where to look; the exact solids decide, for two meshes of one curved face may stand further apart
+    # than a layer is thick.
     def over(rest, some, others):
-        """Whether some of a's bodies fill a place in the rest more often than others, of b, do. The meshes say where to
-        look; the exact solids decide, for two meshes of one curved face may stand further apart than a layer is thick."""
-        times = lambda x, q: sum(y['solid'].is_inside(tuple(q)) for y in x)
-        return any(times(some, (q - b['com']) @ turn + a['com']) > times(others, q) for q in _deep(rest))
+        """Whether some bodies fill a place in the rest more often than others do."""
+        times = lambda x, q: sum(y['holds'](q) for y in x)
+        return any(times(some, q) > times(others, q) for q in _deep(rest))
 
-    def layers(solids):
-        """The regions two or more of the solids fill, three or more, and so on."""
+    def within(some, others):
+        """Whether the others fill every place that some bodies fill."""
+        whole = join(some)
+        rest = whole - join(others)
+        return rest.volume() <= 0.01 * whole.surface_area() and not any(any(x['holds'](q) for x in some) and not any(y['holds'](q) for y in others) for q in _deep(rest))
+
+    def layers(some):
+        """The regions two or more of the bodies fill, three or more, and so on."""
         levels = []
-        for solid in solids:
+        for solid in (x['closed'] for x in some):
             for i, covered in enumerate(levels):
                 overlap = covered ^ solid
                 levels[i] = covered + solid
@@ -783,34 +842,39 @@ def _once(a, b, turn):
                 levels.append(solid)
         return levels[1:]
 
+    shown, whole = [lay(x) for x in bodies], [{'holds': lambda q: b['solid'].is_inside(tuple(q))}]
+    shared = layers(shown)
+    if apart and not any(over(x, shown, whole) for x in shared):
+        return True
+    if any(_closed(x) is None for x in parts):
+        return False
+    free = [stay(x) for x in parts]
     # A fused base can contain a tiny pad that is also shown separately: no place may be filled more often than b's parts fill it.
     available = layers(free)
-    if any(over(x - available[k] if k < len(available) else x, bodies, parts) for k, x in enumerate(layers(shown))):
+    if any(over(x - available[k] if k < len(available) else x, shown, free) for k, x in enumerate(shared)):
         return False
     left = []
     for x in shown:
-        part = next((k for k, y in enumerate(free) if within(x, y) and within(y, x)), None)
+        part = next((k for k, y in enumerate(free) if within([x], [y]) and within([y], [x])), None)
         if part is None:
             left.append(x)
         else:
             del free[part]
     cuts = []
     for x in left:
-        mine = sorted((y for y in free if within(y, x)), key=lambda y: -y.volume())
-        if not mine or not within(x, join(mine)):
+        mine = sorted((y for y in free if within([y], [x])), key=lambda y: -y['closed'].volume())
+        if not mine or not within([x], mine):
             cuts.append(x)
             continue
         for y in mine[::-1]:                    # a part the body does not need may be shown by another one
             others = [z for z in mine if z is not y]
-            if others and within(x, join(others)):
+            if others and within([x], others):
                 mine = others
         free = [y for y in free if not any(y is z for z in mine)]
     if not cuts:
         return True
-    whole = join(cuts)                          # what is left has to fill whole parts, once
-    mine = [y for y in free if within(y, whole)]
-    lying = [x for x, y in zip(bodies, shown) if any(y is z for z in cuts)]
-    return bool(mine) and within(whole, join(mine)) and not any(over(x, lying, [b]) for x in layers(cuts))
+    mine = [y for y in free if within([y], cuts)]       # what is left has to fill whole parts, once
+    return bool(mine) and within(cuts, mine) and not any(over(x, cuts, whole) for x in layers(cuts))
 
 
 def _pieces(step, project):
@@ -1103,9 +1167,10 @@ def evaluate(use_step, compiled, built=None, pieces=None):
         things.append({**_body(h['body'], body), 'mass': float(h['mass_g']), 'com': com, 'normal': n, 'face': face})
     held_faces = [(t['name'], t['normal'], t['face']) for t in things]
     surfaces = {name: _mesh(world[name], 0.1) for m in compiled['mounts'] for name in {m['body'], m['body'].replace(' ', '_')} if name in world}
-    standing = {k for k, b in enumerate(bodies) if any(_patch([b['mesh']], surface) for surface in surfaces.values())}
+    stood = {k: [p['normal'] / max(p['flat'], 1e-9) for surface in surfaces.values() if (p := _patch([b['mesh']], surface))] for k, b in enumerate(bodies)}
+    standing = {k: ways for k, ways in stood.items() if ways}
     hangs = _hangs(bodies, things, standing, one) if standing else None
-    structures = hangs['structures'] if standing else [list(range(len(bodies)))]
+    structures, doubts = (hangs['structures'], hangs['doubts']) if standing else ([list(range(len(bodies)))], [[]])
     patches = []                        # (mount, patch, structure)
     for mnt in compiled['mounts']:
         body = world.get(mnt['body']) or world.get(mnt['body'].replace(' ', '_'))
@@ -1164,6 +1229,8 @@ def evaluate(use_step, compiled, built=None, pieces=None):
             notes.append(f'how the printed pieces that touch are joined, and whether the joints hold: {pairs(hangs["joints"])}')
         if hangs['beside']:
             notes.append(f'whether pieces that only lie side by side are joined; each was checked on its own contacts: {pairs(hangs["beside"])}')
+        for j in sorted({k for units in doubts for unit in units for k in unit if k >= n}):
+            notes.append(f'which of the pieces that touch held:{things[j - n]["name"]} carries it: none is under it or closely round it, so each that may was checked with all of it and with none')
         for j, i in hangs['gripped']:
             notes.append(f'whether held:{things[j - n]["name"]} grips {bodies[i]["name"]}: only the close fit round it keeps the piece up')
     # The faces requirement: the held object's exposed face turned toward the person's eye.
@@ -1205,12 +1272,13 @@ def evaluate(use_step, compiled, built=None, pieces=None):
                 'centroid': sum(p['centroid'] * p['area'] for _, p in items) / area,
                 'normal': sum(p['normal'] * p['area'] for _, p in items) / area}
 
-    def rows(g, kind, masses, cases):
-        """The reaction at one group of contacts for every case, carried by that group alone."""
+    def rows(g, kind, loadings):
+        """The reaction at one group of contacts, carried by that group alone, in every case of every loading: under
+        gravity alone, then in the others."""
         c, area = g['centroid'], g['area']
         plane = _plane(g) if float(np.linalg.norm(g['normal'])) >= FLAT else None
-        out = []
-        for label, gv, press in cases:
+        steady, brief = [], []
+        for k, (label, gv, press), masses in ((k, case, masses) for masses, cases in loadings for k, case in enumerate(cases)):
             F, M = np.zeros(3), np.zeros(3)
             for _, mass, com in masses:
                 f = gv * mass / 1000.0                                      # N
@@ -1241,20 +1309,32 @@ def evaluate(use_step, compiled, built=None, pieces=None):
                         margin = hull.exterior.distance(Point(xc, yc)) if hasattr(hull, 'exterior') else 0.0
                         row.update(tips=not inside, tip_margin_mm=round(float(margin if inside else -margin), 1),
                                    slides=bool(shear > FRICTION * press_in + 1e-9))
-            out.append(row)
-        return out, plane is not None
+            (brief if k else steady).append(row)
+        return steady, brief, plane is not None
+
+    def load(some, off):
+        """The masses of some of a structure's bodies and the cases they are in, with what is off it held elsewhere."""
+        mine, holds = [bodies[k] for k in sorted(some) if k < len(bodies)], [things[k - len(bodies)] for k in sorted(some) if k >= len(bodies)]
+        weight = sum(float(b['solid'].volume) for b in mine)
+        com = sum(np.array(list(b['solid'].center(CenterOf.MASS)), float) * float(b['solid'].volume) for b in mine) / weight
+        masses = [('the part', weight * compiled['density'] / 1000.0, com)] + [(t['name'], t['mass'], t['com']) for t in holds]
+        cases = jolts + ([(f'gravity + {compiled["press_n"]:g} N pressing {t["name"]}', np.array([0, 0, -G]), (t['face'], -t['normal'] * compiled['press_n'])) for t in holds] if compiled['press_n'] > 0 else [])
+        elsewhere = ' and '.join(things[k - len(bodies)]['name'] for k in sorted(off) if k >= len(bodies))
+        return masses, [(label + f' with {elsewhere} held elsewhere', *case) for label, *case in cases] if elsewhere else cases
 
     # A structure that touches no other carries its own weight and what it holds on its own contacts only.
     loaded = [g for g in range(len(structures)) if any(q == g for _, _, q in patches)]
     for g in loaded:
         contacts = [(m, p) for m, p, q in patches if q == g]
-        mine = [bodies[k] for k in structures[g] if k < len(bodies)]
-        holds = [things[k - len(bodies)] for k in structures[g] if k >= len(bodies)]
-        weight = sum(float(b['solid'].volume) for b in mine)
-        com = sum(np.array(list(b['solid'].center(CenterOf.MASS)), float) * float(b['solid'].volume) for b in mine) / weight
-        masses = [('the part', weight * compiled['density'] / 1000.0, com)] + [(t['name'], t['mass'], t['com']) for t in holds]
-        cases = jolts + ([(f'gravity + {compiled["press_n"]:g} N pressing {t["name"]}', np.array([0, 0, -G]), (t['face'], -t['normal'] * compiled['press_n'])) for t in holds] if compiled['press_n'] > 0 else [])
-        title = ' + '.join(dict.fromkeys(b['name'] for b in mine))[:120]
+        title = ' + '.join(dict.fromkeys(bodies[k]['name'] for k in structures[g] if k < len(bodies)))[:120]
+        if len(doubts[g]) > DOUBTS:
+            results.append({'requirement': f'what {title} carries', 'status': 'not_modelled', 'says': f'{len(doubts[g])} held bodies only touch {title} at a side, and other pieces too',
+                            'fix': f'Show in use() what carries the held bodies that touch {title}: a piece each rests on, or one that fits closely round it (within {PATCH_MM} mm); {len(doubts[g])} of them only touch it at a side, and other pieces too'})
+            continue
+        # What nothing shows this structure to bear counts in full, and not at all: it may be the weight that keeps it down.
+        every = set(structures[g])
+        borne = [every.difference(*doubts[g]).union(*on) for some in range(len(doubts[g]), -1, -1) for on in itertools.combinations(doubts[g], some)]
+        loadings = [load(some, every - some) for some in borne]
         of = f' ({title})' if len(loaded) > 1 else ''
         carry = lambda got: loads.extend(dict(r, part=title) if of else r for r in got)
         by, before = {}, len(loads)
@@ -1267,11 +1347,11 @@ def evaluate(use_step, compiled, built=None, pieces=None):
             sets = [tape] if float(np.linalg.norm(g['normal'])) >= FLAT else [[t] for t in tape]   # mounts in different planes: each alone
             for items in sets:
                 names = ', '.join(m['body'] for m, _ in items)
-                got, _ = rows(group(items), 'tape', masses, cases)
-                carry(got if len(sets) == 1 else [dict(r, mount=names) for r in got])
+                steady, brief, _ = rows(group(items), 'tape', loadings)
+                carry(steady + brief if len(sets) == 1 else [dict(r, mount=names) for r in steady + brief])
                 area = sum(p['area'] for _, p in items)
                 stress = lambda r: max(r['peak_tension_kpa'], r['shear_kpa'])
-                sustained, short = got[0], max(got[1:], key=stress, default=None)
+                sustained, short = max(steady, key=stress), max(brief, key=stress, default=None)
                 whole = ' (the whole load on the tape: the other mounts are not counted)' if alone or len(sets) > 1 else ''
                 for row, limit, word in ((sustained, TAPE_SUSTAINED_KPA[compiled['environment']], 'sustained'), (short, TAPE_SHORT_KPA, 'short-term')):
                     if row is None:
@@ -1282,11 +1362,12 @@ def evaluate(use_step, compiled, built=None, pieces=None):
                                     **({} if ok else {'fix': f'Spread the tape or bring the load closer to it: {row["case"]} puts {stress(row)} kPa on the tape (allowed {limit:g} kPa {word}). A broader or taller pad, a shorter stand-off or a lighter part lowers it'})})
         if 'rests' in by and not alone:
             names = ', '.join(m['body'] for m, _ in by['rests'])
-            got, flat = rows(group(by['rests']), 'rests', masses, cases)
+            steady, brief, flat = rows(group(by['rests']), 'rests', loadings)
+            got = steady + brief
             carry(got)
             if flat:
                 bad = [f'{row["case"]}: ' + ' and '.join(w for w, flag in (('lifts off', row.get('lifts')), ('tips over', row.get('tips')), ('slides', row.get('slides'))) if flag)
-                       for row in got if row.get('lifts') or row.get('tips') or row.get('slides')]
+                       for row in got if row.get('lifts') or row.get('tips') or row.get('slides')][:12]
                 least = min((row.get('tip_margin_mm', 0) for row in got), default=0)
                 results.append({'requirement': f'rests on {names}{of}', 'status': 'fail' if bad else 'pass',
                                 'says': '; '.join(bad) if bad else f'stays put in every case, the load at least {least} mm inside its footprint',
@@ -1298,7 +1379,8 @@ def evaluate(use_step, compiled, built=None, pieces=None):
         for kind in [k for k in by if k not in ('tape', 'rests')]:
             names = ', '.join(m['body'] for m, _ in by[kind])
             if len(loads) == before:
-                carry(rows(group(by[kind]), kind, masses, cases)[0])
+                steady, brief, _ = rows(group(by[kind]), kind, loadings)
+                carry(steady + brief)
             notes.append(f'the strength of the {kind} interface on {names}: its loads are computed (purpose.loads), its capacity is not')
     return results, loads, notes
 

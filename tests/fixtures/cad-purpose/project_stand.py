@@ -1,10 +1,11 @@
 """A two-material 3MF stand: a rigid base with a thin grip pad flush in its underside (one object, printed as one
 piece) and a stop printed on its own beside it. use() turns the base on the desk and sets the stop and a tin on it.
-P picks how the stand is built and shown: dot (a 1.4 mm round pad for the wide one), layers (build() adds the base as
-layers, or use() shows it so), levels (the middle height of each layer), cut (how thick they are: two over 4 mm overlap),
-fused (use() fuses the stand's parts first) and case (what is wrong with use())."""
+P picks how the stand is built and shown: dot (a 1.4 mm round pad for the wide one), big (a 140 x 240 mm base with a
+0.2 mm dot, less than the slack in that base's volume), layers (build() adds the base as layers, or use() shows it so),
+levels (the middle height of each layer), cut (how thick they are: two over 4 mm overlap), fused (use() fuses the stand's
+parts first) and case (what is wrong with use())."""
 from build123d import Box, Compound, Cylinder, Location, Pos
-P = {"case": "parts", "dot": False, "layers": "", "levels": "2 6", "cut": 4.0, "fused": False}
+P = {"case": "parts", "dot": False, "layers": "", "levels": "2 6", "cut": 4.0, "fused": False, "big": False}
 PURPOSE = {
     "for": "a two-material stand that keeps a tin of screws at hand on a desk",
     "modelled_on": "a weighted desk caddy with a rubber foot",
@@ -13,14 +14,14 @@ PURPOSE = {
     "material": "PETG",
 }
 WIDE = Box(60, 40, 0.2) + Pos(35, 0, 0) * Cylinder(8, 0.2)      # 0.7% of the base
-DOT = Pos(35, 0, 0) * Cylinder(1.4, 0.2)                        # 0.002% of it
+DOT = Pos(35, 0, 0) * Cylinder(0.2 if P["big"] else 1.4, 0.2)    # 0.002% of it; 0.00001% of the big one
 SHIFT = [0, 0]
 def pad():
     return Pos(*SHIFT, 0.1) * (DOT if P["dot"] else WIDE)
 def base():
-    return Pos(0, 0, 4) * Box(100, 80, 8) - pad()
+    return Pos(0, 0, 4) * (Box(140, 240, 8) if P["big"] else Box(100, 80, 8)) - pad()
 def slab(low, high):
-    return base() & (Pos(0, 0, (low + high) / 2) * Box(200, 200, high - low))
+    return base() & (Pos(0, 0, (low + high) / 2) * Box(300, 300, high - low))
 def layers():
     return [slab(float(z) - P["cut"] / 2, float(z) + P["cut"] / 2) for z in P["levels"].split()]
 def stop():

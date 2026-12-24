@@ -413,6 +413,21 @@ test("a thin pad fused into a large base cannot be counted again against that ba
     [{...p, case:"fused_and_pad"}, ["use is the built part", /Stand|more body/]]]);
 });
 
+test("a dot shown twice is refused on a base however large: each place answers for itself, not the volume of the whole", runtime, () => {
+  // The dot is 0.025 mm^3, less than the slack in the volume of a 140 x 240 x 8 mm base.
+  const twice = ["use is the built part", /shows 1 more body than build\(\) prints|does not show Stand as printed/], p = { dot: true, big: true }, cases = [];
+  for (const layers of [{}, { layers: "build", cut: 5 }])
+    cases.push([{ ...p, ...layers }, null], [{ ...p, ...layers, fused: true }, null], [{ ...p, ...layers, case: "pad_twice" }, twice], [{ ...p, ...layers, case: "fused_and_pad" }, twice],
+      [{ ...p, ...layers, case: "pad_buried" }, twice], [{ ...p, ...layers, case: "no_pad" }, ["use is the built part", /Stand|Grip pad/]]);
+  verdicts("project_stand.py", cases);
+});
+
+test("a stray body in a small overlap of build()'s parts is refused, and a part cut in two there is not", runtime, () => {
+  // The peg the two plates share is 32 mm^3, less than a 0.01 mm skin of the plate it belongs to.
+  verdicts("project_shapes.py", [[{ design: "key" }, null], [{ design: "key", wrong: "cut" }, null],
+    [{ design: "key", wrong: "half a peg" }, ["use is the built part", /shows 1 more body than build\(\) prints/]]]);
+});
+
 test("a body shown twice is refused beside any larger overlap of build()'s own parts, apart from it or against it", runtime, () => {
   const twice = ["use is the built part", /does not show Stand as printed|shows 1 more body/], p = { layers: "build", dot: true }, cases = [];
   for (const levels of ["1.5 4 6.5", "1.5 2.2 6"])        // the layers overlap over the pad, 1.8 mm away from it or from its top up
@@ -431,6 +446,42 @@ test("a collar that holds a drill by its sides carries it alone: a piece over th
     [{ collar, above: 0.1, lip: true }, alone], [{ collar, side: true }, alone], [{ collar: "two" }, null]]);
   for (const r of all.slice(1, 3)) assert.deepEqual(r.purpose.loads, all[0].purpose.loads, r.said);      // however near the piece above comes
   assert.match(find(all.at(-1), "tape on wall, sustained").says, /over 3200 mm\^2/, "two collars share it");
+});
+
+test("pieces that only have a load by its sides share it on no evidence: each must hold all of it", runtime, () => {
+  const each = (name) => [`tape on wall, sustained (${name} bracket)`, /peak tension 4[45][0-9.]* kPa.* over 1600 mm\^2/];
+  const all = verdicts("project_brackets.py", [[{ collar: "one", above: 0.35, air: 0.3, lip: true }, each("Left")], [{ collar: "two", air: 0.3 }, each("Left")], [{ jaws: "both" }, each("Left")], [{ jaws: "one side" }, each("Left")]]);
+  for (const r of all) {
+    assert.match(find(r, each("Right")[0]).says, each("Right")[1], r.said);
+    assert.ok(r.purpose.not_checked.some((n) => /which of the pieces that touch held:drill carries it/.test(n)), r.said);
+  }
+});
+
+test("a taped plate above the loaded bracket's own lends it no tape, however near", runtime, () => {
+  const all = verdicts("project_brackets.py", [0, 0.4, 1].map((plate) => [{ plate }, ["tape on wall, sustained (Left bracket)", /peak tension 4[45][0-9.]* kPa.* over 1600 mm\^2/]]));
+  for (const r of all) assert.deepEqual(r.purpose.loads, all[0].purpose.loads, r.said);
+  // Nor where the loaded bracket has a foot on a desk as well, whether the wall is one surface or two.
+  const desk = (s) => s.replace('"by": "tape"}]', '"by": "tape"}, {"body": "desk", "by": "rests"}]')
+    .replace("left, right, drill, wall])", 'left, right, drill, wall, desk])').replace("    return Compound(", '    desk = Pos(0, 150, -30) * Box(600, 300, 20); desk.label = "world:desk"\n    return Compound(');
+  const walls = (s) => desk(s).replace('"mounts": [', '"mounts": [{"body": "upper wall", "by": "tape"}, ').replace("drill, wall, desk])", "drill, wall, upper, desk])")
+    .replace("wall = Pos(0, -10, 0) * Box(600, 20, 400)", 'upper = Pos(0, -10, 120) * Box(600, 20, 200); upper.label = "world:upper wall"\n    wall = Pos(0, -10, -80) * Box(600, 20, 200)');
+  for (const edit of [desk, walls])
+    assert.match(find(inspect("project_brackets.py", "solid", {}, { plate: 0 }, edit), "tape on wall, sustained (Left bracket)").says, /peak tension 4[45][0-9.]* kPa.* over 1600 mm\^2/);
+});
+
+test("a support that a load does not reach shares it only where the load would tip onto it", runtime, () => {
+  const wide = 100, low = 0.4;
+  const [level, near] = verdicts("project_brackets.py", [[{ wide }, null], [{ wide, low }, null], [{ wide, low, drill_x: -22 }, ["tape on wall, sustained (Left bracket)", /over 1600 mm\^2/]]]);
+  for (const r of [level, near]) assert.match(find(r, "tape on wall, sustained").says, /over 3200 mm\^2/, r.said);
+});
+
+test("a load nothing bears neither keeps a post from tipping nor is left out where it tips it", runtime, () => {
+  const [, , , lid] = verdicts("project_posts.py", [[{}, ["rests on desk (Left post)", /^gravity with weight held elsewhere: tips over/]], [{ arm: 20 }, ["rests on desk (Left post)", /^gravity: tips over/]],
+    [{ foot: 160 }, null], [{ foot: 160, lid: true }, null]]);
+  for (const part of ["Left post + Lid", "Right post + Lid"]) {       // the weight goes with the 7.4 g lid that lies on it
+    const force = (name) => lid.purpose.loads.find((l) => l.part === part && l.case === name).force_n;
+    assert.ok(Math.abs(force("gravity") - force("gravity with weight held elsewhere") - 0.20744 * 9.81) < 0.02, part + JSON.stringify(lid.purpose.loads));
+  }
 });
 
 test("a drill that hangs under a bracket weighs on that bracket, not on a loose ring round the drill alone", runtime, () => {

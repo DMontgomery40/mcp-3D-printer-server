@@ -29,6 +29,11 @@ def design():
         low, middle, high = (body & (Pos(0, 0, z) * Box(200, 200, 20)) for z in (8, 24, 40))
         chip = Pos(3, 2, 8) * Box(4, 4, 0.4)
         return [("Vase", [low - chip, chip, middle, high])], at(POSE, [low, middle + high] + ([chip] if wrong else []))
+    if kind == "key":                           # two plates, a peg of the upper let 2 mm into the lower, which has no hole for it
+        low, high, peg = Pos(0, 0, 2) * Box(60, 40, 4), Pos(0, 0, 6) * Box(60, 40, 4), Pos(0, 0, 3) * Box(4, 4, 2)
+        half = lambda body, side: body & (Pos(50 * side, 0, 0) * Box(100, 100, 100))
+        used = {"": [low, high + peg], "cut": [low, high, peg], "half a peg": [low, half(high, 1), half(high, -1), half(peg, 1)]}
+        return [("Key", [low, high + peg])], at(POSE, used[wrong])
     if kind == "signs":
         used = sign(0) + sign(30)
         if wrong:
