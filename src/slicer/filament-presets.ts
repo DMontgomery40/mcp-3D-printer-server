@@ -335,6 +335,7 @@ function cleanDisplayName(name: string): string {
 }
 
 function matchesPrinter(flat: Record<string, unknown>, targetPreset?: string, printerName?: string): number {
+  if (!targetPreset && !printerName) return 0;
   const compatible = Array.isArray(flat.compatible_printers)
     ? flat.compatible_printers.filter((v): v is string => typeof v === "string")
     : [];
