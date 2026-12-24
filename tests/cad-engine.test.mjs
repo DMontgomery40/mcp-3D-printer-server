@@ -868,3 +868,58 @@ test("every receipt says whether the run is the design or a check, and every val
   // only design or check
   await assert.rejects(engine.run({ script: "P={}\ndef build(): pass", output_dir: root, name: "bad", role: "draft" }), /role must be "design" or "check"/);
 });
+
+test("project3mf refuses symlinked, oversized (>1 MiB) sidecar manifests and post-inspect part STL tampering", async (t) => {
+  const { CadEngine } = await import("../dist/cad-engine.js");
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "cad-sidecar-"));
+  const outside = await fs.mkdtemp(path.join(os.tmpdir(), "cad-sidecar-outside-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  t.after(() => fs.rm(outside, { recursive: true, force: true }));
+  const outsideManifest = path.join(outside, "evil.project.json");
+  await fs.writeFile(outsideManifest, JSON.stringify({ version: 1, objects: [] }));
+  let mode = "symlink";
+  const system = {
+    platform: "linux",
+    run: async (_cmd, args) => {
+      if (args[0] === "venv") {
+        await fs.mkdir(path.join(root, "runtime", "bin"), { recursive: true });
+        await fs.writeFile(path.join(root, "runtime", "bin", "python"), "stub");
+      }
+      if (args.includes("smoke"))
+        return { stdout: JSON.stringify({ build123d: "0.13.0", watertight: true, manifold: true, step_valid: true, solid_count: 1 }) };
+      if (args.includes("parameters")) return { stdout: "{}" };
+      if (args.includes("build")) {
+        const req = JSON.parse(await fs.readFile(args.at(-1), "utf8"));
+        await fs.writeFile(path.join(req.output, `${req.name}.stl`), "solid x\nendsolid x\n");
+        await fs.writeFile(path.join(req.output, `${req.name}.step`), "ISO-10303-21;");
+        const partsDir = path.join(req.output, `${req.name}.parts`);
+        await fs.mkdir(partsDir, { recursive: true });
+        await fs.writeFile(path.join(partsDir, "0.stl"), "part-stl-bytes");
+        const manifestPath = path.join(req.output, `${req.name}.project.json`);
+        if (mode === "symlink") {
+          await fs.symlink(outsideManifest, manifestPath);
+        } else if (mode === "oversized") {
+          await fs.writeFile(manifestPath, JSON.stringify({ version: 1, objects: [], pad: "a".repeat(1024 * 1024 + 128) }));
+        } else if (mode === "tampered") {
+          await fs.writeFile(manifestPath, JSON.stringify({ version: 1, objects: [{ name: "Tray", plate: 1, parts: [{ stl: 0, name: "Tray", filament: 1 }] }] }));
+        }
+        return { stdout: "" };
+      }
+      if (args.includes("inspect")) {
+        if (mode === "tampered") {
+          return { stdout: JSON.stringify({ valid: true, bounds_mm: [[0, 0, 0], [1, 1, 1]], solid_count: 1, checks: {}, renders: {}, _part_stls_verified: true, _part_stl_sha256: { "0.stl": "0".repeat(64) } }) };
+        }
+        return { stdout: JSON.stringify({ valid: true, bounds_mm: [[0, 0, 0], [1, 1, 1]], solid_count: 1, checks: {}, renders: {} }) };
+      }
+      return { stdout: "" };
+    },
+  };
+  const engine = new CadEngine({ dataDir: root, outputRoots: [root], system });
+  await engine.setup({ install: true });
+  mode = "symlink";
+  await assert.rejects(engine.run({ script: "P={}\ndef build(): pass", output_dir: root, name: "sym" }), /unsafe or too large|symlink/i);
+  mode = "oversized";
+  await assert.rejects(engine.run({ script: "P={}\ndef build(): pass", output_dir: root, name: "big" }), /unsafe or too large|size limit/i);
+  mode = "tampered";
+  await assert.rejects(engine.run({ script: "P={}\ndef build(): pass", output_dir: root, name: "tamp" }), /changed after inspection/i);
+});

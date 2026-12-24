@@ -23,8 +23,8 @@ const runtime = {
 // Three processes at once, each starting the CAD kernel only once.
 const groups = [
   ["insertion", "insertion_blocked", "thin_vane", "swallowed", "coarse_sphere", "rail_wraps", "rail_open", "roles", "bounded", "declarations"],
-  ["jaw_opens", "jaw_opens_aimed", "jaw_stops_short", "jaw_too_far", "pin_too_short", "spring_goes_solid", "spring_loose", "spring_forces", "spring_unseated", "spring_rubs"],
-  ["sliding_fit_is_no_stop", "bearing", "bearing_undeclared", "press_allowed", "press_too_deep", "bar_through_bearing", "ball_joint", "hinge", "lofted", "cones"],
+  ["jaw_opens", "jaw_opens_aimed", "jaw_stops_short", "jaw_too_far", "pin_too_short", "spring_goes_solid", "spring_loose", "spring_forces", "spring_unseated", "spring_rubs", "spring_hits_spring"],
+  ["sliding_fit_is_no_stop", "bearing", "bearing_undeclared", "press_allowed", "press_too_deep", "bar_through_bearing", "ball_joint", "hinge", "lofted", "cones", "pin_disengaged", "pin_stepped", "thin_stop"],
 ];
 let running;
 const results = async (name) => {
@@ -221,4 +221,35 @@ test("a declaration with a mistake is refused with what to correct, never checke
   assert.match(d.wrong.left_out.problems[0][1], /waypoint 1 needs "b"/);
   assert.match(d.twice[0][1], /same name/);
   assert.match(d.many[0][1], /at most 8 motions/);
+});
+
+test("two deforming springs that collide during travel fail motion clearance", runtime, async () => {
+  const r = await results("spring_hits_spring");
+  assert.equal(r.record.status, "fail", JSON.stringify(r.rows));
+  const hit = pair(r, "hardware:spring_a", "hardware:spring_b");
+  assert.ok(hit, JSON.stringify(r.record.pairs));
+  assert.equal(hit.status, "fail");
+  assert.ok(hit.overlap_mm3 > 0, JSON.stringify(hit));
+});
+
+test("a completely disengaged pin never passes a positive engagement requirement", runtime, async () => {
+  const r = await results("pin_disengaged");
+  assert.equal(r.record.status, "fail", JSON.stringify(r.rows));
+  assert.equal(row(r, "Pin engaged").status, "fail");
+  assert.equal(r.record.engagement[0].least_mm, 0);
+});
+
+test("stepped collars joined by a thin shaft do not receive fictitious engagement across the neck", runtime, async () => {
+  const r = await results("pin_stepped");
+  assert.equal(r.record.status, "fail", JSON.stringify(r.rows));
+  assert.equal(row(r, "Pin engaged").status, "fail");
+  assert.equal(r.record.engagement[0].least_mm, 0);
+});
+
+test("a thin mechanical stop (0.5 mm thick) passes when contacted within within_mm", runtime, async () => {
+  const r = await results("thin_stop");
+  assert.equal(r.record.status, "pass", JSON.stringify(r.rows));
+  assert.equal(row(r, "stops at the end").status, "pass");
+  assert.equal(r.record.stops[0].past_mm, 0);
+  assert.ok(r.record.stops[0].area_mm2 >= 60, JSON.stringify(r.record.stops[0]));
 });

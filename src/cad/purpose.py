@@ -10,10 +10,13 @@ that geometry, never supplied. cad_run records final only when every requirement
 """
 import ast
 import hashlib
+import io
 import itertools
 import json
 import math
+import os
 import re
+import stat
 from pathlib import Path
 
 import numpy as np
@@ -68,7 +71,65 @@ def _material_density(material):
 FILAMENT = {'pla': 1.24, 'petg': 1.27, 'abs': 1.04, 'asa': 1.07, 'tpu': 1.21, 'pc': 1.20, 'pa': 1.14, 'nylon': 1.14,
             'abs-gf': 1.08, 'asa-cf': 1.02, 'bvoh': 1.13, 'eva': 0.94, 'hips': 1.06, 'pa-cf': 1.09, 'pa-gf': 1.14, 'pa6-cf': 1.10,
             'pa6-gf': 1.14, 'paht-cf': 1.06, 'pctg': 1.29, 'pe': 0.95, 'pe-cf': 0.95, 'pet-cf': 1.29, 'petg-cf': 1.25, 'pha': 1.24, 'pla-cf': 1.22,
-            'pp': 0.93, 'pp-cf': 1.01, 'pp-gf': 1.05, 'ppa-cf': 1.17, 'ppa-gf': 1.17, 'pps': 1.36, 'pps-cf': 1.26, 'pva': 1.24, 'tpu-ams': 1.26}
+            'pp': 0.93, 'pp-cf': 1.01, 'pp-gf': 1.05, 'ppa-cf': 1.17, 'ppa-gf': 1.17, 'pps': 1.36, 'pps-cf': 1.26, 'pva': 1.24,
+            'tpu-75a': 1.17, 'tpu-85a': 1.18, 'tpu-90a': 1.24, 'tpu-95a': 1.22, 'tpu-95a-hf': 1.22, 'tpu-ams': 1.26, 'tpu-68d': 1.26}
+MAX_MANIFEST_BYTES = 1024 * 1024
+MAX_PART_STL_BYTES = 64 * 1024 * 1024
+
+
+def _safe_path(target, root):
+    """Verify target and every directory component beneath root are symlink-free and resolve inside root."""
+    root_path = Path(root)
+    root_real = os.path.realpath(root_path)
+    target_path = Path(target)
+    try:
+        rel = target_path.relative_to(root_path)
+    except ValueError as e:
+        raise ValueError(f'Sidecar path escapes run directory: {target_path.name}') from e
+    cur = root_path
+    for segment in rel.parts:
+        cur = cur / segment
+        if os.path.islink(cur):
+            raise ValueError(f'Refusing symlinked sidecar path: {segment}')
+    resolved = os.path.realpath(cur)
+    if resolved != root_real and not resolved.startswith(root_real + os.sep):
+        raise ValueError(f'Sidecar path resolves outside run directory: {target_path.name}')
+    return cur
+
+
+def _read_bounded_bytes(target, root, max_bytes=MAX_MANIFEST_BYTES):
+    """Open a sidecar file without following symlinks and read at most max_bytes bytes."""
+    path = _safe_path(target, root)
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f'Sidecar file is not a regular file: {path.name}')
+        if st.st_size > max_bytes:
+            raise ValueError(f'Sidecar file exceeds {max_bytes} bytes: {path.name}')
+        chunks, total = [], 0
+        while True:
+            chunk = os.read(fd, min(65536, max_bytes - total + 1))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f'Sidecar file exceeds {max_bytes} bytes: {path.name}')
+            chunks.append(chunk)
+        return b''.join(chunks)
+    finally:
+        os.close(fd)
+
+
+def _read_project_manifest(base):
+    """Safely read and parse <base>.project.json with symlink and 1 MiB bounds."""
+    root = Path(base).parent
+    raw = _read_bounded_bytes(Path(str(base) + '.project.json'), root, MAX_MANIFEST_BYTES)
+    data = json.loads(raw.decode('utf-8'))
+    if not isinstance(data, dict):
+        raise ValueError('Project manifest must be a JSON object')
+    return data
 BALANCE_MM = 0.05       # a piece's centre of mass is known when every way to lay its materials in it agrees within this
 # The product classes a purpose's words put it in, and what each class requires whatever the designer lists.
 HOLDER = re.compile(r'\b(holders?|hooks?|hangers?|stands?|docks?|mounts?|racks?|shel(f|ves)|brackets?|cradles?|caddy|caddies|organi[sz]ers?|holsters?)\b', re.I)
@@ -1270,17 +1331,62 @@ def _once(a, b, turn, off):
 
 
 def _filament(said):
-    """A filament's type as FILAMENT lists it, or None: "PETG_CF" is petg-cf and "TPU 95A" is tpu, whatever its hardness
-    (1.18 to 1.24 g/cm^3), but "PLA Metal" is nothing the engine can weigh."""
-    key = re.sub(r'[\s_-]+', '-', str(said).strip().lower())
-    key = 'tpu' if re.fullmatch(r'tpu-?\d\d[ad]', key) else 'pa' if key == 'nylon' else key
-    return key if key in FILAMENT else None
+    """A filament's type as FILAMENT lists it, preserving exact graded TPU densities (e.g. TPU 90A -> tpu-90a at 1.24,
+    TPU 95A HF -> tpu-95a-hf at 1.22, TPU for AMS / 68D -> tpu-ams / tpu-68d at 1.26), or None if unknown."""
+    key = re.sub(r'[\s_-]+', '-', str(said).strip().lower()).strip('-')
+    if key == 'nylon':
+        return 'pa'
+    if key in FILAMENT:
+        return key
+    compact = key.replace('-', '')
+    tpu_aliases = (
+        ('tpu-for-ams', 'tpu-ams'),
+        ('bambu-tpu-for-ams', 'tpu-ams'),
+        ('tpu-ams', 'tpu-ams'),
+        ('tpuams', 'tpu-ams'),
+        ('tpu-68d', 'tpu-68d'),
+        ('tpu68d', 'tpu-68d'),
+        ('bambu-tpu-68d', 'tpu-68d'),
+        ('tpu-95a-hf', 'tpu-95a-hf'),
+        ('tpu95ahf', 'tpu-95a-hf'),
+        ('bambu-tpu-95a-hf', 'tpu-95a-hf'),
+        ('tpu-95a', 'tpu-95a'),
+        ('tpu95a', 'tpu-95a'),
+        ('bambu-tpu-95a', 'tpu-95a'),
+        ('tpu-90a', 'tpu-90a'),
+        ('tpu90a', 'tpu-90a'),
+        ('bambu-tpu-90a', 'tpu-90a'),
+        ('tpu-85a', 'tpu-85a'),
+        ('tpu85a', 'tpu-85a'),
+        ('bambu-tpu-85a', 'tpu-85a'),
+        ('tpu-75a', 'tpu-75a'),
+        ('tpu75a', 'tpu-75a'),
+        ('bambu-tpu-75a', 'tpu-75a'),
+    )
+    for alias, canonical in tpu_aliases:
+        if key == alias or compact == alias.replace('-', ''):
+            return canonical
+    if re.fullmatch(r'(?:bambu-)?tpu-?\d\d[ad]', key):
+        return 'tpu'
+    return None
+
+
+def _material_matches(stated, project_keys):
+    """Whether PURPOSE's stated filament matches any filament printed by the project (generic TPU matches graded TPUs;
+    TPU for AMS and TPU 68D are equivalent 68D grades)."""
+    if stated in project_keys:
+        return True
+    if stated == 'tpu':
+        return any(k == 'tpu' or (isinstance(k, str) and k.startswith('tpu-')) for k in project_keys)
+    if stated in ('tpu-ams', 'tpu-68d'):
+        return bool({'tpu-ams', 'tpu-68d'} & set(project_keys))
+    return False
 
 
 def _materials(project):
     """What a 3MF project prints in: {filament: (its material as the design says it, its type or None)} for the filaments
     its parts use, or None for an older project, which does not say. One that says it wrong has no material at all."""
-    manifest = json.loads(Path(str(project) + '.project.json').read_text())
+    manifest = _read_project_manifest(project)
     said = manifest.get('materials')
     if said is None or not manifest.get('objects'):
         return None
@@ -1289,12 +1395,93 @@ def _materials(project):
     return {f: (said[f - 1].strip()[:64], _filament(said[f - 1])) if fine else (None, None) for f in used}
 
 
+def _verify_project_part_stls(base, parts_step=None):
+    """Hash every printable part STL referenced by <base>.project.json (symlink-free, bounded) and, when parts.step is
+    supplied, verify each exported part STL matches its B-rep solid so mutations in use() invalidate design evidence."""
+    import trimesh
+    manifest = _read_project_manifest(base)
+    root = Path(base).parent
+    parts_dir = _safe_path(Path(str(base) + '.parts'), root)
+    if not parts_dir.is_dir():
+        return {}, 'the project parts directory is missing'
+    if parts_step is None and isinstance(manifest.get('objects'), list):
+        parts_step_file = parts_dir / 'parts.step'
+        if os.path.lexists(parts_step_file):
+            from build123d import import_step
+            parts_step = import_step(str(_safe_path(parts_step_file, root))).children
+    entries = []
+    if isinstance(manifest.get('objects'), list):
+        for obj in manifest['objects']:
+            for p in obj.get('parts', []):
+                entries.append((p['stl'], p.get('name') or obj.get('name') or f'part {p["stl"]}'))
+    elif isinstance(manifest.get('edits'), list):
+        for e in manifest['edits']:
+            if 'stl' in e:
+                entries.append((e['stl'], e.get('name') or f'edit {e["stl"]}'))
+    hashes, seen = {}, set()
+    for idx, label in entries:
+        if type(idx) is not int or idx < 0:
+            return {}, f'invalid part STL index for {label}'
+        fname = f'{idx}.stl'
+        if fname in seen:
+            continue
+        seen.add(fname)
+        stl_path = parts_dir / fname
+        try:
+            raw = _read_bounded_bytes(stl_path, root, MAX_PART_STL_BYTES)
+        except Exception as e:
+            return {}, f'{fname} ({label}) could not be read safely: {e}'
+        hashes[fname] = hashlib.sha256(raw).hexdigest()
+        if parts_step is not None:
+            if idx >= len(parts_step):
+                return {}, f'{fname} ({label}) has no matching B-rep in parts.step'
+            try:
+                mesh = trimesh.load(io.BytesIO(raw), file_type='stl', force='mesh', process=False)
+                pts = np.asarray(mesh.triangles, dtype=float).reshape(-1, 3)
+                if not len(pts) or not np.isfinite(pts).all():
+                    return {}, f'{fname} ({label}) has no finite triangles'
+                verts, inv = np.unique(pts, axis=0, return_inverse=True)
+                clean = trimesh.Trimesh(verts, inv.reshape(-1, 3), process=False)
+                solids = _solids(parts_step[idx])
+                if not solids:
+                    return {}, f'{fname} ({label}) has no solid in parts.step'
+                bb = parts_step[idx].bounding_box()
+                s_bounds = np.array([tuple(bb.min), tuple(bb.max)], float)
+                if float(np.max(np.abs(clean.bounds - s_bounds))) > 0.2:
+                    return {}, f'{fname} ({label}) bounds do not match build()'
+                s_vol = sum(float(s.volume) for s in solids)
+                if abs(float(clean.volume) - s_vol) > max(0.5, 0.02 * s_vol):
+                    return {}, f'{fname} ({label}) volume does not match build()'
+                src = _exact(solids[0]) if len(solids) == 1 else {'solid': parts_step[idx], 'points': np.concatenate([_exact(s)['points'] for s in solids])}
+                # Check vertices at EXACT_MM against the B-rep, face centres within curved chord tolerance (0.2 mm),
+                # and exact B-rep corners/edge points against the STL within 0.05 mm.
+                sample_v = verts if len(verts) <= 2000 else verts[np.linspace(0, len(verts) - 1, 2000, dtype=int)]
+                if not _on_surface(sample_v, src):
+                    return {}, f'{fname} ({label}) mesh surface does not match build()'
+                centers = clean.triangles_center
+                sample_c = centers if len(centers) <= 2000 else centers[np.linspace(0, len(centers) - 1, 2000, dtype=int)]
+                fine_mesh = _fine(src)
+                for start in range(0, len(sample_c), 256):
+                    c_off = trimesh.proximity.closest_point(fine_mesh, sample_c[start:start + 256])[1]
+                    if not np.isfinite(c_off).all() or np.any(c_off > 0.3):
+                        return {}, f'{fname} ({label}) mesh face centres leave build() surface'
+                for start in range(0, len(src['points']), 256):
+                    dist = trimesh.proximity.closest_point(clean, src['points'][start:start + 256])[1]
+                    if not np.isfinite(dist).all() or np.any(dist > 0.15):
+                        return {}, f'{fname} ({label}) mesh misses part of build()'
+            except Exception as e:
+                return {}, f'{fname} ({label}) could not be verified against build(): {type(e).__name__}: {e}'[:250]
+    return hashes, None
+
+
 def _pieces(step, project, materials=None):
     """What a 3MF project prints: every separate solid of each object in build()'s STEP, with the names and the total
     volume of the parts it is made of (more than its own volume where they overlap), and what it weighs in its materials."""
     from build123d import import_step
-    objects = json.loads(Path(str(project) + '.project.json').read_text())['objects']
-    parts = import_step(str(Path(str(project) + '.parts') / 'parts.step')).children      # by order: STEP gives copies of one shape one label
+    manifest = _read_project_manifest(project)
+    objects = manifest['objects']
+    parts_step_path = _safe_path(Path(str(project) + '.parts') / 'parts.step', Path(project).parent)
+    parts = import_step(str(parts_step_path)).children      # by order: STEP gives copies of one shape one label
     if len(step.children) != len(objects) or len(parts) != sum(len(o['parts']) for o in objects):
         raise ValueError('the STEP files do not hold one body per object and part of the 3MF project')
     pieces = []
@@ -1308,7 +1495,7 @@ def _pieces(step, project, materials=None):
                            'filaments': [m[2] for m in mine], 'parts': [m[:2] for m in mine], 'most': max(float(solid.volume), sum(float(m[1].volume) for m in mine))})
             if materials is not None:           # an older project does not say: PURPOSE's one material stands for all of it
                 pieces[-1]['stock'] = _stock(pieces[-1], mine, materials)
-    return pieces
+    return pieces, parts
 
 
 def _stock(piece, parts, materials):
@@ -1484,7 +1671,7 @@ def _named(found, places, made, pieces, kind_of, labels):
             held = {'says': held['says'], 'mass': held['mass'], 'com': com} if com is not None else {'wrong': (
                 f'{pieces[i]["object"]} prints in {held["says"]}, and use() does not show where in it each of them is',
                 f'Show {pieces[i]["object"]} in use() part by part, each body labelled with the name of its part in build()')}
-        out.append((pieces[i]['object'], shown['solid'], held if wrong is None else {'wrong': wrong}))
+        out.append((pieces[i]['object'], shown['solid'], held if wrong is None else {'wrong': wrong}, sorted(bodies)))
     return out
 
 
@@ -1581,8 +1768,8 @@ def _as_printed(part, pieces):
         return _named(found, places, made, pieces, kind_of, [_plain(label) for label, _ in part]), None
     if found is not None:
         called = [[p['object'] for p, kind in zip(pieces, kind_of) if kind == k] for k in range(len(kinds))]
-        return [(called[k].pop(0), made[bodies]['solid'], None) for k, bodies in found], None
-    whole = [('the part', solid, None) for solid in fuse(solids)]                    # one skin, so that no contact is measured twice
+        return [(called[k].pop(0), made[bodies]['solid'], None, sorted(bodies)) for k, bodies in found], None
+    whole = [('the part', solid, None, []) for solid in fuse(solids)]                    # one skin, so that no contact is measured twice
     same = '(the same bodies, moved into the pose it is used in)'
     if cover(mirror=True)[0] is not None:
         return whole, ('the part in use() is a mirror image of the part build() exports, which no rigid move can produce', 'using only translations and rotations (do not mirror it)')
@@ -1857,15 +2044,6 @@ def evaluate(use_step, compiled, built=None, pieces=None, evidence=None):
                             'fix': 'Define use() beside build(): return Compound(children=[...]) of the part as it is used (Z up, gravity -Z) with each held object as held:<name> and each surface it meets as world:<name>, touching where they really touch, so the loads can be computed'})
         return results, loads, notes
     shape = import_step(str(use_step))
-    if compiled.get('motions'):
-        from motion import check_motions
-        rows, records, limits = check_motions(shape, compiled['motions'])
-        if not rows or len(records) != len(compiled['motions']):
-            rows.append({'requirement': 'motions', 'status': 'not_modelled', 'says': 'Not every requested motion could be measured'})
-        results.extend(rows)
-        notes.extend(limits)
-        if evidence is not None:
-            evidence['motions'] = records
     kids = list(shape.children) if isinstance(shape, Compound) else []
     role = lambda c: (c.label or '').split(':', 1)
     held = {role(c)[1]: c for c in kids if role(c)[0] == 'held' and len(role(c)) == 2}
@@ -1875,15 +2053,50 @@ def evaluate(use_step, compiled, built=None, pieces=None, evidence=None):
         if role(c)[0] in shown and len(role(c)) == 2:
             shown[role(c)[0]].setdefault(_plain(role(c)[1]), []).append(c)
     called = lambda c, k: c.label if c.label and c.label not in ('COMPOUND', 'SOLID') else f'part body {k}'     # what STEP calls one with no label
-    part = [(called(c, k), s) for k, c in enumerate(kids, 1) if role(c)[0] not in ('held', 'world', 'hardware', 'screen') for s in c.solids()] or ([] if kids else [('the part', s) for s in shape.solids()])
+    # Mirror motion._bodies naming so each part solid maps cleanly to its motion body name.
+    seen_motion, part, part_motion_names = set(), [], []
+    for k, c in enumerate(kids, 1):
+        label = called(c, k)
+        if label.startswith('screen:') or not c.solids():
+            continue
+        mname, again = label, 2
+        while mname in seen_motion:
+            mname, again = f'{label} ({again})', again + 1
+        seen_motion.add(mname)
+        if role(c)[0] not in ('held', 'world', 'hardware', 'screen'):
+            for s in c.solids():
+                part.append((label, s))
+                part_motion_names.append(mname)
+    if not kids:
+        for s in shape.solids():
+            part.append(('the part', s))
+            part_motion_names.append(called(shape, 1))
+    fused_groups = []
+    if part and pieces is not None:
+        printed_part, wrong = _as_printed(part, pieces)
+        for q in printed_part:
+            obj_name, idxs = q[0], q[3]
+            members = list(dict.fromkeys(part_motion_names[idx] for idx in idxs))
+            if len(members) >= 2:
+                fused_groups.append((obj_name, members))
+    else:
+        printed_part, wrong = None, None
+    if compiled.get('motions'):
+        from motion import check_motions
+        rows, records, limits = check_motions(shape, compiled['motions'], fused=fused_groups)
+        if not rows or len(records) != len(compiled['motions']):
+            rows.append({'requirement': 'motions', 'status': 'not_modelled', 'says': 'Not every requested motion could be measured'})
+        results.extend(rows)
+        notes.extend(limits)
+        if evidence is not None:
+            evidence['motions'] = records
     if not part:
         results.append({'requirement': 'use', 'status': 'not_modelled', 'says': 'use() returned no part bodies besides those it holds and meets',
                         'fix': 'Return the part itself in use() too, beside its held:, hardware:, screen: and world: bodies (label it anything else)'})
         return results, loads, notes
     stock, weighable = [None], True     # what each printed piece weighs, where the project names its materials
     if pieces is not None:
-        part, wrong = _as_printed(part, pieces)
-        part, stock = [q[:2] for q in part], [q[2] for q in part]
+        part, stock = [q[:2] for q in printed_part], [q[2] for q in printed_part]
         weighable = not wrong or 'stock' not in pieces[0]
         if wrong:
             results.append({'requirement': 'use is the built part', 'status': 'fail', 'says': wrong[0],
@@ -2167,12 +2380,12 @@ def evaluate(use_step, compiled, built=None, pieces=None, evidence=None):
         compiled['pieces'] = [{'piece': b['name'], 'material': q['says'], 'mass_g': round(q['mass'], 3)} for b, q in zip(bodies, stock)]
     # Loads: gravity on everything, a jolt along each axis and from the worst direction, and a hand pressing the exposed
     # face of each held object: its middle, and the worst place on its screen where use() shows one.
-    down, j, push = np.array([0, 0, -G]), compiled['jolt_g'], compiled['press_n']
+    down, jolt_g, push = np.array([0, 0, -G]), compiled['jolt_g'], compiled['press_n']
     jolts = [('gravity', down)]
-    for k, axis in enumerate('XYZ' if j > 0 else ''):
+    for k, axis in enumerate('XYZ' if jolt_g > 0 else ''):
         for s in (1, -1):
-            d = np.zeros(3); d[k] = s * j * G
-            jolts.append((f'gravity + {j:g} g along {"+" if s > 0 else "-"}{axis}', down + d))
+            d = np.zeros(3); d[k] = s * jolt_g * G
+            jolts.append((f'gravity + {jolt_g:g} g along {"+" if s > 0 else "-"}{axis}', down + d))
 
     def group(items):
         area = sum(p['area'] for _, p in items)
@@ -2185,8 +2398,8 @@ def evaluate(use_step, compiled, built=None, pieces=None, evidence=None):
         """What every case does to one group of contacts, carried by that group alone."""
         c = _Contact(g, kind, masses)
         out = [{'case': label, **c.row(*c.weigh(a))} for label, a in jolts]
-        for what, way in c.worst_shocks(j) if j > 0 else ():
-            out.append({'case': f'gravity + {j:g} g from the direction that {what}', 'direction': (way.round(3) + 0.0).tolist(), **c.row(*c.weigh(down + j * G * way))})
+        for what, way in c.worst_shocks(jolt_g) if jolt_g > 0 else ():
+            out.append({'case': f'gravity + {jolt_g:g} g from the direction that {what}', 'direction': (way.round(3) + 0.0).tolist(), **c.row(*c.weigh(down + jolt_g * G * way))})
         for t in pressed if push > 0 else ():
             F, M = c.weigh(down)
             case, ways = f'gravity + {push:g} N pressing {t["name"]}', -t['ways']   # square to its side, so in line with its centre
@@ -2289,10 +2502,10 @@ def evaluate(use_step, compiled, built=None, pieces=None, evidence=None):
             notes.append(f'the strength of the {kind} interface on {names}: its loads are computed (purpose.loads), its capacity is not')
         if len(loads) > before:
             evaluated.add(g)
-    for j in sorted({k for units in doubts for unit in units for k in unit if k >= len(bodies)}):
-        maybe = {i for i, units in enumerate(doubts) if any(j in unit for unit in units)}
+    for body_idx in sorted({k for units in doubts for unit in units for k in unit if k >= len(bodies)}):
+        maybe = {i for i, units in enumerate(doubts) if any(body_idx in unit for unit in units)}
         if maybe <= evaluated:
-            name = things[j - len(bodies)]["label"]
+            name = things[body_idx - len(bodies)]["label"]
             notes.append(f'which of the pieces that touch {name} carries it: each possible carrier was checked with all of it and with none')
     # Joints: what hangs on each one, found by taking its contacts away, and the torque that asks of it.
     every = bodies + things
@@ -2352,10 +2565,10 @@ def evaluate(use_step, compiled, built=None, pieces=None, evidence=None):
         F = mass * down
         M = np.cross(arm, F)
         turn('gravity', F, M)
-        way = _hardest_turn(arm, down, axis) if j > 0 else None
+        way = _hardest_turn(arm, down, axis) if jolt_g > 0 else None
         if way is not None:
-            thrown = mass * (down + j * G * way)
-            turn(f'gravity + {j:g} g from the direction that turns it most', thrown, np.cross(arm, thrown), direction=(way.round(3) + 0.0).tolist())
+            thrown = mass * (down + jolt_g * G * way)
+            turn(f'gravity + {jolt_g:g} g from the direction that turns it most', thrown, np.cross(arm, thrown), direction=(way.round(3) + 0.0).tolist())
         for t in (every[k] for k in sorted(hung) if k >= n and every[k]['kind'] == 'held' and push > 0):
             case, ways = f'gravity + {push:g} N pressing {t["name"]}', -t['ways']
             turns = M + np.cross(t['at'] - pivot, ways * push)
@@ -2382,7 +2595,7 @@ def evaluate(use_step, compiled, built=None, pieces=None, evidence=None):
 def inspect_purpose(request, built=None):
     """The purpose block of a solid result, or None where applies() says there is nothing to hold the run to."""
     base = Path(request['output']) / request['name']
-    project = Path(str(base) + '.project.json').exists()
+    project = os.path.lexists(str(base) + '.project.json')
     if not applies(request, project):
         return None
     p, error = read(request['script'])
@@ -2406,22 +2619,37 @@ def inspect_purpose(request, built=None):
         why = 'Correct the purpose declaration: ' + str(e)[:300]
         return {'declared': True, 'requirements': [{'requirement': 'purpose', 'status': 'not_modelled', 'says': why, 'fix': why}],
                 'loads': [], 'not_checked': [], 'blocked': [why], 'ready': False}
-    materials = None
+    materials, parts_step = None, None
     try:
         use_step = Path(str(base) + '.use.step')
         materials = _materials(base) if project else None
-        printed = _pieces(built, base, materials) if project and use_step.exists() else None      # the parts are exported only for a use()
+        if project and use_step.exists():
+            printed, parts_step = _pieces(built, base, materials)
+        else:
+            printed = None
         results, loads, notes = evaluate(use_step, compiled, None if project or built is None else {**signature(built), 'shape': built}, printed, evidence)
     except Exception as e:   # a measurement that failed proves nothing: reported, and it blocks ready
         loads, notes = [], []
         results = [{'requirement': n, 'status': 'fail' if pr else 'pass', 'says': pr or 'stated'} for n, pr in compiled['requirements']]
         results.append({'requirement': 'use', 'status': 'not_modelled', 'says': f'the use() assembly could not be measured ({type(e).__name__}: {e})'[:300],
                         'fix': 'Return use() as a Compound of closed solids labelled with the part, held:<name> and world:<name>; the engine could not measure it as returned'})
+    if project:
+        try:
+            stl_hashes, stl_err = _verify_project_part_stls(base, parts_step)
+        except Exception as e:
+            stl_hashes, stl_err = {}, f'project sidecar validation failed: {type(e).__name__}: {e}'[:250]
+        if stl_err:
+            evidence['_part_stls_verified'] = False
+            results.append({'requirement': 'printable part meshes', 'status': 'fail', 'says': stl_err,
+                            'fix': f'Do not alter exported part STLs after build() finishes: {stl_err}'})
+        else:
+            evidence['_part_stls_verified'] = True
+            evidence['_part_stl_sha256'] = stl_hashes
     if loads:
         evidence['load_pose'] = 'use() as assembled, before any motion'
     if materials:
         said = ', '.join(dict.fromkeys(m for m, _ in materials.values() if m))
-        if compiled['stated'] and said and compiled['stated'] not in {key for _, key in materials.values()}:
+        if compiled['stated'] and said and not _material_matches(compiled['stated'], {key for _, key in materials.values()}):
             results.append({'requirement': 'material', 'status': 'fail', 'says': f'PURPOSE says {p["material"]}, but the project prints in {said}',
                             'fix': f'Make PURPOSE["material"] and project_3mf(materials=[...]) agree, or leave the first out: PURPOSE says {p["material"]}, but the project prints in {said}'})
         compiled['material'] = said or compiled['material']

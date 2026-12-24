@@ -119,6 +119,8 @@ def main():
         if project:
             # A 3MF project: parts and a manifest for the MCP to write the 3MF from, plus the usual combined exports.
             export_project(shape, out, request.get('mode', 'solid'))
+            if request.get('mode', 'solid') == 'solid' and not shape.base:
+                export_parts(shape, out)
         elif request.get('mode', 'solid') == 'mesh':
             import trimesh
             if not isinstance(shape, trimesh.Trimesh):
@@ -135,8 +137,6 @@ def main():
         # is called only when the script declares a PURPOSE to evaluate on it.
         if request.get('mode', 'solid') == 'solid' and callable(namespace.get('use')) and (not project or applies(request, project)):
             try:
-                if project:
-                    export_parts(shape, out)
                 used = namespace['use']()
                 if not isinstance(used, cad.Shape) or not used.solids():
                     raise ValueError('use() must return a build123d Shape: a Compound of the part with labelled held:<name> and world:<name> solids.')

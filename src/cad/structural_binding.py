@@ -1,6 +1,7 @@
 """Bind one elastic displacement screen to a real print export, in the user's load frame."""
 from pathlib import Path
 import hashlib
+import io
 import json
 import numpy as np
 
@@ -38,9 +39,9 @@ def _patch(entry, tri, support):
 
 def _print(base, built, name, project, material, declared):
     """Only one whole solid of one stock. No script-specified file, mesh, node numbers or boundary ids."""
-    from purpose import _plain, _solids
+    from purpose import _plain, _read_project_manifest, _safe_path, _solids
     if project:
-        manifest = json.loads(Path(str(base) + '.project.json').read_text())
+        manifest = _read_project_manifest(base)
         objects = manifest['objects']
         matches = [(k, obj) for k, obj in enumerate(objects) if _plain(obj['name']) == _plain(name)]
         if len(matches) != 1 or len(matches[0][1]['parts']) != 1 or len(built.children) != len(objects):
@@ -52,10 +53,10 @@ def _print(base, built, name, project, material, declared):
         if not isinstance(stock, list) or type(number) is not int or not 1 <= number <= len(stock) or type(index) is not int or index < 0:
             raise ValueError('Declare the material of every filament in project_3mf')
         declared = stock[number - 1]
-        path = Path(str(base) + '.parts') / f'{index}.stl'
+        path = _safe_path(Path(str(base) + '.parts') / f'{index}.stl', Path(base).parent)
         solid = built.children[k]
     else:
-        path = Path(str(base) + '.stl')
+        path = _safe_path(Path(str(base) + '.stl'), Path(base).parent)
         solid = built
     if not isinstance(declared, str) or not declared.strip() or declared.strip().casefold() != str(material).strip().casefold():
         raise ValueError('Give the same material name for this load case and the printed part')
@@ -65,18 +66,18 @@ def _print(base, built, name, project, material, declared):
     return path, solids[0]
 
 
-def _printed_mesh(path):
+def _printed_mesh(path, root):
     """Read the exported binary triangles without a repair, approximate weld or change of winding."""
+    from purpose import _read_bounded_bytes
     from structural import MAX_FACES
     import trimesh
-    if path.stat().st_size > 84 + 50 * MAX_FACES:
-        raise ValueError('Too many triangles in this structural component')
-    raw = trimesh.load(str(path), file_type='stl', force='mesh', process=False)
+    raw_bytes = _read_bounded_bytes(path, root, 84 + 50 * MAX_FACES)
+    raw = trimesh.load(io.BytesIO(raw_bytes), file_type='stl', force='mesh', process=False)
     points = np.asarray(raw.triangles).reshape(-1, 3)
     if not len(points) or len(points) > 3 * MAX_FACES or not np.isfinite(points).all():
         raise ValueError('The exported part has no usable finite mesh')
     vertices, inverse = np.unique(points, axis=0, return_inverse=True)
-    return trimesh.Trimesh(vertices, inverse.reshape(-1, 3), process=False)
+    return trimesh.Trimesh(vertices, inverse.reshape(-1, 3), process=False), raw_bytes
 
 
 def _verify_surface(mesh, source):
@@ -138,7 +139,7 @@ def _bound(case, base, built, project, declared, payloads):
             raise ValueError(f'Give 1 to 16 {key} in the load frame')
     path, solid = _print(base, built, name, project, case['material'].get('name'), declared)
     angles = _xyz(case.get('print_to_use_deg', [0, 0, 0]), 'print_to_use_deg')
-    printed = _printed_mesh(path)
+    printed, raw_stl = _printed_mesh(path, Path(base).parent)
     v, turn, shift = _place(base, solid, name, angles, printed)
     faces = np.asarray(printed.faces)
     tri = v[faces]
@@ -158,7 +159,7 @@ def _bound(case, base, built, project, declared, payloads):
     result = screen({**request, 'body': {'id': name}, 'mesh': {'vertices': v, 'faces': faces},
                      'print': {'build_direction': turn[:, 2].tolist(), 'infill_percent': case.get('infill_percent')},
                      'supports': supports, 'loads': loads})
-    result['binding'] = {'stl_sha256': hashlib.sha256(path.read_bytes()).hexdigest(), 'rotation': turn.tolist(),
+    result['binding'] = {'stl_sha256': hashlib.sha256(raw_stl).hexdigest(), 'rotation': turn.tolist(),
                          'translation_mm': shift.tolist(), 'frame': 'use' if Path(str(base) + '.use.step').exists() else 'print'}
     return result
 

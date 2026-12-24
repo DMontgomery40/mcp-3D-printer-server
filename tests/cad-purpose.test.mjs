@@ -373,7 +373,7 @@ test("fusing one 3MF object in use() excuses nothing in the other, and neither m
 // project_materials.py: a balance whose foot reaches from x = -4 to 16 and y = -12 to 48 on the desk, so where each material
 // sits decides how far inside it the load lands. The expected figures are worked out here from volumes and densities, in cm^3 and g.
 const balance = (parameters, changes) => ["project_materials.py", parameters, ...(changes ? [changes] : [])];
-const RHO = { PLA: 1.24, PP: 0.93, PPS: 1.36, PC: 1.2, TPU: 1.21 };
+const RHO = { PLA: 1.24, PP: 0.93, PPS: 1.36, PC: 1.2, TPU: 1.21, TPU75A: 1.17, TPU85A: 1.18, TPU90A: 1.24, TPU95A: 1.22, TPUAMS: 1.26 };
 /** Its force (N) and the margin (mm) of a load of [[g/cm^3, cm^3, x, y or 0], ...] on the foot (6 cm^3 at 6, 18, in a material of its own). */
 function rests(foot, ...load) {
   const all = [[foot, 6, 6, 18], ...load], mass = all.reduce((sum, [rho, v]) => sum + rho * v, 0);
@@ -397,7 +397,7 @@ function unweighed(r, says) {
 
 test("each piece of a 3MF design weighs what its own filament's material does, wherever use() puts it", runtime, () => {
   const beam = (rho) => [rho, 12, 0], blocks = (left, right, side = 1) => [[left, 16, -50 * side], [right, 16, 50 * side]];
-  const { PLA, PP, PPS, PC, TPU } = RHO;
+  const { PLA, PP, PPS, PC, TPU95A } = RHO;
   const [plain, turned, named, one, other, split, splitTurned, twins, liners, old, joint, swapped] = purposes([balance({}), balance({ turned: true }), balance({ labels: "Right,Left" }), balance({ labels: "Left,-" }),
     balance({ labels: "-,Left" }), balance({ split: true }), balance({ split: true, turned: true }), balance({ materials: "PLA,PP,PP", labels: "-,-" }), balance({ materials: "PC,PC,TPU 95A" }),
     balance({ materials: "", labels: "-,-" }), balance({}, { joints: [{ name: "left", between: ["Beam", "Left"], at: [-250, 0, 10] }, { name: "right", between: ["Beam", "Right"], at: [-150, 0, 10] }] }),
@@ -408,7 +408,7 @@ test("each piece of a 3MF design weighs what its own filament's material does, w
   for (const r of [turned, named, other, splitTurned]) weighed(r, heavyLeft);        // the same pieces the other way round tip over
   for (const r of [one, split]) weighed(r, heavyRight);
   weighed(twins, rests(PLA, beam(PLA), ...blocks(PP, PP)));                          // two alike in one material need no names
-  weighed(liners, rests(PC, beam(PC), ...blocks(PC, TPU)), [["Foot", "PC", 7.2], ["Beam", "PC", 14.4], ["Left", "PC", 19.2], ["Right", "TPU 95A", 19.36]]);
+  weighed(liners, rests(PC, beam(PC), ...blocks(PC, TPU95A)), [["Foot", "PC", 7.2], ["Beam", "PC", 14.4], ["Left", "PC", 19.2], ["Right", "TPU 95A", 19.52]]);
   // An older project does not say: PURPOSE's one material, PLA where it names none, stands for all of it.
   weighed(old, rests(PLA, beam(PLA), ...blocks(PLA, PLA)));
   assert.deepEqual([old.purpose.material, old.purpose.pieces], ["pla", undefined]);
@@ -1278,5 +1278,176 @@ test("purpose resolves graded TPU Shore densities across whitespace and hyphen s
   for (const row of JSON.parse(r.stdout)) {
     assert.equal(row.material_declared, true, row.input);
     assert.equal(row.density, row.expected, `${row.input}: got ${row.density}, expected ${row.expected}`);
+  }
+});
+
+test("3MF assemblies preserve exact graded TPU densities (75A/85A/90A/95A HF/68D/TPU for AMS) in mass and CoM", runtime, () => {
+  const beam = (rho) => [rho, 12, 0], blocks = (left, right) => [[left, 16, -50], [right, 16, 50]];
+  const { PC, TPU75A, TPU85A, TPU90A, TPU95A, TPUAMS } = RHO;
+  const [t90, t95hf, tams, t68d, t85, t75] = purposes([
+    balance({ materials: "PC,PC,TPU 90A" }, { material: "TPU" }),
+    balance({ materials: "PC,PC,TPU 95A HF" }, { material: "TPU 95A HF" }),
+    balance({ materials: "PC,PC,TPU for AMS" }, { material: "TPU 68D" }),
+    balance({ materials: "PC,PC,TPU 68D" }),
+    balance({ materials: "PC,PC,TPU 85A" }),
+    balance({ materials: "PC,PC,TPU 75A" }),
+  ]);
+  weighed(t90, rests(PC, beam(PC), ...blocks(PC, TPU90A)), [["Foot", "PC", 7.2], ["Beam", "PC", 14.4], ["Left", "PC", 19.2], ["Right", "TPU 90A", 19.84]]);
+  weighed(t95hf, rests(PC, beam(PC), ...blocks(PC, TPU95A)), [["Foot", "PC", 7.2], ["Beam", "PC", 14.4], ["Left", "PC", 19.2], ["Right", "TPU 95A HF", 19.52]]);
+  weighed(tams, rests(PC, beam(PC), ...blocks(PC, TPUAMS)), [["Foot", "PC", 7.2], ["Beam", "PC", 14.4], ["Left", "PC", 19.2], ["Right", "TPU for AMS", 20.16]]);
+  weighed(t68d, rests(PC, beam(PC), ...blocks(PC, TPUAMS)), [["Foot", "PC", 7.2], ["Beam", "PC", 14.4], ["Left", "PC", 19.2], ["Right", "TPU 68D", 20.16]]);
+  weighed(t85, rests(PC, beam(PC), ...blocks(PC, TPU85A)), [["Foot", "PC", 7.2], ["Beam", "PC", 14.4], ["Left", "PC", 19.2], ["Right", "TPU 85A", 18.88]]);
+  weighed(t75, rests(PC, beam(PC), ...blocks(PC, TPU75A)), [["Foot", "PC", 7.2], ["Beam", "PC", 14.4], ["Left", "PC", 19.2], ["Right", "TPU 75A", 18.72]]);
+});
+
+test("joint checks keep declared jolt_g even when an ambiguous-carrier held body is present", runtime, () => {
+  // Two separate wall-taped blocks both touching held:bar (so doubts is non-empty), plus a joint on Left block with jolt_g: 0.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cad-purpose-jolt-"));
+  try {
+    const scriptPath = path.join(dir, "jolt_joint.py");
+    fs.writeFileSync(scriptPath, `
+from build123d import Box, Compound, Pos
+P = {"jolt": 0.0}
+PURPOSE = {
+  "for": "indoor wall brackets with a hinged lip",
+  "modelled_on": "indoor bracket",
+  "jolt_g": {"$param": "jolt"},
+  "holds": [{"body": "box", "mass_g": 60}],
+  "mounts": [{"body": "wall", "by": "tape"}],
+  "joints": [{"name": "hinge", "between": ["Left", "Arm"], "holds_nm": 2.0}]
+}
+def left_shape():
+  return Pos(0, 4, 0) * Box(40, 8, 40) + Pos(16, 16, 0) * Box(8, 24, 16)
+def right_shape():
+  return Pos(0, 4, 0) * Box(40, 8, 40) + Pos(-16, 16, 0) * Box(8, 24, 16)
+def arm_shape():
+  return Box(12, 30, 12)
+def build():
+  p = project_3mf(materials=["PLA"])
+  p.add_part(Pos(-80, 0, 0) * left_shape(), name="Left", object="Left", filament=1)
+  p.add_part(Pos(0, 0, 0) * arm_shape(), name="Arm", object="Arm", filament=1)
+  p.add_part(Pos(80, 0, 0) * right_shape(), name="Right", object="Right", filament=1)
+  return p
+def use():
+  left = Pos(-30, 0, 0) * left_shape(); left.label = "Left"
+  right = Pos(30, 0, 0) * right_shape(); right.label = "Right"
+  arm = Pos(-30, 23, 0) * arm_shape(); arm.label = "Arm"
+  # Held box sits between Left and Right cheeks on their sides (ambiguous carrier -> doubts non-empty).
+  held = Pos(0, 16, 0) * Box(20, 16, 16); held.label = "held:box"
+  wall = Pos(0, -10, 0) * Box(400, 20, 300); wall.label = "world:wall"
+  return Compound(children=[left, arm, right, held, wall])
+`);
+    const zero = inspect(scriptPath, "solid", {}, { jolt: 0.0 });
+    const shock = inspect(scriptPath, "solid", {}, { jolt: 1.5 });
+    const zeroJointLoads = zero.purpose.loads.filter((l) => l.joint === "hinge");
+    const shockJointLoads = shock.purpose.loads.filter((l) => l.joint === "hinge");
+    assert.ok(zeroJointLoads.length >= 1, JSON.stringify(zero.purpose.requirements));
+    assert.ok(zeroJointLoads.every((l) => !/ g from /.test(l.case)), "jolt_g: 0 must not fabricate a shock from loop index j: " + JSON.stringify(zeroJointLoads));
+    assert.ok(shockJointLoads.some((l) => l.case.startsWith("gravity + 1.5 g from")), JSON.stringify(shockJointLoads));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("motion checks fail when a motion separates bodies fused into one printed solid", runtime, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cad-purpose-fused-motion-"));
+  try {
+    const mkScript = (movers) => {
+      const p = path.join(dir, movers.includes("Base") ? "together.py" : "split.py");
+      fs.writeFileSync(p, `
+from build123d import Box, Compound, Pos
+P = {}
+PURPOSE = {
+  "for": "a two-colour tile tested in motion",
+  "modelled_on": "a coaster",
+  "motions": [{"name": "slide", "movers": ${movers}, "path": [{"s": [0, 0, 0]}, {"s": [10, 0, 0]}]}]
+}
+def build():
+  proj = project_3mf(materials=["PLA", "PETG"])
+  proj.add_part(Pos(0, 0, 2) * Box(40, 40, 4), name="Base", object="Tile", filament=1)
+  proj.add_part(Pos(0, 0, 5) * Box(20, 20, 2), name="Inlay", object="Tile", filament=2)
+  return proj
+def use():
+  base = Pos(0, 0, 2) * Box(40, 40, 4); base.label = "Base"
+  inlay = Pos(0, 0, 5) * Box(20, 20, 2); inlay.label = "Inlay"
+  return Compound(children=[base, inlay])
+`);
+      return p;
+    };
+    const split = inspect(mkScript('{"s": ["Inlay"]}'));
+    assert.equal(split.ready, false);
+    assert.equal(find(split, "motion slide: printed pieces stay whole")?.status, "fail", JSON.stringify(split.purpose.requirements));
+    const together = inspect(mkScript('{"s": ["Base", "Inlay"]}'));
+    assert.equal(together.ready, true, JSON.stringify(together.purpose.blocked));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("mutating a 3MF part STL inside use() invalidates printable part mesh verification", runtime, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cad-purpose-stl-tamper-"));
+  try {
+    const scriptPath = path.join(dir, "tamper.py");
+    fs.writeFileSync(scriptPath, `
+from pathlib import Path
+from build123d import Box, Compound, Pos, export_stl
+P = {}
+PURPOSE = {
+  "for": "a desk tray",
+  "modelled_on": "valet tray",
+  "mounts": [{"body": "desk", "by": "rests"}]
+}
+def build():
+  proj = project_3mf(materials=["PLA"])
+  proj.add_part(Pos(0, 0, 5) * Box(40, 40, 10), name="Tray", object="Tray", filament=1)
+  return proj
+def use():
+  tray = Pos(0, 0, 5) * Box(40, 40, 10); tray.label = "Tray"
+  desk = Pos(0, 0, -5) * Box(200, 200, 10); desk.label = "world:desk"
+  return Compound(children=[tray, desk])
+`);
+    // Shift the exported printable part STL after build() wrote it.
+    const r = inspect(scriptPath, "solid", {}, {}, undefined, (runDir) => {
+      const target = path.join(runDir, "part.parts", "0.stl");
+      const raw = fs.readFileSync(target);
+      const count = raw.readUInt32LE(80);
+      for (let i = 84; i < 84 + 50 * count; i += 50) {
+        for (const off of [12, 24, 36]) raw.writeFloatLE(raw.readFloatLE(i + off) + 15, i + off);
+      }
+      fs.writeFileSync(target, raw);
+    });
+    assert.equal(r.ready, false);
+    assert.equal(r._part_stls_verified, false);
+    assert.equal(find(r, "printable part meshes")?.status, "fail", JSON.stringify(r.purpose.requirements));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("symlinked and >1 MiB sidecar project manifests are refused by purpose.py and structural_binding.py", runtime, () => {
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), "cad-outside-"));
+  try {
+    const outsideManifest = path.join(outside, "evil.project.json");
+    fs.writeFileSync(outsideManifest, JSON.stringify({ version: 1, objects: [], materials: ["PLA"] }));
+    const sym = inspect(barFile, "solid", {}, { ...couponP, new_project: true }, undefined, (runDir) => {
+      fs.unlinkSync(path.join(runDir, "part.project.json"));
+      fs.symlinkSync(outsideManifest, path.join(runDir, "part.project.json"));
+    });
+    assert.equal(sym.ready, false);
+    assert.match(sym.purpose.blocked.join(" "), /symlink/i);
+    assert.equal(sym.purpose.structural.status, "refused");
+    assert.match(sym.purpose.structural.refusal.message, /symlink/i);
+
+    const huge = inspect(barFile, "solid", {}, { ...couponP, new_project: true }, undefined, (runDir) => {
+      const orig = JSON.parse(fs.readFileSync(path.join(runDir, "part.project.json"), "utf8"));
+      orig.pad = "x".repeat(1024 * 1024 + 256);
+      fs.writeFileSync(path.join(runDir, "part.project.json"), JSON.stringify(orig));
+    });
+    assert.equal(huge.ready, false);
+    assert.match(huge.purpose.blocked.join(" "), /exceeds/i);
+    assert.equal(huge.purpose.structural.status, "refused");
+    assert.match(huge.purpose.structural.refusal.message, /exceeds/i);
+  } finally {
+    fs.rmSync(outside, { recursive: true, force: true });
   }
 });

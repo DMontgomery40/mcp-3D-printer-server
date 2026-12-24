@@ -42,12 +42,23 @@ def inspect(request):
     except Exception as e:   # a failed measurement must not cost the person the export; it is reported, not passed
         assembly = {'error': f'{type(e).__name__}: {e}'[:300]}
     # What the part is for, evaluated on the design as it is used (purpose.py): ready, and why not.
-    from purpose import inspect_purpose
+    import os
+    from purpose import _verify_project_part_stls, inspect_purpose
     try:
         purpose = inspect_purpose(request, step)
     except Exception as e:
         why = f'the purpose could not be evaluated: {type(e).__name__}: {e}'[:300]
         purpose = {'declared': None, 'requirements': [], 'loads': [], 'not_checked': [], 'blocked': [why], 'ready': False}
+    part_stl_hashes, part_stls_verified = None, None
+    if isinstance(purpose, dict) and ('_part_stl_sha256' in purpose or '_part_stls_verified' in purpose):
+        part_stl_hashes = purpose.pop('_part_stl_sha256', None)
+        part_stls_verified = purpose.pop('_part_stls_verified', None)
+    elif os.path.lexists(str(base) + '.project.json'):
+        try:
+            hashes, stl_err = _verify_project_part_stls(base, None)
+            part_stl_hashes, part_stls_verified = (hashes, True) if not stl_err else (None, False)
+        except Exception:
+            part_stl_hashes, part_stls_verified = None, False
     renders = render(m, base.parent / (base.name + '.renders'))
     if purpose is not None and Path(str(base) + '.use.step').exists():
         try:
@@ -63,6 +74,8 @@ def inspect(request):
             'step_volume_mm3': float(step.volume) if step is not None else None, 'solid_count': len(step.solids()) if step is not None else len(m.split(only_watertight=True)),
             'mesh_components': len(m.split(only_watertight=False)), 'checks': checks,
             **found, 'renders': renders,
+            **({'_part_stl_sha256': part_stl_hashes} if part_stl_hashes is not None else {}),
+            **({'_part_stls_verified': part_stls_verified} if part_stls_verified is not None else {}),
             # ready needs sound geometry too; problems (body gaps) stay advisory, as they were
             **({'purpose': purpose, 'ready': purpose['ready'] and all(v for v in checks.values() if v is not None)} if purpose is not None else {})}
 

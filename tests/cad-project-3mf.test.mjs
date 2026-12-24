@@ -302,6 +302,28 @@ test("cad_run edits a designer's 3MF and makes a new two-plate project (real CAD
   assert.equal(JSON.parse(fs.readFileSync(refused.result_manifest, "utf8")).final, false);
   for (const run of [ready, refused])
     assert.deepEqual(run.three_mf_project.plates.map(plate => plate.parts.map(part => [part.name, part.filament])), [[["Base", 1], ["Grip pad", 2], ["Stop", 1]]]);
+  // Mutating a part STL inside use() invalidates printable part mesh binding and omits design_checks evidence.
+  const tamperScript = `
+from pathlib import Path
+from build123d import Box, Compound, Pos, export_stl
+P = {}
+PURPOSE = {"for": "a desk tray", "modelled_on": "valet tray", "mounts": [{"body": "desk", "by": "rests"}]}
+def build():
+  proj = project_3mf(materials=["PLA"])
+  proj.add_part(Pos(0, 0, 5) * Box(40, 40, 10), name="Tray", object="Tray", filament=1)
+  return proj
+def use():
+  for stl in Path(__file__).parent.glob("*.parts/0.stl"):
+    export_stl(Pos(25, 0, 5) * Box(40, 40, 10), str(stl))
+  tray = Pos(0, 0, 5) * Box(40, 40, 10); tray.label = "Tray"
+  desk = Pos(0, 0, -5) * Box(200, 200, 10); desk.label = "world:desk"
+  return Compound(children=[tray, desk])
+`;
+  const tampered = await call("cad_run", { script: tamperScript, output_dir: dir, name: "tampered", final: true });
+  assert.equal(tampered.ready, false);
+  assert.equal(tampered.final, false);
+  assert.equal(tampered.design_checks, undefined, "tampered part STL must omit design_checks evidence");
+  assert.ok(tampered.purpose.requirements.some(q => q.requirement === "printable part meshes" && q.status === "fail"), JSON.stringify(tampered.purpose.requirements));
   await assert.rejects(call("cad_run", { script: EDIT, output_dir: dir, name: "solid-edit", inputs: [{ name: "kit", path: path.join(dir, "kit.3mf") }] }), /Editing a 3MF runs with mode/);
 });
 

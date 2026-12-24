@@ -421,7 +421,8 @@ class _Part:
 
 
 class _Pair:
-    """Two bodies that move against each other. a is placed as seen from b, which stays where it is."""
+    """Two bodies that move against each other. When b is rigid, a is placed as seen from b; when both deform (two
+    springs), both are placed in the motion frame so neither body's stretch distorts distances."""
     def __init__(self, a, b, run):
         self.a, self.b, self.run = (a, b, run) if b.move.rigid else (b, a, run)
         self.names, self.err = [self.a.name, self.b.name], a.err + b.err
@@ -430,6 +431,17 @@ class _Pair:
     def lay(self, i, t):
         return np.linalg.inv(self.b.move.matrix(i, t)) @ self.a.move.matrix(i, t)
 
+    def _placed(self, i, t):
+        if self.b.move.rigid:
+            lay = self.lay(i, t)
+            if abs(float(np.linalg.det(lay[:3, :3]))) < 1e-6:
+                raise NotMeasured(f'Body {self.a.name} collapses to zero length along the path')
+            return self.a.solid.transform(lay[:3]), self.b.solid, lay, None
+        ma, mb = self.a.move.matrix(i, t), self.b.move.matrix(i, t)
+        if abs(float(np.linalg.det(ma[:3, :3]))) < 1e-6 or abs(float(np.linalg.det(mb[:3, :3]))) < 1e-6:
+            raise NotMeasured(f'A spring collapses to zero length along the path ({self.a.name} / {self.b.name})')
+        return self.a.solid.transform(ma[:3]), self.b.solid.transform(mb[:3]), ma, mb
+
     def travel(self, i):
         """The most any point of one body moves against the other along part i of the path."""
         (p, turn), (q, turned) = self.a.move.moves(i, self.a.arm), self.b.move.moves(i, self.b.arm)
@@ -437,19 +449,23 @@ class _Pair:
 
     def still(self):
         """Whether the two stay just as use() shows them."""
+        if not self.b.move.rigid:
+            return (all(self.travel(i) < 1e-9 for i in range(self.run.parts))
+                    and np.allclose(self.a.move.matrix(0, 0), np.eye(4), atol=1e-9)
+                    and np.allclose(self.b.move.matrix(0, 0), np.eye(4), atol=1e-9))
         return all(self.travel(i) < 1e-9 for i in range(self.run.parts)) and np.allclose(self.lay(0, 0), np.eye(4), atol=1e-9)
 
     def shared(self, i, t):
         self.run.tick()
-        return self.a.solid.transform(self.lay(i, t)[:3]) ^ self.b.solid
+        a, b, _, _ = self._placed(i, t)
+        return a ^ b
 
     def value(self, i, t, search, press):
         """The gap at a pose, no more than search; below 0, how deep one is in the other. Where the pair may press into
         each other the depth is the deepest point's, otherwise a rough one, enough to rank the poses."""
         self.run.tick()
         self.count += 1
-        lay = self.lay(i, t)
-        a, b = self.a.solid.transform(lay[:3]), self.b.solid
+        a, b, ma, mb = self._placed(i, t)
         p, q = np.array(a.bounding_box()), np.array(b.bounding_box())
         apart = np.maximum(0, np.maximum(p[:3] - q[3:], q[:3] - p[3:]))
         if float(np.linalg.norm(apart)) >= search:
@@ -458,9 +474,9 @@ class _Pair:
         volume = both.volume()
         if volume <= SPECK_MM3:
             return min(a.min_gap(b, search), search)
-        return -(self.depth(both, lay) if press else 2 * volume / both.surface_area())
+        return -(self.depth(both, ma, mb) if press else 2 * volume / both.surface_area())
 
-    def depth(self, both, lay):
+    def depth(self, both, lay, mb=None):
         """How deep one body is in the other: the furthest that a corner of what they share, or the middle of one of its
         larger faces or their sides, lies from either surface, and no less than what they share is thick. A bar right
         through a block has all its corners on both surfaces."""
@@ -469,15 +485,21 @@ class _Pair:
         tri = verts[faces]
         tri = tri[np.argsort(-np.linalg.norm(tri - np.roll(tri, 1, axis=1), axis=2).max(axis=1))[:500]]
         pts = np.concatenate([verts, tri.mean(axis=1), ((tri + np.roll(tri, 1, axis=1)) / 2).reshape(-1, 3)])
-        back = np.linalg.inv(lay)
-        stretch = max(1.0, float(np.linalg.norm(lay[:3, :3], 2)))       # a spring drawn longer than use() shows it
-        return max(2 * both.volume() / both.surface_area(), self.b.within(pts, self.err), self.a.within(pts @ back[:3, :3].T + back[:3, 3], self.err) * stretch)
+        back_a = np.linalg.inv(lay)
+        stretch_a = max(1.0, float(np.linalg.norm(lay[:3, :3], 2)))       # a spring drawn longer than use() shows it
+        if mb is None:
+            depth_b = self.b.within(pts, self.err)
+        else:
+            back_b = np.linalg.inv(mb)
+            stretch_b = max(1.0, float(np.linalg.norm(mb[:3, :3], 2)))
+            depth_b = self.b.within(pts @ back_b[:3, :3].T + back_b[:3, 3], self.err) * stretch_b
+        return max(2 * both.volume() / both.surface_area(), depth_b, self.a.within(pts @ back_a[:3, :3].T + back_a[:3, 3], self.err) * stretch_a)
 
     def exact(self, i, t, gap):
         """The gap between the solids themselves, given the one between their meshes. None for a stretched spring, which has
         none, when the time for it is up, and where it is larger than the meshes allow: the kernel's distance is one between
         two real points, not always the nearest."""
-        if not self.a.move.rigid or self.run.exact_left <= 0:
+        if not (self.a.move.rigid and self.b.move.rigid) or self.run.exact_left <= 0:
             return None
         from build123d import Location
         from OCP.gp import gp_Trsf
@@ -592,7 +614,8 @@ def _clearance(pair, need):
     out.update(least_mm=round(max(fine, 0.0), 3), at=at, measured=how, accuracy_mm=round(err, 3))
     if least < 0:
         both = pair.shared(i, t)
-        out.update(overlap_mm3=round(both.volume(), 3), deep_mm=round(pair.depth(both, pair.lay(i, t)), 3))
+        ma, mb = (pair.lay(i, t), None) if pair.b.move.rigid else (pair.a.move.matrix(i, t), pair.b.move.matrix(i, t))
+        out.update(overlap_mm3=round(both.volume(), 3), deep_mm=round(pair.depth(both, ma, mb), 3))
     if ok and spacing > COARSE_MM:
         return {**out, 'status': 'not_modelled', 'spacing_mm': round(spacing, 2)}, \
             (f'{pair.names[0]} and {pair.names[1]} run close over so long a path that poses stayed {spacing:.1f} mm apart', 'Split it into shorter motions, or give the pair less to prove')
@@ -622,25 +645,53 @@ def _stop(pair, spec):
     along = lambda e: 1 + e / length if end else -e / length
     volume = lambda e: pair.shared(i, along(e)).volume()
     area = lambda e: (volume(e + SOFT_MM) - volume(e)) / SOFT_MM
-    if area(within) < FACE_MM2:
+    # Search across [0, within] so thin stops (where volume has already plateaued by e = within) still register contact.
+    low, high, hit_area = 0.0, None, 0.0
+    a0 = area(0.0)
+    if a0 >= FACE_MM2:
+        high, hit_area = 0.0, a0
+    elif within > 0:
+        steps = max(1, min(50, math.ceil(within / min(0.2, max(SOFT_MM, within / 10)))))
+        prev_e, prev_v = 0.0, volume(0.0)
+        for k in range(1, steps + 1):
+            e = within * k / steps
+            ak = area(e)
+            if ak >= FACE_MM2:
+                low, high, hit_area = prev_e, e, ak
+                break
+            vk = volume(e)
+            if vk > prev_v + FACE_MM2 * SOFT_MM:
+                # Overlap grew inside (prev_e, e) then plateaued (a very thin stop): probe its sub-intervals.
+                for sub in range(1, 9):
+                    es = prev_e + (e - prev_e) * sub / 8
+                    asub = area(es)
+                    if asub >= FACE_MM2:
+                        low, high, hit_area = prev_e + (e - prev_e) * (sub - 1) / 8, es, asub
+                        break
+                if high is not None:
+                    break
+            prev_e, prev_v = e, vk
+    if high is None:
         gap = pair.value(i, along(0), within + 5, False)
         return {**out, 'status': 'fail', 'gap_mm': round(max(gap, 0.0), 2)}, \
             (f'nothing of {b} stops {a} within {within:g} mm past the {spec["stop"]} of the path' + (f': {gap:.2f} mm is still between them there' if 0 < gap < within + 5 else ''),
              f'End the path where {a} meets {b}, or give {b} a face across the motion')
-    low, high = 0.0, within
-    if area(0.0) >= FACE_MM2:
-        high = 0.0
     while high - low > SOFT_MM / 2:
         mid = (low + high) / 2
-        low, high = (low, mid) if area(mid) >= FACE_MM2 else (mid, high)
+        am = area(mid)
+        if am >= FACE_MM2:
+            high, hit_area = mid, am
+        else:
+            low = mid
     pair.stopped = (i, along(high))
-    return {**out, 'status': 'pass', 'past_mm': round(high, 2), 'area_mm2': round(area(within), 1), 'pose': pair.run.pose(i, along(high))}, None
+    return {**out, 'status': 'pass', 'past_mm': round(high, 2), 'area_mm2': round(max(hit_area, area(high)), 1), 'pose': pair.run.pose(i, along(high))}, None
 
 
 # --- pins and springs
 
-def _cylinder(part, frame):
-    """The body's largest outer cylinder in the motion's axes: a point on it, its direction, its radius and its two ends."""
+def _cylinder_intervals(part, frame):
+    """The body's largest outer cylinder in the motion's axes: (point, unit axis, radius, merged axial intervals).
+    Keeping per-face axial intervals prevents disconnected collars from spanning across a narrower neck."""
     from build123d import GeomType
     faces = [f for f in part.shape.faces() if f.geom_type == GeomType.CYLINDER]
     if not faces:
@@ -648,13 +699,34 @@ def _cylinder(part, frame):
     main = max(faces, key=lambda f: (round(float(f.area), 6), float(f.radius)))
     line, r = main.axis_of_rotation, float(main.radius)
     at, u = np.array(tuple(line.position)) @ frame, np.array(tuple(line.direction)) @ frame
-    ends = []
+    raw = []
     for f in faces:
         q = np.array([tuple(v) for v in f.vertices()], float).reshape(-1, 3) @ frame - at
         other = np.array(tuple(f.axis_of_rotation.position)) @ frame - at
         if len(q) and abs(float(f.radius) - r) < 1e-4 and np.linalg.norm(other - (other @ u) * u) < 1e-3 and np.abs(np.linalg.norm(q - np.outer(q @ u, u), axis=1) - r).max() < 1e-3:
-            ends += (q @ u).tolist()
-    return (at, u, r, min(ends), max(ends)) if ends else None
+            proj = q @ u
+            lo, hi = float(proj.min()), float(proj.max())
+            if hi - lo > 1e-4:
+                raw.append((lo, hi))
+    if not raw:
+        return None
+    raw.sort()
+    merged = [list(raw[0])]
+    for lo, hi in raw[1:]:
+        if lo <= merged[-1][1] + 1e-3:
+            merged[-1][1] = max(merged[-1][1], hi)
+        else:
+            merged.append([lo, hi])
+    return (at, u, r, [(lo, hi) for lo, hi in merged])
+
+
+def _cylinder(part, frame):
+    """The body's largest outer cylinder in the motion's axes: a point on it, its direction, its radius and its two ends."""
+    found = _cylinder_intervals(part, frame)
+    if found is None:
+        return None
+    at, u, r, intervals = found
+    return (at, u, r, intervals[0][0], intervals[-1][1])
 
 
 def _ring(u):
@@ -684,31 +756,66 @@ def _held(walls, ways):
 
 def _engaged(pair, pin, spec, frame):
     """The least length of a pin that its bore holds on every side, over poses at most 1 mm apart where that is possible."""
-    found = _cylinder(pin, frame)
+    found = _cylinder_intervals(pin, frame)
     if found is None:
         raise NotMeasured(f'Model {pin.name} with a round shank: it has no cylinder whose engagement can be measured')
-    at, u, r, low, high = found
-    n = max(8, min(200, math.ceil((high - low) / 0.25)))
-    step = (high - low) / n
-    middles = at + np.outer(low + (np.arange(n) + 0.5) * step, u)
+    at, u, r, intervals = found
     ring = _ring(u)
     bore = pair.b if pair.a is pin else pair.a
+
+    def sample_slices(target_step, max_slices=200):
+        total = sum(hi - lo for lo, hi in intervals)
+        if total <= 1e-6:
+            return np.empty((0, 3)), 0.0
+        n_total = max(8, min(max_slices, math.ceil(total / target_step)))
+        step = total / n_total
+        pts, widths = [], []
+        for lo, hi in intervals:
+            seg = hi - lo
+            k = max(1, round(seg / step))
+            w = seg / k
+            coords = lo + (np.arange(k) + 0.5) * w
+            for m in at + np.outer(coords, u):
+                # Confirm the pin itself actually presents bearing material at radius r around this slice.
+                probe_out = r + 0.05
+                hits = []
+                for dir_v in ring:
+                    hit = pin.solid.ray_cast(tuple(m + dir_v * probe_out), tuple(m))
+                    hits.append(bool(hit) and hit[0].distance * probe_out <= 0.12)
+                if _round(hits):
+                    pts.append(m)
+                    widths.append(w)
+        return (np.array(pts, float) if pts else np.empty((0, 3))), (np.array(widths, float) if widths else np.empty(0, float)), step
+
+    middles, widths, step = sample_slices(0.25)
     lengths = [pair.travel(i) for i in range(pair.run.parts)]
     apart = max(1.0, sum(lengths) / 60)
     poses = [(0, 0.0)] + [(i, k / m) for i, d in enumerate(lengths) if d > 1e-9 for m in [math.ceil(d / apart)] for k in range(1, m + 1)]
-    got = []
-    for i, t in poses:
+
+    def measure_at(i, t, slice_pts, slice_widths):
+        if not len(slice_pts):
+            return 0.0
         pair.run.tick()
         lay = np.linalg.inv(bore.move.matrix(i, t)) @ pin.move.matrix(i, t)
-        q, d = middles @ lay[:3, :3].T + lay[:3, 3], ring @ lay[:3, :3].T
-        walls = lambda m: [h[0].normal for h in (bore.solid.ray_cast(tuple(m + w * r / 2), tuple(m + w * (r + WALL_MM))) for w in d) if h]
-        inside = sum(_held(walls(m), d) for m in q)
-        got.append((inside * step, i, t))
+        q, d = slice_pts @ lay[:3, :3].T + lay[:3, 3], ring @ lay[:3, :3].T
+        start_r = max(r / 2, r - 0.1)
+        walls = lambda m: [h[0].normal for h in (bore.solid.ray_cast(tuple(m + w * start_r), tuple(m + w * (r + WALL_MM))) for w in d) if h]
+        return float(sum(w for m, w in zip(q, slice_widths) if _held(walls(m), d)))
+
+    got = [(measure_at(i, t, middles, widths), i, t) for i, t in poses]
     least, i, t = min(got)
-    ok = least + step / 2 >= spec['least_mm']
-    out = {'pin': pin.name, 'in': bore.name, 'least_mm': round(least, 1), 'needed_mm': spec['least_mm'], 'most_mm': round(max(got)[0], 1), 'at': pair.run.pose(i, t),
+    needed = spec['least_mm']
+    # Never inflate 0 engagement into a pass; when a positive measurement sits within slice uncertainty of needed_mm,
+    # refine axially at the worst pose rather than blindly adding half a coarse step.
+    if 0.0 < least < needed and least + step >= needed:
+        fine_step = min(0.02, max(0.005, needed / 8))
+        fine_pts, fine_widths, actual_fine_step = sample_slices(fine_step, max_slices=2000)
+        least = measure_at(i, t, fine_pts, fine_widths)
+        step = actual_fine_step
+    ok = (least > 0.0 and least >= needed - 1e-6) if needed > 0 else True
+    out = {'pin': pin.name, 'in': bore.name, 'least_mm': round(least, 1), 'needed_mm': needed, 'most_mm': round(max(got)[0], 1), 'at': pair.run.pose(i, t),
            'pin_diameter_mm': round(2 * r, 2), 'accuracy_mm': round(step, 2), 'poses': len(got), 'spacing_mm': round(min(apart, max(lengths)), 2), 'status': 'pass' if ok else 'fail'}
-    return out, None if ok else (f'only {least:.1f} mm of {pin.name} is held in {bore.name} ({spec["least_mm"]:g} mm needed) with {_say(out["at"])}', 'Lengthen the pin or its bore, or shorten the travel')
+    return out, None if ok else (f'only {least:.1f} mm of {pin.name} is held in {bore.name} ({needed:g} mm needed) with {_say(out["at"])}', 'Lengthen the pin or its bore, or shorten the travel')
 
 
 class _Spring:
@@ -784,13 +891,25 @@ class _Spring:
 
 # --- the report
 
-def _check(motion, bodies, shared, deadline):
+def _check(motion, bodies, shared, deadline, fused=()):
     run = _Run(motion, bodies, shared, deadline)
     name = f'motion {motion["name"]}'
     results, record, notes = [], {'name': motion['name']}, []
 
     def row(what, status, says, fix=None):
         results.append({'requirement': f'{name}: {what}', 'status': status, 'says': says, **({'fix': f'{fix}: in {name}, {says}'} if fix else {})})
+    # Constituent bodies fused into one printed solid in build() must move together rigidly.
+    for piece_name, members in fused:
+        present = [run.body[m] for m in members if m in run.body]
+        if len(present) < 2:
+            continue
+        first = present[0]
+        for other in present[1:]:
+            if not (first.move.rigid and other.move.rigid) or not _Pair(first, other, run).still():
+                row('printed pieces stay whole', 'fail',
+                    f'{first.name} and {other.name} print fused as one piece ({piece_name}), so this motion cannot move them apart',
+                    f'Put every body of {piece_name} in the same mover, or print them as separate objects in build()')
+                break
     special = {}
     for e in motion['pairs']:
         key = frozenset(run.find(n) for n in e['between'])
@@ -802,7 +921,7 @@ def _check(motion, bodies, shared, deadline):
     for k, a in enumerate(order):
         for b in order[k + 1:]:
             p, q = run.body[a], run.body[b]
-            if p.group is not None and p.group == q.group or not (p.move.rigid or q.move.rigid):
+            if p.group is not None and p.group == q.group:
                 continue
             pair = _Pair(p, q, run)
             if not pair.still():
@@ -870,7 +989,7 @@ def _check(motion, bodies, shared, deadline):
     return results, record, notes
 
 
-def check_motions(shape, motions, seconds=SECONDS):
+def check_motions(shape, motions, seconds=SECONDS, fused=()):
     """Every motion measured on the use() assembly (its STEP file, imported): requirement rows, one record of the
     measurements per motion, and what was not checked."""
     results, records, notes = [], [], []
@@ -883,7 +1002,7 @@ def check_motions(shape, motions, seconds=SECONDS):
         try:
             if len(bodies) > BODIES:
                 raise NotMeasured(f'Show at most {BODIES} bodies in use(): {len(bodies)} are too many to check in motion')
-            got, record, said = _check(motion, bodies, shared, deadline)
+            got, record, said = _check(motion, bodies, shared, deadline, fused=fused)
         except Exception as e:              # a measurement that failed proves nothing: it blocks ready
             why = str(e) if isinstance(e, NotMeasured) else f'Model the bodies of this motion as closed solids: it could not be measured ({type(e).__name__}: {e})'[:300]
             got = [{'requirement': f'motion {motion["name"]}', 'status': 'not_modelled', 'says': why, 'fix': f'{why} (motion {motion["name"]})'}]

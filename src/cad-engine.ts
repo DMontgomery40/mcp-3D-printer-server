@@ -1,3 +1,4 @@
+import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -818,8 +819,18 @@ export class CadEngine {
               )
             ).stdout,
           );
+          const partStlHashes: Record<string, string> | undefined =
+            checked._part_stl_sha256 && typeof checked._part_stl_sha256 === "object"
+              ? checked._part_stl_sha256
+              : undefined;
+          const partStlsVerified: boolean | undefined =
+            typeof checked._part_stls_verified === "boolean"
+              ? checked._part_stls_verified
+              : undefined;
+          delete checked._part_stl_sha256;
+          delete checked._part_stls_verified;
           const printed = built.stdout.trim();
-          const project = await this.project3mf(job, name, snapshots);
+          const project = await this.project3mf(job, name, snapshots, partStlHashes);
           // final is the designer's selection, and it no longer stands on its own word (scan-to-make #608): a solid
           // design is selected only when the engine found it ready, its purpose evaluated on the design as used.
           const blocked: string[] = Array.isArray(checked.purpose?.blocked) ? checked.purpose.blocked : [];
@@ -879,7 +890,7 @@ export class CadEngine {
               : {}),
             seconds: (performance.now() - t) / 1000,
           };
-          const evidence = role === "design" && checked.valid === true
+          const evidence = role === "design" && checked.valid === true && partStlsVerified !== false
             ? await designChecks(checked.purpose, result, signal) : {};
           const completed = { ...result, ...evidence };
           await atomicJson(resultManifest, completed);
@@ -906,19 +917,101 @@ export class CadEngine {
     );
   }
   /**
+   * Read a bounded sidecar file beneath job without following symlinks on any path component.
+   */
+  private async readSafeSidecar(job: string, relParts: string[], maxBytes: number): Promise<Buffer> {
+    const jobReal = await fs.realpath(job);
+    let current = job;
+    for (const seg of relParts) {
+      current = path.join(current, seg);
+      const lst = await fs.lstat(current);
+      if (lst.isSymbolicLink()) throw new Error(`Refusing symlinked CAD sidecar path: ${seg}`);
+    }
+    const targetReal = await fs.realpath(current);
+    if (targetReal !== jobReal && !targetReal.startsWith(jobReal + path.sep)) {
+      throw new Error("CAD sidecar path escapes run directory.");
+    }
+    const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+    const fh = await fs.open(current, flags);
+    try {
+      const st = await fh.stat();
+      if (!st.isFile() || st.size > maxBytes) {
+        throw new Error("CAD sidecar file is not a regular file or exceeds size limit.");
+      }
+      const buf = Buffer.allocUnsafe(st.size + 1);
+      let offset = 0;
+      while (offset <= maxBytes) {
+        const { bytesRead } = await fh.read(buf, offset, buf.length - offset, null);
+        if (bytesRead === 0) break;
+        offset += bytesRead;
+        if (offset > maxBytes) throw new Error("CAD sidecar file exceeds size limit.");
+      }
+      return buf.subarray(0, offset);
+    } finally {
+      await fh.close();
+    }
+  }
+  /**
    * When build() returned project_3mf(), write <name>.3mf from the sandbox's manifest and part STLs (this trusted
    * process writes it; the sandbox only meshed the parts) and read it back as list_3mf_plates does.
    */
-  private async project3mf(job: string, name: string, inputs: Record<string, string>): Promise<Record<string, unknown>> {
-    const manifestPath = path.join(job, `${name}.project.json`);
+  private async project3mf(
+    job: string,
+    name: string,
+    inputs: Record<string, string>,
+    expectedPartHashes?: Record<string, string>,
+  ): Promise<Record<string, unknown>> {
+    const manifestName = `${name}.project.json`;
+    const manifestPath = path.join(job, manifestName);
     const st = await fs.lstat(manifestPath).catch(() => undefined);
     if (!st) return {};
-    if (!st.isFile() || st.size > 1024 * 1024) throw new Error("The design's 3MF project manifest is unsafe or too large.");
-    const partsDir = path.join(job, `${name}.parts`);
+    if (st.isSymbolicLink() || !st.isFile() || st.size > 1024 * 1024) {
+      throw new Error("The design's 3MF project manifest is unsafe or too large.");
+    }
+    const manifestBytes = await this.readSafeSidecar(job, [manifestName], 1024 * 1024);
+    const parsedManifest = JSON.parse(manifestBytes.toString("utf8"));
+    const partsDirName = `${name}.parts`;
+    const partsDir = path.join(job, partsDirName);
     const dir = await fs.lstat(partsDir).catch(() => undefined);
-    if (!dir?.isDirectory()) throw new Error("The design's 3MF project parts are missing.");
+    if (!dir || dir.isSymbolicLink() || !dir.isDirectory()) {
+      throw new Error("The design's 3MF project parts are missing or unsafe.");
+    }
+    const verifyPartStls = async (): Promise<Record<string, string>> => {
+      const hashes: Record<string, string> = {};
+      const indices = new Set<number>();
+      if (Array.isArray(parsedManifest?.objects)) {
+        for (const obj of parsedManifest.objects) {
+          if (Array.isArray(obj?.parts)) {
+            for (const part of obj.parts) {
+              if (Number.isInteger(part?.stl) && part.stl >= 0) indices.add(part.stl);
+            }
+          }
+        }
+      } else if (Array.isArray(parsedManifest?.edits)) {
+        for (const edit of parsedManifest.edits) {
+          if (Number.isInteger(edit?.stl) && edit.stl >= 0) indices.add(edit.stl);
+        }
+      }
+      for (const idx of indices) {
+        const fname = `${idx}.stl`;
+        const raw = await this.readSafeSidecar(job, [partsDirName, fname], 64 * 1024 * 1024);
+        const digest = createHash("sha256").update(raw).digest("hex");
+        if (expectedPartHashes && expectedPartHashes[fname] !== digest) {
+          throw new Error(`Printable part STL ${fname} changed after inspection.`);
+        }
+        hashes[fname] = digest;
+      }
+      return hashes;
+    };
+    const beforeHashes = await verifyPartStls();
     const out = path.join(job, `${name}.3mf`);
-    const written = await writeCadProject3mf(JSON.parse(await fs.readFile(manifestPath, "utf8")), partsDir, inputs, out);
+    const written = await writeCadProject3mf(parsedManifest, partsDir, inputs, out);
+    const afterHashes = await verifyPartStls();
+    for (const [fname, digest] of Object.entries(beforeHashes)) {
+      if (afterHashes[fname] !== digest) {
+        throw new Error(`Printable part STL ${fname} changed while writing the 3MF.`);
+      }
+    }
     const listed = await listModelPlates(out);
     return {
       three_mf: out,

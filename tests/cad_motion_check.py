@@ -266,5 +266,70 @@ def declarations():
             'wrong': {k: {'motions': len(m), 'problems': p} for k, (m, p) in out.items()}}
 
 
+@case
+def spring_hits_spring():
+    # Two perpendicular compression springs: spring_a lies along X (x=0..20, y=0, z=0), spring_b lies along Y
+    # (x=10, y=10..30, z=0). Moving SeatB -20 along Y pulls spring_b straight through spring_a at y=0!
+    tube_x = Pos(10, 0, 0) * Rot(0, 90, 0) * (Cylinder(3.0, 20) - Cylinder(2.2, 20))
+    tube_y = Pos(10, 20, 0) * Rot(90, 0, 0) * (Cylinder(3.0, 20) - Cylinder(2.2, 20))
+    bodies = {
+        'SeatA1': block(-4, 0, -6, 6, -6, 6),
+        'SeatA2': block(20, 24, -6, 6, -6, 6),
+        'SeatB1': block(4, 16, 6, 10, -6, 6),
+        'SeatB2': block(4, 16, 30, 34, -6, 6),
+        'hardware:spring_a': tube_x,
+        'hardware:spring_b': tube_y,
+    }
+    return check(bodies, {
+        'movers': {'a': ['SeatA2'], 'b': ['SeatB1']},
+        'path': [{'a': [0, 0, 0], 'b': [0, 0, 0]}, {'a': [-4, 0, 0], 'b': [0, -14, 0]}],
+        'springs': [
+            {'body': 'spring_a', 'between': ['SeatA1', 'SeatA2'], 'free_mm': 24, 'rate_n_mm': 0.5, 'solid_mm': 8},
+            {'body': 'spring_b', 'between': ['SeatB1', 'SeatB2'], 'free_mm': 40, 'rate_n_mm': 0.5, 'solid_mm': 8},
+        ],
+    })
+
+
+@case
+def pin_disengaged():
+    # Pin sits 50 mm away from its bore along Y: zero real engagement must never pass least_mm: 0.1.
+    bodies = {
+        'Pin': Pos(0, 50, 0) * rod(-10, 10, 2.0),
+        'Bush': block(-5, 5, -8, 8, -8, 8) - rod(-6, 6, 2.1),
+    }
+    return check(bodies, {
+        'movers': {'pin': ['Pin']},
+        'path': [{'pin': [0, 0, 0]}, {'pin': [2, 0, 0]}],
+        'engagement': [{'pin': 'Pin', 'in': 'Bush', 'least_mm': 0.1}],
+    })
+
+
+@case
+def pin_stepped():
+    # Two 2.0 mm radius collars at x=[-2, 0] and x=[10, 12] joined by a thin 0.5 mm radius shaft at x=[0, 10],
+    # passing through a 2.3 mm radius bore spanning x=[1, 9]. Neither collar is inside the bore!
+    pin = rod(-2, 0, 2.0) + rod(0, 10, 0.5) + rod(10, 12, 2.0)
+    bore = block(1, 9, -8, 8, -8, 8) - rod(0, 10, 2.3)
+    return check({'Pin': pin, 'Bore': bore}, {
+        'movers': {'pin': ['Pin']},
+        'path': [{'pin': [0, 0, 0]}, {'pin': [0.5, 0, 0]}],
+        'engagement': [{'pin': 'Pin', 'in': 'Bore', 'least_mm': 4.0}],
+    })
+
+
+@case
+def thin_stop():
+    # A slider ends flush against a thin 0.5 mm thick stop wall (x=[10, 10.5]) with within_mm: 1.0.
+    bodies = {
+        'Slider': block(0, 10, -4, 4, -4, 4),
+        'Stop': block(10, 10.5, -8, 8, -8, 8),
+    }
+    return check(bodies, {
+        'movers': {'s': ['Slider']},
+        'path': [{'s': [-5, 0, 0]}, {'s': [0, 0, 0]}],
+        'pairs': [{'between': ['Slider', 'Stop'], 'clear_mm': 0, 'stop': 'end', 'within_mm': 1.0}],
+    })
+
+
 if __name__ == '__main__':
     print(json.dumps({name: CASES[name]() for name in sys.argv[1:] or CASES}, allow_nan=False))
