@@ -48,9 +48,12 @@ import {
   mergeCustomFilamentColours,
   CUSTOM_FILAMENT_SPEC_SCHEMA,
   discoverFilamentPresets,
+  FILAMENT_PRESET_MATCH_INPUT_SCHEMA,
   FILAMENT_PRESETS_OUTPUT_SCHEMA,
   filamentOpacity,
+  matchFilamentPreset,
   normalizeFilamentColour,
+  parseFilamentPresetMatch,
   supportsFilamentPresets,
   type CustomFilamentSpec,
 } from "./slicer/filament-presets.js";
@@ -2338,6 +2341,7 @@ class ThreeDPrinterMCPServer {
                 nozzle_diameter: { type: "string", description: "Nozzle diameter in mm (default NOZZLE_DIAMETER or 0.4)." },
                 material: { type: "string", maxLength: 48, description: "Filter by material family (e.g. PLA, PETG, TPU)." },
                 query: { type: "string", maxLength: 120, description: "Filter presets by name, vendor, material or opacity." },
+                match: FILAMENT_PRESET_MATCH_INPUT_SCHEMA,
               },
             },
             outputSchema: FILAMENT_PRESETS_OUTPUT_SCHEMA,
@@ -3513,9 +3517,18 @@ class ThreeDPrinterMCPServer {
             return structured(await this.counterpart.designContext(target, args?.configured_only === true));
 
           case "counterpart_filament_presets": {
+            let match;
+            try { match = parseFilamentPresetMatch(args?.match); }
+            catch (error) { throw new McpError(ErrorCode.InvalidParams, (error as Error).message); }
             const slicerType = normalizeSlicerType(DEFAULT_SLICER_TYPE);
             if (!supportsFilamentPresets(slicerType)) {
-              return structured({ contract: COUNTERPART_CONTRACT, slicer: slicerType, presets: [] });
+              const matched = match ? matchFilamentPreset([], match) : undefined;
+              return structured({
+                contract: COUNTERPART_CONTRACT,
+                slicer: slicerType,
+                presets: [],
+                ...(matched?.matchedMaterial ? { matchedMaterial: matched.matchedMaterial } : {}),
+              });
             }
             const slicerPath = defaultSlicerPathFor(slicerType) || undefined;
             const profilesRoot = (slicerType === "prusaslicer" || slicerType === "slic3r")
@@ -3530,6 +3543,7 @@ class ThreeDPrinterMCPServer {
               nozzleDiameter: typeof args?.nozzle_diameter === "string" ? args.nozzle_diameter : DEFAULT_NOZZLE_DIAMETER,
               ...(typeof args?.material === "string" ? { material: args.material } : {}),
               ...(typeof args?.query === "string" ? { query: args.query } : {}),
+              ...(match ? { match } : {}),
             }));
           }
 
