@@ -312,6 +312,22 @@ test("matchFilamentPreset and parseFilamentPresetMatch handle variants, fibers, 
   assert.equal(tpu.matchedMaterial, "TPU");
   assert.equal(tpu.matchedPreset?.id, "Bambu TPU 95A HF @BBL H3C");
 
+  // Clear preset beats opaque Generic PETG when matching opacity: "clear"
+  const clearCatalog = [
+    { id: "Generic PETG @BBL H3C", displayName: "Generic PETG", vendor: "Generic", material: "PETG", source: "system", defaultOpacity: "opaque", settings: { nozzleTemp: 255 } },
+    { id: "Inland Clear PETG", displayName: "Inland Clear PETG", vendor: "Inland", material: "PETG", source: "user", defaultOpacity: "clear", settings: { nozzleTemp: 250 } },
+  ];
+  assert.equal(matchFilamentPreset(clearCatalog, { material: "PETG", opacity: "clear" }).matchedPreset?.id, "Inland Clear PETG");
+  assert.equal(matchFilamentPreset(clearCatalog, { material: "PETG", opacity: "opaque" }).matchedPreset?.id, "Generic PETG @BBL H3C");
+
+  // TPU for AMS is Shore 68D: soft 95A TPU must not fall back to it, while 68D / TPU for AMS matches it
+  const amsTpuOnly = [
+    { id: "Bambu TPU for AMS @BBL H3C", displayName: "Bambu TPU for AMS", vendor: "Bambu Lab", material: "TPU-AMS", source: "system", defaultOpacity: "opaque", settings: { nozzleTemp: 230 } },
+  ];
+  assert.equal(matchFilamentPreset(amsTpuOnly, { material: "TPU", finish: "95A" }).matchedPreset, undefined);
+  assert.equal(matchFilamentPreset(amsTpuOnly, { material: "TPU", finish: "68D" }).matchedPreset?.id, "Bambu TPU for AMS @BBL H3C");
+  assert.equal(matchFilamentPreset(amsTpuOnly, { material: "TPU for AMS" }).matchedPreset?.id, "Bambu TPU for AMS @BBL H3C");
+
   assert.deepEqual(parseFilamentPresetMatch({ material: " PLA ", finish: " Silk ", opacity: "opaque" }), { material: "PLA", finish: "Silk", opacity: "opaque" });
   assert.throws(() => parseFilamentPresetMatch({ material: "" }), /non-empty/);
   assert.throws(() => parseFilamentPresetMatch({ material: "PLA", extra: true }), /Unknown match property/);
