@@ -1,9 +1,9 @@
 """A two-material 3MF stand: a rigid base with a thin grip pad flush in its underside (one object, printed as one
 piece) and a stop printed on its own beside it. use() turns the base on the desk and sets the stop and a tin on it.
 P picks how the stand is built and shown: dot (a 1.4 mm round pad for the wide one), layers (build() adds the base as
-two layers, or use() shows it so), fused (use() fuses the stand's parts first) and case (what is wrong with use())."""
+two layers, or use() shows it so), cut (how thick the layers are cut: over 4 mm they overlap), fused (use() fuses the stand's parts first) and case (what is wrong with use())."""
 from build123d import Box, Compound, Cylinder, Location, Pos
-P = {"case": "parts", "dot": False, "layers": "", "fused": False}
+P = {"case": "parts", "dot": False, "layers": "", "cut": 4.0, "fused": False}
 PURPOSE = {
     "for": "a two-material stand that keeps a tin of screws at hand on a desk",
     "modelled_on": "a weighted desk caddy with a rubber foot",
@@ -19,7 +19,7 @@ def pad():
 def base():
     return Pos(0, 0, 4) * Box(100, 80, 8) - pad()
 def layers():
-    return [base() & (Pos(0, 0, z) * Box(200, 200, 4)) for z in (2, 6)]
+    return [base() & (Pos(0, 0, z) * Box(200, 200, P["cut"])) for z in (2, 6)]
 def stop():
     return Pos(0, 0, 6) * Box(10, 60, 12)
 def build():
@@ -45,13 +45,16 @@ def use():
         parts.append(pad())
     if case == "pad_on_top":
         parts.append(Pos(0, 0, 8) * pad())
+    if case == "pad_buried":                                    # inside the base, where build()'s layers overlap
+        parts.append(Pos(20, 0, 3.9) * pad())
     if P["fused"]:
         parts = [parts[0].fuse(*parts[1:])]
     if case != "no_stop":
-        parts.append(Pos(-40, 0, 8) * stop())                   # another object, touching the base only in use
+        # Another object, touching the base only in use; or under the tin, on the base or in the air; or against the tin.
+        parts.append({"tower": Pos(5, 0, 8), "in_the_air": Pos(5, 0, 30), "leaning": Pos(-25, 0, 15)}.get(case, Pos(-40, 0, 8)) * stop())
     if case == "two_stops":
         parts.append(Pos(80, 0, 0) * stop())
-    tin = Pos(5, 0, (40 if case == "floating_tin" else 8) + 12.5) * Box(50, 50, 25)
+    tin = Pos(5, 0, {"floating_tin": 40, "tower": 20, "in_the_air": 42}.get(case, 8) + 12.5) * Box(50, 50, 25)
     desk = Pos(0, 0, -10) * Box(400, 400, 20)
     children = [turn * s for s in parts + [tin] + ([] if case == "no_desk" else [desk])]
     for child, label in zip(children[len(parts):], ("held:tin", "world:desk")):

@@ -2,6 +2,7 @@
 Inspection is a fresh process: user stdout, globals and check claims are never receipts.
 """
 import ast
+import copy
 import errno
 import json
 import math
@@ -139,7 +140,10 @@ def main():
                 used = namespace['use']()
                 if not isinstance(used, cad.Shape) or not used.solids():
                     raise ValueError('use() must return a build123d Shape: a Compound of the part with labelled held:<name> and world:<name> solids.')
-                cad.export_step(used, str(out) + '.use.step')
+                # STEP keeps one name for all copies of a shape: each body goes out as a shape of its own, so that two
+                # pins made from one keep theirs.
+                kids = list(used.children)
+                cad.export_step(cad.Compound(label=used.label, children=[copy.deepcopy(c) for c in kids]) if kids else used, str(out) + '.use.step')
             except Exception as e:
                 Path(str(out) + '.use.error').write_text(f'{type(e).__name__}: {e}'[:300])
     elif mode == 'inspect':

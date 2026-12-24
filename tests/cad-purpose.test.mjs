@@ -378,6 +378,93 @@ test("curved, regular, repeated and crowded 3MF bodies are told apart in use()",
   all.slice(designs.length).forEach((r, i) => refused(r, wrong[i][2]));
 });
 
+/** Checks many 3MF designs in one process: [[parameters, null when it is ready, or [requirement, says] that fails], ...]. */
+function verdicts(fixture, cases) {
+  return purposes(cases.map(([p]) => [fixture, p])).map((r, i) => {
+    const [, fails] = cases[i];
+    assert.equal(r.ready, !fails, r.said + JSON.stringify(r.purpose.blocked));
+    if (fails) {
+      const failed = r.purpose.requirements.filter((q) => q.status === "fail");
+      assert.ok(failed.some((q) => q.requirement.startsWith(fails[0]) && fails[1].test(q.says)), r.said + JSON.stringify(failed));
+    }
+    return r;
+  });
+}
+
+test("a second pad is refused where build()'s own parts overlap and leave room for its volume", runtime, () => {
+  const twice = ["use is the built part", /shows 1 more body than build\(\) prints|does not show Stand as printed/];
+  const all = [];
+  for (const dot of [true, false]) {        // layers cut 5 mm thick share 8000 mm^3, thousands of times the pad
+    const p = { layers: "build", cut: 5, dot };
+    all.push([{ ...p }, null], [{ ...p, fused: true }, null], [{ ...p, case: "pad_twice" }, twice], [{ ...p, case: "pad_buried" }, twice], [{ ...p, case: "no_pad" }, ["use is the built part", /Stand|Grip pad/]]);
+  }
+  verdicts("project_stand.py", all);
+});
+
+test("pieces that fill one place in use() are refused, and a surface they share is taped once", runtime, () => {
+  const [fine, , sheet, over] = verdicts("project_brackets.py", [[{}, null], [{ apart: 39.7 }, null], [{ sheet: true }, null], [{ apart: 30, sheet: true }, null],
+    [{ apart: 2 }, ["Left bracket and Right bracket are apart", /same space in use\(\), about [0-9.]+ mm deep/]], [{ apart: 2 }, ["tape on wall, sustained", /over 1680 mm\^2/]],
+    [{ apart: 2, sheet: true }, ["Left bracket and Right bracket are apart", /same space/]]]);
+  for (const r of [fine, sheet]) assert.match(find(r, "mounts wall").says, /^3200 mm\^2/, r.said);      // 0.15 mm thin: both its faces are within reach of the wall
+  assert.match(find(over, "mounts wall").says, /^2800 mm\^2/, "a lap thinner than a press fit counts once");
+});
+
+test("a bracket lends its tape only to what it carries, not to a drill beside it or one that brushes it", runtime, () => {
+  const alone = ["tape on wall, sustained (Left bracket)", /over 1600 mm\^2/];
+  const [far] = verdicts("project_brackets.py", [[{ apart: 200 }, alone], [{ apart: 40, drill_x: -26 }, alone], [{ apart: 39.7, drill_x: -26 }, alone], [{ side: true }, alone], [{ apart: 40 }, null]]);
+  assert.equal(find(far, "tape on wall, sustained (Right bracket)").status, "pass");
+  assert.deepEqual([...new Set(far.purpose.loads.map((l) => l.part))], ["Left bracket", "Right bracket"]);
+  // The same wall listed twice is one surface.
+  const twice = inspect("project_brackets.py", "solid", {}, { apart: 200 }, (s) => s.replace('{"body": "wall", "by": "tape"}', '{"body": "wall", "by": "tape"}, {"body": "wall", "by": "tape"}'));
+  assert.equal(twice.ready, false);
+  assert.match(find(twice, "tape on wall, sustained (Left bracket)").says, /over 1600 mm\^2/);
+});
+
+test("a thin shim under a base, separate or not, adds no footprint: the stand tips just the same", runtime, () => {
+  const cases = [];
+  for (const shim of ["part", "apart", "small", "gap"]) cases.push([{ shim }, ["rests on desk", /^gravity: tips over/]], [{ shim, tin_x: 20 }, null]);
+  const all = verdicts("project_shim.py", cases);
+  all.forEach((r, i) => {
+    assert.match(find(r, "mounts desk").says, /^8000 mm\^2/, r.said);
+    assert.ok(Math.abs(r.purpose.loads[0].tip_margin_mm - all[i % 2].purpose.loads[0].tip_margin_mm) < 0.5, r.said + JSON.stringify(r.purpose.loads[0]));
+  });
+});
+
+test("a load does not cross a gap: every printed piece needs something real that carries it", runtime, () => {
+  const [, air, lean] = verdicts("project_stand.py", [[{ case: "tower" }, null], [{ case: "in_the_air" }, ["Stop carried", /22\.0 mm from Stand, .*so nothing carries held:tin either/]],
+    [{ case: "leaning" }, ["Stop carried", /only leaning on held:tin/]], [{ case: "in_the_air", fused: true }, ["Stop carried", /22\.0 mm/]]]);
+  assert.match(air.purpose.blocked[0], /held:<name> body with its mass/);
+  assert.ok(lean.purpose.requirements.every((q) => q.requirement !== "Stop carried" || !/either/.test(q.says)));
+});
+
+test("a bought rod, a jar under its lid and a split socket carry what they bear, but not what they miss or only touch", runtime, () => {
+  const lost = (says) => ["Carried piece carried", says];
+  const all = verdicts("project_rod.py", [[{}, null], [{ design: "mast" }, null], [{ design: "lid" }, null], [{ design: "ball" }, null], [{ wrong: "short" }, lost(/2\.0 mm from Base/)],
+    [{ design: "mast", wrong: "loose" }, lost(/only leaning on held:core/)], [{ design: "lid", wrong: "beside" }, lost(/only leaning on held:core/)], [{ design: "ball", wrong: "dropped" }, ["Lower half carried", /mm from/]]]);
+  assert.ok(all[1].purpose.not_checked.some((n) => /held:core grips Carried piece/.test(n)));
+  assert.ok(all[3].purpose.not_checked.some((n) => /how the printed pieces that touch are joined.*Base and Carried piece, Base and Lower half/.test(n)));
+});
+
+test("a plain design's solids are held to the same: what prints as one piece is one, what floats or lies loose is not", runtime, () => {
+  const run = (kase) => inspect("solids_in_use.py", "solid", {}, { case: kase });
+  for (const [kase, area] of [["sunk", 8000], ["halves", 6400], ["sheet", 8000]]) {
+    const r = run(kase);
+    assert.equal(r.purpose.ready, true, kase + JSON.stringify(r.purpose.blocked));     // the mesh of halves that touch does not close, which valid reports
+    assert.match(find(r, "mounts desk top").says, new RegExp(`^${area} mm\\^2`), kase);
+  }
+  assert.match(find(run("riser"), "part body 2 carried").says, /22\.0 mm from part body 1/);
+  assert.match(run("monitor").purpose.blocked[0], /^List world:monitor in PURPOSE\["mounts"\], since it carries part body 2/);
+  const loose = run("loose_halves");
+  assert.deepEqual([...new Set(loose.purpose.loads.map((l) => l.part))], ["part body 1", "part body 2"]);
+  assert.ok(loose.purpose.not_checked.some((n) => /only lie side by side/.test(n)));
+});
+
+test("two held bodies made from one shape keep their names", runtime, () => {
+  const r = inspect("held_twins.py");
+  assert.equal(r.ready, true, JSON.stringify(r.purpose.blocked));
+  assert.deepEqual(r.purpose.requirements.filter((q) => q.requirement.startsWith("holds")).map((q) => q.status), ["pass", "pass"]);
+});
+
 test("a 3MF design with a broken use() assembly keeps its export and is not ready", runtime, () => {
   for (const [kase, fix, drawn] of [["no_desk", /^Model the desk as world:desk/, true], ["floating_tin", /^Put held:tin where it really rests/, true],
     ["raises", /^Fix use\(\) \(it raised RuntimeError: no pose\)/, false], ["project", /^Fix use\(\) \(it raised ValueError: use\(\) must return a build123d Shape/, false]]) {
