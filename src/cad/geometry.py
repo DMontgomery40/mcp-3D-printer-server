@@ -1,4 +1,5 @@
 """Independent geometry checks, six orthographic views, a perspective view and triangle-exact surface separation."""
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import json
 import math
@@ -6,6 +7,239 @@ import numpy as np
 import trimesh
 import manifold3d as mf
 from PIL import Image, ImageDraw, ImageFont
+
+
+def _tri_dist_sq(triangles, points):
+    """Exact squared Euclidean distance from each point[i] to triangles[i] (float64, Ericson §5.1.5)."""
+    triangles = np.asarray(triangles, dtype=float)
+    points = np.asarray(points, dtype=float)
+    a = triangles[:, 0]
+    ab = triangles[:, 1] - a
+    ac = triangles[:, 2] - a
+    ap = points - a
+    # A degenerate or near-collinear triangle is the union of its three segments.
+    # Use a relative squared-area threshold so rotated collinear faces do not
+    # suffer catastrophic cancellation in the Voronoi cross-terms below.
+    cross = np.cross(ab, ac)
+    flat = np.einsum('ij,ij->i', cross, cross) <= 1e-24 * np.maximum(
+        np.einsum('ij,ij->i', ab, ab), np.einsum('ij,ij->i', ac, ac)
+    ) ** 2
+    if flat.any():
+        out = np.full(len(points), np.inf)
+        t, q = triangles[flat], points[flat]
+        for edge in range(3):
+            delta = t[:, edge] - t[:, edge - 1]
+            rel = q - t[:, edge - 1]
+            length2 = np.einsum('ij,ij->i', delta, delta)
+            u = np.divide(np.einsum('ij,ij->i', rel, delta), length2,
+                          out=np.zeros_like(length2), where=length2 > 0)
+            diff = rel - np.clip(u, 0, 1)[:, None] * delta
+            out[flat] = np.minimum(out[flat], np.einsum('ij,ij->i', diff, diff))
+        out[~flat] = _tri_dist_sq(triangles[~flat], points[~flat])
+        return out
+
+    dot = lambda u, v: np.einsum('ij,ij->i', u, v)
+    d1, d2 = dot(ab, ap), dot(ac, ap)
+    bp, cp = points - triangles[:, 1], points - triangles[:, 2]
+    d3, d4 = dot(ab, bp), dot(ac, bp)
+    d5, d6 = dot(ab, cp), dot(ac, cp)
+
+    vc = d1 * d4 - d3 * d2
+    vb = d5 * d2 - d1 * d6
+    va = d3 * d6 - d5 * d4
+
+    # Default: vertex A (d1 <= 0 and d2 <= 0)
+    closest = a.copy()
+    done = (d1 <= 0.0) & (d2 <= 0.0)
+
+    # Vertex B
+    m = (~done) & (d3 >= 0.0) & (d4 <= d3)
+    closest[m] = triangles[m, 1]
+    done |= m
+
+    # Edge AB
+    m = (~done) & (vc <= 0.0) & (d1 >= 0.0) & (d3 <= 0.0)
+    if m.any():
+        v = d1[m] / np.maximum(d1[m] - d3[m], 1e-300)
+        closest[m] = a[m] + v[:, None] * ab[m]
+        done |= m
+
+    # Vertex C
+    m = (~done) & (d6 >= 0.0) & (d5 <= d6)
+    closest[m] = triangles[m, 2]
+    done |= m
+
+    # Edge AC
+    m = (~done) & (vb <= 0.0) & (d2 >= 0.0) & (d6 <= 0.0)
+    if m.any():
+        w = d2[m] / np.maximum(d2[m] - d6[m], 1e-300)
+        closest[m] = a[m] + w[:, None] * ac[m]
+        done |= m
+
+    # Edge BC
+    m = (~done) & (va <= 0.0) & ((d4 - d3) >= 0.0) & ((d5 - d6) >= 0.0)
+    if m.any():
+        num = d4[m] - d3[m]
+        den = num + (d5[m] - d6[m])
+        w = num / np.maximum(den, 1e-300)
+        closest[m] = triangles[m, 1] + w[:, None] * (triangles[m, 2] - triangles[m, 1])
+        done |= m
+
+    # Face interior
+    m = ~done
+    if m.any():
+        denom = 1.0 / np.maximum(va[m] + vb[m] + vc[m], 1e-300)
+        v = vb[m] * denom
+        w = vc[m] * denom
+        closest[m] = a[m] + v[:, None] * ab[m] + w[:, None] * ac[m]
+
+    diff = points - closest
+    return dot(diff, diff)
+
+
+class _Proximity:
+    """One immutable snapshot. Only a motion part or a single inspection owns it."""
+    def __init__(self, mesh):
+        from scipy.spatial import cKDTree
+        tri = self.tri = np.asarray(mesh.vertices, float)[mesh.faces]
+        tri.flags.writeable = False
+        if not len(tri):
+            return
+        self.vertices = cKDTree(np.asarray(mesh.vertices, float)[mesh.referenced_vertices])
+        self.centres = cKDTree(tri.mean(axis=1))
+        lo, hi = tri.min(axis=1), tri.max(axis=1)
+        self.axis = int(np.argmax(hi.max(axis=0) - lo.min(axis=0)))
+        # A few long faces would otherwise force every query to scan most of the mesh.
+        spans = hi[:, self.axis] - lo[:, self.axis]
+        count = min(256, (len(tri) + 11) // 12)
+        order = np.argsort(spans)
+        self.wide = order[-count:]
+        self.wlo, self.whi = lo[self.wide].T.copy(), hi[self.wide].T.copy()
+        narrow = order[:-count]
+        self.order = narrow[np.argsort(lo[narrow, self.axis])]
+        self.span = spans[narrow].max(initial=0)
+        self.left = lo[self.order, self.axis]
+        self.lower, self.upper = lo[self.order].T.copy(), hi[self.order].T.copy()
+
+    def _bounds(self, points):
+        near = self.centres.query(points)[1]
+        return np.sqrt(_tri_dist_sq(self.tri[near], points))
+
+    def _refine(self, points, upper):
+        # Refine wide faces first, then binary-search narrow intervals.
+        # Round the search boxes outwards, retaining float64 throughout.
+        radius = upper[:, None] + 1e-9
+        lo, hi = points - radius, points + radius
+        w = self.wide
+        a, b = self.wlo, self.whi
+        hit = ((a[0] <= hi[:, 0:1]) & (b[0] >= lo[:, 0:1]) &
+               (a[1] <= hi[:, 1:2]) & (b[1] >= lo[:, 1:2]) &
+               (a[2] <= hi[:, 2:3]) & (b[2] >= lo[:, 2:3]))
+        pi, wi = np.nonzero(hit)
+        best = upper ** 2
+        if len(pi):
+            np.minimum.at(best, pi, _tri_dist_sq(self.tri[w[wi]], points[pi]))
+        radius = np.sqrt(best)[:, None] + 1e-9
+        lo, hi = points - radius, points + radius
+        x = self.axis
+        starts = np.searchsorted(self.left, lo[:, x] - self.span)
+        ends = np.searchsorted(self.left, hi[:, x], side='right')
+        # Bound candidate storage even when every triangle spans a query point.
+        indices, faces = [], []
+        queued = 0
+
+        def flush():
+            pi, ti = np.concatenate(indices), np.concatenate(faces)
+            np.minimum.at(best, pi, _tri_dist_sq(self.tri[ti], points[pi]))
+            indices.clear()
+            faces.clear()
+
+        for i in np.flatnonzero(ends > starts):
+            for start in range(starts[i], ends[i], 32768):
+                end = min(start + 32768, ends[i])
+                a, b = self.lower[:, start:end], self.upper[:, start:end]
+                hit = ((a[0] <= hi[i, 0]) & (b[0] >= lo[i, 0]) &
+                       (a[1] <= hi[i, 1]) & (b[1] >= lo[i, 1]) &
+                       (a[2] <= hi[i, 2]) & (b[2] >= lo[i, 2]))
+                ids = np.flatnonzero(hit)
+                if len(ids):
+                    faces.append(self.order[start + ids])
+                    indices.append(np.full(len(ids), i))
+                    queued += len(ids)
+                    if queued >= 32768:
+                        flush()
+                        queued = 0
+        if queued:
+            flush()
+        return np.sqrt(best)
+
+    def distances(self, points):
+        points = np.asarray(points, float).reshape(-1, 3)
+        out = np.full(len(points), np.inf)
+        if len(self.tri):
+            for start in range(0, len(points), 256):
+                q = points[start:start + 256]
+                out[start:start + len(q)] = self._refine(q, self._bounds(q))
+        return out
+
+    def maximum(self, points):
+        """Only an already refined maximum can eliminate another point."""
+        points = np.asarray(points, float).reshape(-1, 3)
+        if not len(points):
+            return 0.0
+        if not len(self.tri):
+            return math.inf
+        upper = self._bounds(points)
+        # Establish an exact lower bound, then tighten the remaining upper
+        # bounds against neighbouring faces before doing more box searches.
+        first = np.argpartition(-upper, min(31, len(upper) - 1))[:32]
+        best = float(self._refine(points[first], upper[first]).max())
+        upper[first] = best
+        far = np.flatnonzero(upper > best)
+        for count in (2, 4):
+            if not len(far) or count > len(self.tri):
+                break
+            ranks = list(range(count // 2 + 1, count + 1))
+            for start in range(0, len(far), 4096):
+                ids = far[start:start + 4096]
+                near = self.centres.query(points[ids], ranks)[1].ravel()
+                d2 = _tri_dist_sq(self.tri[near], np.repeat(points[ids], len(ranks), axis=0))
+                upper[ids] = np.minimum(upper[ids], np.sqrt(d2.reshape(-1, len(ranks)).min(axis=1)))
+            far = far[upper[far] > best]
+        order = far[np.argsort(-upper[far])]
+        for start in range(0, len(order), 64):
+            ids = order[start:start + 64]
+            ids = ids[upper[ids] > best]
+            if not len(ids):
+                break
+            best = max(best, float(self._refine(points[ids], upper[ids]).max()))
+        return best
+
+    def outside(self, points, tolerance):
+        """Boolean screen only. A close vertex or centroid's triangle proves a pass."""
+        points = np.asarray(points, float).reshape(-1, 3)
+        if not len(self.tri):
+            return np.ones(len(points), bool)
+        far = ~(self.vertices.query(points)[0] <= tolerance)
+        ids = np.flatnonzero(far)
+        for start in range(0, len(ids), 256):
+            some = ids[start:start + 256]
+            upper = self._bounds(points[some])
+            need = ~(upper <= tolerance)
+            far[some] = False
+            if need.any():
+                far[some[need]] = ~(self._refine(points[some[need]], upper[need]) <= tolerance)
+        return far
+
+
+def fast_closest_distance(mesh, points):
+    return _Proximity(mesh).distances(points)
+
+
+def fast_max_distance(mesh, points, floor=0.0):
+    """A floor may never change the ranking of two poses."""
+    index = mesh if isinstance(mesh, _Proximity) else _Proximity(mesh)
+    return index.maximum(points)
 
 
 def mesh(file):
@@ -27,6 +261,7 @@ def inspect(request):
     if request.get('mode', 'solid') == 'solid':
         from build123d import import_step
         step = import_step(str(base) + '.step')
+    step_solids = list(step.solids()) if step is not None else None
     mm = manifold(m)
     bounds = m.bounds.tolist()
     sb = step.bounding_box() if step is not None else None
@@ -35,17 +270,18 @@ def inspect(request):
               'manifold': mm.status() == mf.Error.NoError, 'step_valid': bool(step.is_valid) if step is not None else None,
               # A solid design whose STEP holds only shells (seen after rounding a sketch by offsetting it out and
               # back) is not the B-rep it claims to be, however good its mesh looks.
-              'step_solids': bool(len(step.solids()) >= 1) if step is not None else None,
+              'step_solids': bool(len(step_solids) >= 1) if step is not None else None,
               'stl_step_bounds_agree': bool(np.max(np.abs(m.bounds - np.array(step_bounds))) <= 0.2) if step_bounds is not None else None}
     try:
-        assembly = bodies(step, request) if step is not None else None
+        assembly = bodies(step, request, step_solids=step_solids) if step is not None else None
     except Exception as e:   # a failed measurement must not cost the person the export; it is reported, not passed
         assembly = {'error': f'{type(e).__name__}: {e}'[:300]}
     # What the part is for, evaluated on the design as it is used (purpose.py): ready, and why not.
     import os
-    from purpose import _verify_project_part_stls, inspect_purpose
+    from purpose import _Inspection, _verify_project_part_stls, inspect_purpose
+    run = _Inspection()
     try:
-        purpose = inspect_purpose(request, step)
+        purpose = inspect_purpose(request, step, run)
     except Exception as e:
         why = f'the purpose could not be evaluated: {type(e).__name__}: {e}'[:300]
         purpose = {'declared': None, 'requirements': [], 'loads': [], 'not_checked': [], 'blocked': [why], 'ready': False}
@@ -62,7 +298,7 @@ def inspect(request):
     renders = render(m, base.parent / (base.name + '.renders'))
     if purpose is not None and Path(str(base) + '.use.step').exists():
         try:
-            renders['use'] = use_view(Path(str(base) + '.use.step'), base.parent / (base.name + '.renders'), purpose.get('user'))
+            renders['use'] = use_view(Path(str(base) + '.use.step'), base.parent / (base.name + '.renders'), purpose.get('user'), run)
         except Exception as e:
             purpose['not_checked'].append(f'the view of the design in use could not be drawn: {type(e).__name__}')
     found = evidence(assembly, motions=bool(purpose and purpose.get('motions')), stiffness=bool(purpose and (purpose.get('structural') or {}).get('status') == 'ok'))
@@ -71,8 +307,8 @@ def inspect(request):
         found['not_checked'] += purpose['not_checked']
     return {'valid': all(v for v in checks.values() if v is not None), 'units': 'mm', 'bounds_mm': bounds,
             'size_mm': m.extents.tolist(), 'volume_mm3': float(m.volume) if m.is_volume else None,
-            'step_volume_mm3': float(step.volume) if step is not None else None, 'solid_count': len(step.solids()) if step is not None else len(m.split(only_watertight=True)),
-            'mesh_components': len(m.split(only_watertight=False)), 'checks': checks,
+            'step_volume_mm3': float(step.volume) if step is not None else None, 'solid_count': len(step_solids) if step is not None else len(m.split(only_watertight=True)),
+            'mesh_components': len(trimesh.graph.connected_components(m.face_adjacency, nodes=np.arange(len(m.faces)))), 'checks': checks,
             **found, 'renders': renders,
             **({'_part_stl_sha256': part_stl_hashes} if part_stl_hashes is not None else {}),
             **({'_part_stls_verified': part_stls_verified} if part_stls_verified is not None else {}),
@@ -80,12 +316,12 @@ def inspect(request):
             **({'purpose': purpose, 'ready': purpose['ready'] and all(v for v in checks.values() if v is not None)} if purpose is not None else {})}
 
 
-def use_view(step, folder, eye=None):
+def use_view(step, folder, eye=None, run=None):
     """The design as it is used, held objects and the surfaces it meets included, seen from the user's eye when given."""
     user = eye is not None
     from build123d import Box, Compound, Pos, import_step
     from purpose import _mesh
-    shape = import_step(str(step))
+    shape = run.shape if run and run.shape is not None else import_step(str(step))
     kids = list(shape.children) if isinstance(shape, Compound) else []
     world = [c for c in kids if (c.label or '').startswith('world:')]
     if world and len(world) < len(kids):
@@ -94,7 +330,23 @@ def use_view(step, folder, eye=None):
         near = Pos(*rest.center()) * Box(rest.size.X + 50, rest.size.Y + 50, rest.size.Z + 50)
         clipped = [c & near for c in world]
         shape = Compound(children=[c for c in kids if c not in world] + [c for c in clipped if c.solids()])
-    m = _mesh(shape, 0.1)
+    # Reuse measured bodies only when the display tessellation is unchanged.
+    # A curved edge can have different subdivisions at the display chord of 0.1.
+    if run and run.meshes and len(world) < len(kids):
+        from build123d import GeomType
+        parts = []
+        for child in shape.children:
+            solids = run.children(child)
+            for solid in ([child] if id(child) in run.meshes or not solids else solids):
+                cached = run.meshes.get(id(solid))
+                if cached and all(f.geom_type == GeomType.PLANE for f in solid.faces()) and all(e.geom_type == GeomType.LINE for e in solid.edges()):
+                    parts.append(cached[1])
+                else:
+                    parts.append(_mesh(solid, 0.1))
+        m = trimesh.util.concatenate(parts)
+        m.merge_vertices()
+    else:
+        m = _mesh(shape, 0.1)
     az, el = 35.0, 26.0
     if eye is None and world and len(world) < len(kids):
         # No eye given: look from the part's side of the surface it meets, so a wall or armrest never hides it.
@@ -134,7 +386,7 @@ def clearance_setting(request):
     return PIP_CLEARANCE_MM, 'default: Prusa\'s "at least 0.3 mm" for movable parts (fdm_fit)', in_place
 
 
-def bodies(step, request, budget_s=20.0):
+def bodies(step, request, budget_s=20.0, step_solids=None):
     """Every pair of solids in the exported STEP: closest approach (screened on tessellations, measured exactly on the
     B-rep for every pair the screen cannot clear), overlap, whether each labelled body the script returned is still one
     solid, and whether each solid stands on the print plate (Z = 0) or on a solid that does. Council 2026-11-11
@@ -151,13 +403,14 @@ def bodies(step, request, budget_s=20.0):
     # STEP import names an unlabelled shape after its type ("SOLID", "COMPOUND"): only the script's own labels declare
     labelled = lambda c: bool(c.label) and c.label != type(c).__name__.upper() and c.label.upper() not in ('SOLID', 'COMPOUND', 'COMPSOLID', 'SHELL')
     if children and all(labelled(c) for c in children):
+        solids = []
         for child in children:
             pieces = child.solids()
+            solids.extend(pieces)
             declared.append({'body': child.label, 'solids': len(pieces)})
             names += [child.label if len(pieces) == 1 else f'{child.label} piece {k + 1}' for k in range(len(pieces))]
-        solids = [s for c in children for s in c.solids()]
     else:
-        solids = list(step.solids())
+        solids = step_solids if step_solids is not None else list(step.solids())
         names = [f'solid {k + 1}' for k in range(len(solids))]
     boxes = [s.bounding_box() for s in solids]
     r3 = lambda v: [round(v[0], 3), round(v[1], 3), round(v[2], 3)]
@@ -336,11 +589,14 @@ def _draw_triangles(draw, xy, shades, outlines, order):
 
 def render(m, folder):
     folder.mkdir(exist_ok=True)
-    tri, centres, normals = m.triangles, m.triangles.mean(axis=1), m.face_normals
+    tri, normals = np.asarray(m.triangles), np.asarray(m.face_normals)
+    centres = tri.mean(axis=1)
     # Keep only boundaries, creases and view silhouettes, not every STL triangle.
     # Each stroke is painted with its triangle so nearer surfaces hide rear edges.
     edges = np.sort(m.faces[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2), axis=1)
-    _, inverse, counts = np.unique(edges, axis=0, return_inverse=True, return_counts=True)
+    # A pair of vertex indices is a single integer key. Sorting scalar keys avoids
+    # NumPy's structured row comparison without changing the stable edge order.
+    _, inverse, counts = np.unique(edges[:, 0] * len(m.vertices) + edges[:, 1], return_inverse=True, return_counts=True)
     ordered = np.argsort(inverse, kind='stable')
     starts = np.cumsum(counts) - counts
     paired = np.flatnonzero(counts == 2)
@@ -349,8 +605,10 @@ def render(m, folder):
     feature[paired] = np.einsum('ij,ij->i', normals[a], normals[b]) < math.cos(math.radians(35))
     views = [('front', 0, 2, 1, 1), ('back', 0, 2, 1, -1), ('left', 1, 2, 0, -1),
              ('right', 1, 2, 0, 1), ('top', 0, 1, 2, 1), ('bottom', 0, 1, 2, -1)]
-    images, paths = [], {}
-    for name, u, v, depth, sign in views:
+    extents = m.extents
+
+    def orthographic(view):
+        name, u, v, depth, sign = view
         im = Image.new('RGB', (800, 800), '#f5f5f2')
         draw = ImageDraw.Draw(im)
         xy = tri[:, :, [u, v]].copy()
@@ -374,16 +632,24 @@ def render(m, folder):
         outlines[paired] |= facing[a] != facing[b]
         outlines = outlines[inverse].reshape(-1, 3)
         _draw_triangles(draw, xy, shades, outlines, np.argsort(centres[:, depth] * sign, kind='stable'))
-        draw.text((24, 22), name + ' | ' + ', '.join(f'{x:.2f}' for x in m.extents) + ' mm', fill='black')
-        file = folder / (name + '.png'); im.save(file); paths[name] = str(file); images.append(im)
-    # The view a person judges a shape from: three-quarter, in perspective, large on the sheet beside the six.
-    big = perspective(m, 1600)
-    label = 'perspective, from the front right and above | ' + ' x '.join(f'{x:.1f}' for x in m.extents) + ' mm'
-    ImageDraw.Draw(big).text((28, 24), label, fill='black', font=ImageFont.load_default(size=30))
-    file = folder / 'perspective.png'; big.resize((800, 800), Image.LANCZOS).save(file); paths['perspective'] = str(file)
+        draw.text((24, 22), name + ' | ' + ', '.join(f'{x:.2f}' for x in extents) + ' mm', fill='black')
+        im.save(folder / (name + '.png'))
+        return im.resize((534, 534), Image.LANCZOS)
+
+    # Workers read only precomputed arrays and own their image and encoding buffers.
+    # The calling thread alone accesses the mesh and composes the sheet, in view order.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        images = pool.map(orthographic, views)
+        big = perspective(m, 1600)
+        label = 'perspective, from the front right and above | ' + ' x '.join(f'{x:.1f}' for x in extents) + ' mm'
+        ImageDraw.Draw(big).text((28, 24), label, fill='black', font=ImageFont.load_default(size=30))
+        big.resize((800, 800), Image.LANCZOS).save(folder / 'perspective.png')
+        images = list(images)
+    paths = {name: str(folder / (name + '.png')) for name, *_ in views}
+    paths['perspective'] = str(folder / 'perspective.png')
     sheet = Image.new('RGB', (1600 + 2 * 534, 1602), 'white')
     sheet.paste(big, (0, 0))
-    for i, im in enumerate(images): sheet.paste(im.resize((534, 534), Image.LANCZOS), (1600 + (i % 2) * 534, (i // 2) * 534))
+    for i, im in enumerate(images): sheet.paste(im, (1600 + (i % 2) * 534, (i // 2) * 534))
     sheet.save(folder / 'contact.png'); paths['contact'] = str(folder / 'contact.png')
     return paths
 
@@ -472,23 +738,22 @@ def perspective(m, size=1600, azimuth=35.0, elevation=26.0):
     del tri, dx, dy, wv, pix, win
     tid, zbuf, shade = tid.reshape(size, size), zbuf.reshape(size, size), shade.reshape(size, size)
     solid = tid >= 0
-    ti = np.where(solid, tid, 0)
-    gx, gy, nrm = wx[ti], wy[ti], Nf[ti].astype(np.float32)
-    edge = np.zeros((size, size), bool)
-    for sy, sx in ((0, 1), (1, 0), (0, -1), (-1, 0)):
-        other = np.roll(solid, (-sy, -sx), axis=(0, 1))
-        wj = np.roll(zbuf, (-sy, -sx), axis=(0, 1))
-        nj = np.roll(nrm, (-sy, -sx), axis=(0, 1))
-        inside = np.ones((size, size), bool)
-        if sx == 1: inside[:, -1] = False
-        if sx == -1: inside[:, 0] = False
-        if sy == 1: inside[-1, :] = False
-        if sy == -1: inside[0, :] = False
-        step = np.abs(wj - (zbuf + gx * sx + gy * sy)) > 1.6 * zbuf / zoom
-        crease = np.einsum('ijk,ijk->ij', nrm, nj) < math.cos(math.radians(35))
-        edge |= solid & inside & ((~other) | (other & (wj < zbuf) & step) | (other & crease & (sx + sy > 0)))
-    edge |= np.roll(edge, 1, axis=0) & solid | np.roll(edge, 1, axis=1) & solid   # two pixels wide before scaling down
-    del gx, gy, nrm, ti
+    # Each adjacent pair needs just one crease test. Depth steps are directional:
+    # extrapolate each face's reciprocal depth toward its neighbour, in both directions.
+    # Slices avoid four copies of the full depth and normal buffers and never wrap.
+    nrm = Nf[tid].astype(np.float32)
+    threshold = 1.6 * zbuf / zoom
+    edge = np.zeros_like(solid)
+    before, after = slice(None, -1), slice(1, None)
+    for slope, a, b in ((wy, before, after), (wx, (slice(None), before), (slice(None), after))):
+        gradient = slope[tid]
+        crease = np.einsum('ijk,ijk->ij', nrm[a], nrm[b]) < math.cos(math.radians(35))
+        forward = np.abs(zbuf[b] - (zbuf[a] + gradient[a])) > threshold[a]
+        backward = np.abs(zbuf[a] - (zbuf[b] - gradient[b])) > threshold[b]
+        edge[a] |= solid[a] & (~solid[b] | crease | ((zbuf[b] < zbuf[a]) & forward))
+        edge[b] |= solid[b] & (~solid[a] | ((zbuf[a] < zbuf[b]) & backward))
+    edge |= np.roll(edge, 1, axis=0) & solid | np.roll(edge, 1, axis=1) & solid
+    del gradient, threshold, nrm, crease, forward, backward
     rgb = np.empty((size, size, 3), dtype=np.float32)
     ramp = np.linspace(0, 1, size)[:, None]
     for c, (base, dark, top, bottom) in enumerate(((79, 22, 247, 240), (166, 46, 247, 240), (186, 52, 244, 238))):
@@ -524,8 +789,7 @@ def triangle_distance(a, b):
 def minimum_gap(a, b):
     # AABB pruning is complete: every candidate closer than the current upper bound has intersecting expanded boxes.
     if len(a.faces) > len(b.faces): a, b = b, a
-    _, d, _ = trimesh.proximity.closest_point(b, a.vertices[:32])
-    best = float(d.min())
+    best = float(fast_closest_distance(b, a.vertices[:32]).min())
     if best <= 1e-8: return 0.0
     tree = b.triangles_tree
     pairs = 0

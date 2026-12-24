@@ -366,6 +366,27 @@ def compile_purpose(p):
     return out
 
 
+class _Inspection:
+    """Only these STEP objects, for the lifetime of one inspection and its in-use view."""
+    def __init__(self):
+        self.shape = None
+        self.boxes, self.solids, self.meshes = {}, {}, {}
+
+    def bounds(self, shape, optimal=True):
+        key = id(shape), optimal
+        if key not in self.boxes:
+            self.boxes[key] = shape, shape.bounding_box(optimal=optimal)
+        return self.boxes[key][1]
+
+    def children(self, shape):
+        if id(shape) not in self.solids:
+            self.solids[id(shape)] = shape, list(shape.solids())
+        return self.solids[id(shape)][1]
+
+    def remember(self, body):
+        self.meshes[id(body['solid'])] = body['solid'], body['mesh']
+
+
 def _mesh(shape, tol=0.05, angle=0.2):
     """A mesh of a shape within about tol of its surface; metadata['off'] is how far off it was found to be. The kernel's
     tessellate() takes tol relative to each face's size (0.37 mm off a 300 mm radius for 0.05), and even in millimetres
@@ -406,15 +427,15 @@ def _facets(mesh):
     """The flat facets of a mesh, its neighbouring faces in one plane: the faces of each, a point on it, its normal and
     its box. Kept with the mesh, which meets several others."""
     import trimesh
-    if 'facets' not in mesh.metadata:
+    if mesh._cache['contact_facets'] is None:
         level = mesh.face_adjacency_angles < 1e-5
         labels = trimesh.graph.connected_component_labels(mesh.face_adjacency[level], node_count=len(mesh.faces))
         order = np.lexsort((-mesh.area_faces, labels))              # the largest face of each first: its normal is the surest
         start = np.flatnonzero(np.diff(labels[order], prepend=-1))
         tri = np.asarray(mesh.triangles)[order]
-        mesh.metadata['facets'] = (np.split(tri, start[1:]), tri[start, 0], np.asarray(mesh.face_normals)[order][start],
+        mesh._cache['contact_facets'] = (np.split(tri, start[1:]), tri[start, 0], np.asarray(mesh.face_normals)[order][start],
                                    np.minimum.reduceat(tri.min(axis=1), start), np.maximum.reduceat(tri.max(axis=1), start))
-    return mesh.metadata['facets']
+    return mesh._cache['contact_facets']
 
 
 def _patch(parts, world, reach=PATCH_MM, taken=(), most=None, gap=0.0):
@@ -434,7 +455,11 @@ def _patch(parts, world, reach=PATCH_MM, taken=(), most=None, gap=0.0):
         return None
     lo, hi = tri.min(axis=1), tri.max(axis=1)
     facets, at, ups, flo, fhi = _facets(world)
-    f, k = shapely.STRtree(shapely.box(lo[:, 0], lo[:, 1], hi[:, 0], hi[:, 1])).query(shapely.box(flo[:, 0] - far, flo[:, 1] - far, fhi[:, 0] + far, fhi[:, 1] + far))
+    # The same world facets meet many different parts. Trimesh invalidates
+    # the per-mesh cache (including footprints) on a geometry change.
+    if world._cache['contact_tree'] is None:
+        world._cache['contact_tree'] = shapely.STRtree(shapely.box(flo[:, 0], flo[:, 1], fhi[:, 0], fhi[:, 1]))
+    k, f = world._cache['contact_tree'].query(shapely.box(lo[:, 0] - far, lo[:, 1] - far, hi[:, 0] + far, hi[:, 1] + far))
     facing = (lo[k, 2] <= fhi[f, 2] + far) & (hi[k, 2] >= flo[f, 2] - far) & (np.einsum('ij,ij->i', normals[k], ups[f]) < -0.5)
     f, k = f[facing], k[facing]
     off = np.einsum('ijk,ik->ij', tri[k] - at[f][:, None], ups[f]) - gap    # each corner's height over the facet, or over the tape on it
@@ -455,7 +480,14 @@ def _patch(parts, world, reach=PATCH_MM, taken=(), most=None, gap=0.0):
         cover = _shadow(lying[((lying.min(axis=1) <= own.max(axis=(0, 1))) & (lying.max(axis=1) >= own.min(axis=(0, 1))))[:, :2].all(axis=1)], reach)
         if cover is None:
             continue
-        cover = shapely.intersection(cover, _shadow(own, reach), grid_size=1e-5)
+        # The facet's own footprint depends only on its plane and clipping
+        # distance. The opposing shadows and any already claimed area still vary.
+        if world._cache['footprints'] is None:
+            world._cache['footprints'] = {}
+        footprints = world._cache['footprints']
+        if (q, reach) not in footprints:
+            footprints[q, reach] = _shadow(own, reach)
+        cover = shapely.intersection(cover, footprints[q, reach], grid_size=1e-5)
         for other in taken:
             same = other['normals'] @ up < -0.99
             hidden = _shadow((other['tri'][same] - zero) @ to.T, 2 * reach) if same.any() else None
@@ -638,7 +670,7 @@ def _align_vectors(src, dst):
 
 def _rigid_fit_ok(a, b, mirror=False):
     """Whether solid b aligns onto solid a under a proper rotation (mirror=False) or reflection (mirror=True)."""
-    import trimesh
+    from geometry import _Proximity
     pts_a, pts_b = a['local_pts'], b['local_pts']
     mesh_a, mesh_b = a['local_mesh'], b['local_mesh']
     if not len(pts_a) or not len(pts_b):
@@ -647,15 +679,17 @@ def _rigid_fit_ok(a, b, mirror=False):
     sign = np.diag([-1.0, 1.0, 1.0]) if mirror else np.eye(3)
     coarse_b = pts_b[::max(1, len(pts_b) // 48)]
 
+    near_a, near_b = _Proximity(mesh_a), _Proximity(mesh_b)
+
     def full_err(R):
         M = R @ sign
-        d1 = trimesh.proximity.closest_point(mesh_a, pts_b @ M.T)[1]
-        d2 = trimesh.proximity.closest_point(mesh_b, pts_a @ M)[1]
+        d1 = near_a.distances(pts_b @ M.T)
+        d2 = near_b.distances(pts_a @ M)
         return max(float(d1.max()), float(d2.max()))
 
     def coarse_err(R):
         M = R @ sign
-        return float(trimesh.proximity.closest_point(mesh_a, coarse_b @ M.T)[1].max())
+        return near_a.maximum(coarse_b @ M.T)
 
     m = a['moments']
     gap = 0.05 * max(m[2], 1.0)
@@ -750,7 +784,7 @@ def _bipartite_match(adj, n_right):
 
 def _overlap(a, b, part_mesh=None):
     """The volume two solids share and the maximum penetration depth (mm) of a into b (0, 0 where they only touch)."""
-    import trimesh
+    from geometry import fast_max_distance
     common = a.intersect(b)
     raw = [] if common is None else list(common) if isinstance(common, (list, tuple)) or hasattr(common, 'sort_by') else [common]
     pieces = [s for p in raw for s in _solids(p)]
@@ -774,7 +808,7 @@ def _overlap(a, b, part_mesh=None):
                 pts = np.concatenate(parts)
                 if len(pts) > 20_000:
                     pts = pts[np.linspace(0, len(pts) - 1, 20_000, dtype=int)]
-                depth = max(depth, float(trimesh.proximity.closest_point(part_mesh, pts)[1].max()))
+                depth = max(depth, fast_max_distance(part_mesh, pts))
     return inside, depth
 
 
@@ -891,17 +925,17 @@ def _hangs(pieces, held, standing, one=()):
                 touching[i].add(j); touching[j].add(i)
     faces, bears = {}, {}
 
-    def lies(j, i):
-        if (j, i) not in faces:
-            faces[j, i] = _lies(bodies[j], bodies[i])
-        return faces[j, i]
+    def lies(j, i, reach=TOUCH_MM):
+        if (j, i, reach) not in faces:
+            faces[j, i, reach] = _lies(bodies[j], bodies[i], reach)
+        return faces[j, i, reach]
 
     def how(i, j):
         """How body i carries j by itself: 'rests' where j lies on top of it, 'grips' where one fits closely round the other."""
         if (i, j) not in bears:
             p = lies(j, i)
             bears[i, j] = None if p is None else 'rests' if p['areas'][p['normals'][:, 2] < -0.5].sum() >= FACE_MM2 else \
-                'grips' if _grips(p) and _grips(_lies(bodies[j], bodies[i], PATCH_MM)) else None
+                'grips' if _grips(p) and _grips(lies(j, i, PATCH_MM)) else None
         return bears[i, j]
     joined = lambda i, j: (min(i, j), max(i, j)) in one or lies(max(i, j), min(i, j)) is not None
 
@@ -932,7 +966,7 @@ def _hangs(pieces, held, standing, one=()):
         else:
             sites = {}
             for i in rests:
-                p = _lies(bodies[j], bodies[i], PATCH_MM)
+                p = lies(j, i, PATCH_MM)
                 up = None if p is None else p['normals'][:, 2] < -0.5
                 if up is not None and p['areas'][up].sum() >= FACE_MM2:
                     sites[i] = p['tri'][up][:, :, :2].reshape(-1, 2)
@@ -1076,16 +1110,20 @@ def _closed(body):
 def _on_surface(points, body):
     """Whether every one of the points lies on a body's surface, within EXACT_MM: screened on a fine mesh, whose facets
     may stand a few hundredths off a curved face, and measured on the exact faces where the screen cannot say."""
-    import trimesh
+    from geometry import _Proximity
     from build123d import Compound, Vertex
-    unsure = []
-    for some in (points[k:k + 256] for k in range(0, len(points), 256)):       # in batches: the screen's memory grows with them
-        off = trimesh.proximity.closest_point(_fine(body), some)[1]
-        unsure += some[off > EXACT_MM].tolist()
-        if (off > EXACT_MM + _fine(body).metadata['off']).any() or len(unsure) > 500:
-            return False
-    skin = Compound(body['solid'].faces()) if unsure else None      # a solid has no distance inside it
-    return all(skin.distance_to(Vertex(*q)) <= EXACT_MM for q in unsure)
+    if 'proximity' not in body:
+        body['proximity'] = _Proximity(_fine(body))
+    near = body['proximity']
+    unsure = points[near.outside(points, EXACT_MM)]
+    if len(unsure) > 500 or near.outside(unsure, EXACT_MM + _fine(body).metadata['off']).any():
+        return False
+    if not len(unsure):
+        return True
+    # Keep the same face compound loaded in OCCT for all the vertex distances.
+    # A solid would return zero for an interior point.
+    skin = Compound(body['solid'].faces())
+    return all(d <= EXACT_MM for d in skin.distances(*(Vertex(*q) for q in unsure)))
 
 
 def _turns(a, b, mirror):
@@ -1402,7 +1440,7 @@ def _materials(project):
     return {f: (said[f - 1].strip()[:64], _filament(said[f - 1])) if fine else (None, None) for f in used}
 
 
-def _reconcile_parts_with_model(manifest, parts_step, built):
+def _reconcile_parts_with_model(manifest, parts_step, built, sources, run):
     """Verify parts.step matches the combined model.step (built) B-rep so substituting both parts.step and part STLs
     (or splitting a solid by a thin gap) cannot pass verification while model.step stays unchanged."""
     objects = manifest.get('objects')
@@ -1425,9 +1463,9 @@ def _reconcile_parts_with_model(manifest, parts_step, built):
         if not obj_solids or not part_solids:
             return f'{obj_name} has no solids in model.step or parts.step'
         # Overall bounding box of the object's parts must match the object in model.step.
-        ob = obj_body.bounding_box()
+        ob = run.bounds(obj_body)
         o_min, o_max = np.array(tuple(ob.min), float), np.array(tuple(ob.max), float)
-        p_bbs = [ps.bounding_box() for ps in part_shapes]
+        p_bbs = [run.bounds(ps) for ps in part_shapes]
         p_min = np.min([tuple(bb.min) for bb in p_bbs], axis=0)
         p_max = np.max([tuple(bb.max) for bb in p_bbs], axis=0)
         if float(np.max(np.abs(p_min - o_min))) > 0.2 or float(np.max(np.abs(p_max - o_max))) > 0.2:
@@ -1450,7 +1488,9 @@ def _reconcile_parts_with_model(manifest, parts_step, built):
             for idx_o, ex_o in enumerate(remaining):
                 ov = float(ex_o['solid'].volume)
                 if (abs(pv - ov) <= max(1e-2, 1e-4 * ov)
-                        and _same_solid(ex_p, ex_o)
+                        # No rotation search is needed for coincident, single fused solids.
+                        and _matching_properties(ex_p, ex_o)
+                        and (np.array_equal(ex_p['com'], ex_o['com']) or _same_solid(ex_p, ex_o))
                         and _on_surface(ex_p['points'], ex_o)
                         and _on_surface(ex_o['points'], ex_p)):
                     matched = idx_o
@@ -1458,10 +1498,14 @@ def _reconcile_parts_with_model(manifest, parts_step, built):
             if matched is None:
                 return f'parts.step geometry for {obj_name} does not match model.step'
             remaining.pop(matched)
+            # A single, unfused part is exactly the same parts.step solid used
+            # below for the STL checks. Retain its edge samples and fine mesh.
+            if len(part_shapes) == len(part_solids) == 1:
+                sources[idx] = ex_p
     return None
 
 
-def _verify_project_part_stls(base, parts_step=None, built=None):
+def _verify_project_part_stls(base, parts_step=None, built=None, run=None):
     """Hash every printable part STL referenced by <base>.project.json (symlink-free, bounded), reconcile parts.step
     against model.step (built), and verify each exported part STL is a watertight, consistently wound, manifold,
     positive-volume mesh matching its B-rep solid so mutations in use() invalidate design evidence."""
@@ -1477,10 +1521,12 @@ def _verify_project_part_stls(base, parts_step=None, built=None):
         if os.path.lexists(parts_step_file):
             from build123d import import_step
             parts_step = import_step(str(_safe_path(parts_step_file, root))).children
+    sources = {}
+    run = run or _Inspection()
     if built is not None and isinstance(manifest.get('objects'), list):
         if parts_step is None:
             return {}, 'parts.step is missing for this solid 3MF project'
-        reconcile_err = _reconcile_parts_with_model(manifest, parts_step, built)
+        reconcile_err = _reconcile_parts_with_model(manifest, parts_step, built, sources, run)
         if reconcile_err:
             return {}, reconcile_err
     entries = []
@@ -1532,14 +1578,17 @@ def _verify_project_part_stls(base, parts_step=None, built=None):
                 expected_shells = sum(len(s.shells()) for s in expected_solids)
                 if pos_comps != len(expected_solids) or len(stl_comps) != expected_shells:
                     return {}, f'{fname} ({label}) has {pos_comps} connected mesh component(s) ({len(stl_comps)} shell(s)), expected {len(expected_solids)} solid(s) ({expected_shells} shell(s)) from build()'
-                bb = parts_step[idx].bounding_box()
+                bb = run.bounds(parts_step[idx])
                 s_bounds = np.array([tuple(bb.min), tuple(bb.max)], float)
                 if float(np.max(np.abs(clean.bounds - s_bounds))) > 0.2:
                     return {}, f'{fname} ({label}) bounds do not match build()'
                 s_vol = sum(float(s.volume) for s in solids)
                 if abs(float(clean.volume) - s_vol) > max(0.2, 0.005 * s_vol):
                     return {}, f'{fname} ({label}) volume does not match build()'
-                src = _exact(solids[0]) if len(solids) == 1 else {'solid': parts_step[idx], 'points': np.concatenate([_exact(s)['points'] for s in solids])}
+                if len(solids) == 1:
+                    src = sources.pop(idx, None) or _exact(solids[0])
+                else:
+                    src = {'solid': parts_step[idx], 'points': np.concatenate([_exact(s)['points'] for s in solids])}
                 # Check vertices at EXACT_MM against the B-rep, face centres within curved chord tolerance (0.3 mm),
                 # and exact B-rep corners/edge points against the STL within 0.15 mm.
                 sample_v = verts if len(verts) <= 2000 else verts[np.linspace(0, len(verts) - 1, 2000, dtype=int)]
@@ -1547,15 +1596,11 @@ def _verify_project_part_stls(base, parts_step=None, built=None):
                     return {}, f'{fname} ({label}) mesh surface does not match build()'
                 centers = clean.triangles_center
                 sample_c = centers if len(centers) <= 2000 else centers[np.linspace(0, len(centers) - 1, 2000, dtype=int)]
-                fine_mesh = _fine(src)
-                for start in range(0, len(sample_c), 256):
-                    c_off = trimesh.proximity.closest_point(fine_mesh, sample_c[start:start + 256])[1]
-                    if not np.isfinite(c_off).all() or np.any(c_off > 0.3):
-                        return {}, f'{fname} ({label}) mesh face centres leave build() surface'
-                for start in range(0, len(src['points']), 256):
-                    dist = trimesh.proximity.closest_point(clean, src['points'][start:start + 256])[1]
-                    if not np.isfinite(dist).all() or np.any(dist > 0.15):
-                        return {}, f'{fname} ({label}) mesh misses part of build()'
+                from geometry import _Proximity
+                if src['proximity'].outside(sample_c, 0.3).any():
+                    return {}, f'{fname} ({label}) mesh face centres leave build() surface'
+                if _Proximity(clean).outside(src['points'], 0.15).any():
+                    return {}, f'{fname} ({label}) mesh misses part of build()'
             except Exception as e:
                 return {}, f'{fname} ({label}) could not be verified against build(): {type(e).__name__}: {e}'[:250]
     return hashes, None
@@ -1762,7 +1807,7 @@ def _named(found, places, made, pieces, kind_of, labels):
     return out
 
 
-def _as_printed(part, pieces):
+def _as_printed(part, pieces, run):
     """use()'s part bodies, [(label, solid)], as the pieces a 3MF project prints: ([(object, solid, what it weighs, or None
     where the project does not say what it prints in)], None), or (bodies, what is wrong). use() may show
     an object's parts one by one, some of them fused, or as one body, and separate objects may touch in it, so the
@@ -1780,7 +1825,8 @@ def _as_printed(part, pieces):
     weigh = lambda bodies: sum(volume[i] for i in bodies)
     fits = lambda bodies: [k for k, q in enumerate(kinds) if q['volume'] - _slack(q['volume']) <= weigh(bodies) <= q['most'] + _slack(q['volume'])]
     most = max(q['most'] + _slack(q['volume']) for q in kinds)
-    lo, hi = (np.array([tuple(getattr(s.bounding_box(), end)) for s in solids], float) for end in ('min', 'max'))
+    boxes = [run.bounds(s, optimal=False) for s in solids]
+    lo, hi = (np.array([tuple(getattr(box, end)) for box in boxes], float) for end in ('min', 'max'))
     # Which bodies may touch, on fine meshes: a near miss only costs a try, the fuse decides.
     touch, closed = [set() for _ in solids], {}
     def manifold(i):
@@ -2112,7 +2158,7 @@ def _pivot(contacts):
     return middle + np.linalg.pinv(A, rcond=0.01, hermitian=True) @ b
 
 
-def evaluate(use_step, compiled, built=None, pieces=None, evidence=None):
+def evaluate(use_step, compiled, built=None, pieces=None, evidence=None, run=None):
     """Each requirement's status on the use() assembly, the computed loads at the mounts, and what blocks ready. The part
     in use() is held to built, the signature() of build()'s shape, or to pieces, what build()'s 3MF project prints."""
     from build123d import Compound, import_step, CenterOf
@@ -2130,7 +2176,8 @@ def evaluate(use_step, compiled, built=None, pieces=None, evidence=None):
             results.append({'requirement': 'use', 'status': 'not_modelled', 'says': 'no use(): the loads cannot be computed',
                             'fix': 'Define use() beside build(): return Compound(children=[...]) of the part as it is used (Z up, gravity -Z) with each held object as held:<name> and each surface it meets as world:<name>, touching where they really touch, so the loads can be computed'})
         return results, loads, notes
-    shape = import_step(str(use_step))
+    run = run or _Inspection()
+    shape = run.shape = import_step(str(use_step))
     kids = list(shape.children) if isinstance(shape, Compound) else []
     role = lambda c: (c.label or '').split(':', 1)
     held = {role(c)[1]: c for c in kids if role(c)[0] == 'held' and len(role(c)) == 2}
@@ -2144,23 +2191,23 @@ def evaluate(use_step, compiled, built=None, pieces=None, evidence=None):
     seen_motion, part, part_motion_names = set(), [], []
     for k, c in enumerate(kids, 1):
         label = called(c, k)
-        if label.startswith('screen:') or not c.solids():
+        if label.startswith('screen:') or not run.children(c):
             continue
         mname, again = label, 2
         while mname in seen_motion:
             mname, again = f'{label} ({again})', again + 1
         seen_motion.add(mname)
         if role(c)[0] not in ('held', 'world', 'hardware', 'screen'):
-            for s in c.solids():
+            for s in run.children(c):
                 part.append((label, s))
                 part_motion_names.append(mname)
     if not kids:
-        for s in shape.solids():
+        for s in run.children(shape):
             part.append(('the part', s))
             part_motion_names.append(called(shape, 1))
     fused_groups = []
     if part and pieces is not None:
-        printed_part, wrong = _as_printed(part, pieces)
+        printed_part, wrong = _as_printed(part, pieces, run)
         for q in printed_part:
             obj_name, idxs = q[0], q[3]
             members = list(dict.fromkeys(part_motion_names[idx] for idx in idxs))
@@ -2190,9 +2237,11 @@ def evaluate(use_step, compiled, built=None, pieces=None, evidence=None):
                             'fix': f'Build the part in use() from the parts build() adds to project_3mf(), each object\'s parts fused into one body {wrong[1]}: {wrong[0]}, so nothing checked in use() is the part that prints'})
     labels = [name for name, _ in part]
     bodies = [_body(name if labels.count(name) == 1 else f'{name} ({labels[:k + 1].count(name)})', s) for k, (name, s) in enumerate(part)]
+    for body in bodies:
+        run.remember(body)
     part = [s for _, s in part]
     part_shape = Compound(children=part) if len(part) > 1 else part[0]
-    part_mesh = _mesh(part_shape)
+    part_mesh = bodies[0]['mesh'] if len(bodies) == 1 else _mesh(part_shape)
     vol = sum(s.volume for s in part)
     build_volume = built['volume'] if built else None
     if build_volume and abs(vol - build_volume) > SAME_SHAPE * build_volume + 1.0:
@@ -2272,7 +2321,7 @@ def evaluate(use_step, compiled, built=None, pieces=None, evidence=None):
     bought = []                         # each solid of the hardware use() shows, with its share of the mass
     for h in compiled['hardware']:
         name, some = h['body'], shown['hardware'].get(_plain(h['body']), [])
-        solids = [s for c in some for s in c.solids()]
+        solids = [s for c in some for s in run.children(c)]
         if not solids:
             results.append({'requirement': f'hardware {name}', 'status': 'not_modelled', 'says': f'use() has no hardware:{name} body',
                             'fix': f'Model the {name} at its real size where it sits, as hardware:{name} in use(), or take it off PURPOSE["hardware"]'})
@@ -2280,6 +2329,7 @@ def evaluate(use_step, compiled, built=None, pieces=None, evidence=None):
         cm3 = sum(float(s.volume) for s in solids) / 1000.0
         for s in solids:
             thing = _body(name, s)
+            run.remember(thing)
             bought.append({**thing, 'label': f'hardware:{name}', 'kind': 'hardware', 'mass': float(h['mass_g']) * float(s.volume) / 1000.0 / cm3,
                            'com': np.array(list(s.center(CenterOf.MASS)), float)})
         sized(f'hardware {name}', f'hardware:{name}', name, h['mass_g'], cm3, HARDWARE_DENSITY)
@@ -2320,9 +2370,10 @@ def evaluate(use_step, compiled, built=None, pieces=None, evidence=None):
         sized(f'held {h["body"]}', f'held:{h["body"]}', h['body'], h['mass_g'], float(body.volume) / 1000.0, HELD_DENSITY)
         ways, unsure, com = _held_face(body, part_com)
         thing = {**_body(h['body'], body), 'label': f'held:{h["body"]}', 'kind': 'held', 'mass': float(h['mass_g']), 'com': com, 'at': com, 'ways': ways, 'unsure': unsure, 'screen': None}
+        run.remember(thing)
         plates = shown['screen'].pop(_plain(h['body']), [])
         if plates:
-            plates = [s for c in plates for s in c.solids()]
+            plates = [s for c in plates for s in run.children(c)]
             screen, wrong = _screen(plates, thing) if plates else (None, 'it is not a solid')
             results.append({'requirement': f'screen of {h["body"]}', 'status': 'fail' if wrong else 'pass',
                             'says': f'screen:{h["body"]} is not its touch area: {wrong}' if wrong else f'{screen["area"]:.0f} mm^2 of held:{h["body"]} is touched, {100 * screen["share"]:.0f}% of its face',
@@ -2679,7 +2730,7 @@ def evaluate(use_step, compiled, built=None, pieces=None, evidence=None):
     return results, loads, notes
 
 
-def inspect_purpose(request, built=None):
+def inspect_purpose(request, built=None, run=None):
     """The purpose block of a solid result, or None where applies() says there is nothing to hold the run to."""
     base = Path(request['output']) / request['name']
     project = os.path.lexists(str(base) + '.project.json')
@@ -2706,6 +2757,7 @@ def inspect_purpose(request, built=None):
         why = 'Correct the purpose declaration: ' + str(e)[:300]
         return {'declared': True, 'requirements': [{'requirement': 'purpose', 'status': 'not_modelled', 'says': why, 'fix': why}],
                 'loads': [], 'not_checked': [], 'blocked': [why], 'ready': False}
+    run = run or _Inspection()
     materials, parts_step = None, None
     try:
         use_step = Path(str(base) + '.use.step')
@@ -2714,7 +2766,7 @@ def inspect_purpose(request, built=None):
             printed, parts_step = _pieces(built, base, materials)
         else:
             printed = None
-        results, loads, notes = evaluate(use_step, compiled, None if project or built is None else {**signature(built), 'shape': built}, printed, evidence)
+        results, loads, notes = evaluate(use_step, compiled, None if project or built is None else {**signature(built), 'shape': built}, printed, evidence, run)
     except Exception as e:   # a measurement that failed proves nothing: reported, and it blocks ready
         loads, notes = [], []
         results = [{'requirement': n, 'status': 'fail' if pr else 'pass', 'says': pr or 'stated'} for n, pr in compiled['requirements']]
@@ -2722,7 +2774,7 @@ def inspect_purpose(request, built=None):
                         'fix': 'Return use() as a Compound of closed solids labelled with the part, held:<name> and world:<name>; the engine could not measure it as returned'})
     if project:
         try:
-            stl_hashes, stl_err = _verify_project_part_stls(base, parts_step, built=built)
+            stl_hashes, stl_err = _verify_project_part_stls(base, parts_step, built=built, run=run)
         except Exception as e:
             stl_hashes, stl_err = {}, f'project sidecar validation failed: {type(e).__name__}: {e}'[:250]
         if stl_err:
@@ -2743,7 +2795,7 @@ def inspect_purpose(request, built=None):
         compiled['material'] = said or compiled['material']
     if 'structural' in p:
         from structural_binding import inspect_structural
-        row, evidence['structural'] = inspect_structural(p['structural'], base, built, project, p.get('material'), compiled['holds'])
+        row, evidence['structural'] = inspect_structural(p['structural'], base, built, project, p.get('material'), compiled['holds'], run)
         results.append(row)
     # Each entry is an instruction the designer can act on, as a sentence: cad_run's next quotes the first ones.
     blocked = [(lambda t: t if t.endswith('.') else t + '.')(r.get('fix') or f'{r["requirement"]}: {r["says"]}') for r in results if r['status'] != 'pass']

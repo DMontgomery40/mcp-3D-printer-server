@@ -20,6 +20,47 @@ const runtime = {
   timeout: 300000,
 };
 
+test("a bearing transition is located to four millionths of a millimetre from either direction", runtime, () => {
+  const result = spawnSync(python, ["-I", "-B", "-c", `
+import sys
+sys.path.insert(0, sys.argv[1])
+from motion import _engagement_edge
+for direction in (1, -1):
+    boundary = direction * 0.047123
+    got = _engagement_edge(lambda s: direction * (s - boundary) >= 0, 0, direction * 0.125)
+    assert abs(got - boundary) < 0.000004, (got, boundary)
+`, path.resolve(path.dirname(check), "../src/cad")], { encoding: "utf8", timeout: 60000 });
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test("near-threshold pin engagement uses distinct ray samples throughout refinement", runtime, () => {
+  const result = spawnSync(python, ["-I", "-B", "-c", `
+import sys
+sys.path.insert(0, sys.argv[1])
+import motion
+import numpy as np
+from types import SimpleNamespace as Obj
+
+# An ideal pin shoulder inside a single sampling span. At the two ends the
+# measurement excludes epsilon (0.001 mm), and the decision allows 0.0001 mm.
+edge = 0.047123
+axis = np.array([0., 0., 1.])
+motion._cylinder_intervals = lambda *args: (np.zeros(3), axis, 1., [(0., 0.2)])
+move = Obj(matrix=lambda *args: np.eye(4))
+verts = np.array([[0, 0, 0], [0, 0, 0.2]])
+pin = Obj(name='pin', move=move, verts=verts, solid=Obj(
+    ray_cast=lambda a,b: [Obj(distance=0.05)] if a[2] >= edge else []))
+bore = Obj(name='bore', move=move, verts=verts, solid=Obj(
+    ray_cast=lambda a,b: [Obj(normal=-np.array(a[:2] + [0.]))]))
+pair = Obj(a=pin, b=bore, run=Obj(parts=1, tick=lambda: None, pose=lambda *args: {}), travel=lambda i: 0.)
+for delta, expected in [(-0.000003, 'pass'), (0.000003, 'fail')]:
+    spec = {'least_mm': 0.2 - edge - 0.001 + 0.0001 + delta}
+    got, _ = motion._engaged(pair, pin, spec, np.eye(3))
+    assert got['status'] == expected, got
+`, path.resolve(path.dirname(check), "../src/cad")], { encoding: "utf8", timeout: 60000 });
+  assert.equal(result.status, 0, result.stderr);
+});
+
 // Three processes at once, each starting the CAD kernel only once.
 const groups = [
   ["insertion", "insertion_blocked", "thin_vane", "swallowed", "coarse_sphere", "rail_wraps", "rail_open", "roles", "bounded", "declarations"],

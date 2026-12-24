@@ -30,6 +30,30 @@ test("CAD engine exposes a read-only status before setup without starting Python
   assert.equal(status.platform, "darwin");
 });
 
+test("inspection waits on a private pipe and a rejected build never releases it", async () => {
+  const { runCadProcess } = await import("../dist/cad/process.js");
+  const inspect = (exportsReady, signal) => runCadProcess(process.execPath, [
+    "-e", `if (process.env.CAD_WAIT_FOR_EXPORTS !== "1") process.exit(2);
+           process.stdin.pipe(process.stdout);`,
+  ], { env: {}, timeoutMs: 10000, exportsReady, signal });
+  const ready = Promise.withResolvers();
+  const child = inspect(ready.promise);
+  ready.resolve();
+  assert.equal((await child).stdout, "inspect\n");
+
+  const failed = Promise.withResolvers();
+  const waiting = inspect(failed.promise);
+  failed.reject(new Error("unsafe export"));
+  await assert.rejects(waiting, /build failed before inspection/);
+
+  const cancelled = Promise.withResolvers();
+  const controller = new AbortController();
+  const blocked = inspect(cancelled.promise, controller.signal);
+  controller.abort();
+  await assert.rejects(blocked, /operation cancelled/);
+  cancelled.resolve(); // Late export completion cannot revive the closed worker.
+});
+
 test("CAD subprocess deadlines kill descendants and do not replay execution", async () => {
   const { runCadProcess } = await import("../dist/cad/process.js");
   await assert.rejects(

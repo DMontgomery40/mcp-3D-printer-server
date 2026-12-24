@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.2.107] – 2026-12-24
+
+- Accelerate CAD inspection, motion, structural FEA, and rendering in `cad_run` while improving numerical precision (`#917`):
+  - Overlap confined inspection worker startup with `build()` via a private host-controlled stdin gate (`src/cad/process.ts`, `src/cad/worker.py`, `src/cad-engine.ts`) with full dual-worker settlement on exit, failure, timeout, or abort.
+  - Replace repeated `trimesh.proximity.closest_point` calls with exact float64 Ericson §5.1.5 point-to-triangle distance and two-tier sorted-AABB proximity (`src/cad/geometry.py`), fixing degenerate/rotated-collinear triangles, removing stale sub-floor vertex upper-bound shortcuts in pose ranking (`spring_grip_mount` `Bridge/Foot` `0.022 → 0.009 mm` and `Cap/Foot` `0.022 → 0.010 mm` verified within `8.7e-19 mm` of Trimesh), and using graph connected-component counting and concurrent byte-identical PNG rendering.
+  - Reuse enumerated `use.step` solids, body meshes, reach-aware contact footprints, per-inspection bounding boxes, facet `STRtree` spatial indexes, and batched OCCT surface-distance checks in `src/cad/purpose.py` and `src/cad/structural_binding.py`.
+  - Add conservative transformed-AABB collision screening, deduplicated sampled edge midpoints, closed-form 2×2 Jacobian normal equations with `lstsq` fallback, and 32× finer bearing-transition localization (14 bisections with unrounded cache keys) in `src/cad/motion.py`.
+  - Add closed-form degree 0–4 Legendre basis/integrals, transposed LAPACK `dtrtri` block inversion, `_Level` sparsity reuse, and bounded parallel row-striped BSR solves in `src/cad/structural.py` (preserving all 12 eigenvalue iterations and cutting `tests/cad-structural.test.mjs` wall time by ~30%).
+- Validation ran sequential idle-host benchmarks (`1.253×` combined speedup across `spring_grip_mount`, `spring_grip_gauge`, and `axial_bar`, 27/27 byte-identical PNGs, 15/15 STL and 2/2 3MF SHA-256 parity), `tests/cad-engine.test.mjs`, `tests/cad-lifecycle.test.mjs`, `tests/cad-purpose.test.mjs`, `tests/cad-motion.test.mjs`, `tests/cad-structural.test.mjs`, and `npm test`; no physical print was started.
+
 ## [1.2.106] – 2026-12-24
 
 - Add optional `match` input (`material`, `finish`, `vendor`, `opacity`, `basePreset`) and `matchedMaterial` / `matchedPreset` outputs to `counterpart_filament_presets` (`matchFilamentPreset`, `parseFilamentPresetMatch`) across Bambu Studio, OrcaSlicer, PrusaSlicer, and Slic3r catalogs so slicer-aware filament preset matching for spool label scanning lives in the MCP rather than the client app.

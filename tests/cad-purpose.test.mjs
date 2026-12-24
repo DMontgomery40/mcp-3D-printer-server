@@ -22,6 +22,70 @@ const runtime = {
   timeout: 300000,
 };
 
+test("contact on a curved strip clips the facet footprint separately for each reach", runtime, () => {
+  const result = spawnSync(python, ["-I", "-B", "-c", `
+import sys
+sys.path.insert(0, sys.argv[1])
+import numpy as np
+import trimesh
+from purpose import _patch
+# tangent strip at x=0..1, then adjacent faces differ by less than 1e-5 rad.
+x = np.r_[-1., np.arange(1.,401.)]
+z = 4.5e-6 * np.maximum(x-1,0) * x
+v = [[a,b,c] for a,h in zip(x,z) for b,c in [(0,h),(1,h),(1,-1),(0,-1)]]
+f = [[0,1,2],[0,2,3]]
+for i in range(0,len(v)-4,4):
+    for j in range(4):
+        a,b = i+j,i+(j+1)%4
+        f.extend([[a,a+4,b],[b,a+4,b+4]])
+n = len(v)-4
+f.extend([[n,n+2,n+1],[n,n+3,n+2]])
+surface = trimesh.Trimesh(v,f,process=False)
+part = trimesh.creation.box([401,1,1]).apply_translation([199.5,0.5,0.5])
+assert surface.is_volume and part.is_volume
+for reach, expected in [(0.05, 106.91005), (0.2, 212.31859), (0.5, 334.83350), (0.05, 106.91005)]:
+    area = _patch([part], surface, reach)['area']
+    assert abs(area - expected) < 1e-6, (reach, area)
+`, path.dirname(worker)], { encoding: "utf8", timeout: 60000 });
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test("exact mesh proximity handles degenerate faces, transforms and sub-tolerance pose ranking", runtime, () => {
+  const result = spawnSync(python, ["-I", "-B", "-c", `
+import sys
+sys.path.insert(0, sys.argv[1])
+import numpy as np
+import trimesh
+from geometry import _tri_dist_sq, fast_closest_distance, fast_max_distance
+
+a, b, c = [0,0,0], [1,0,0], [2,0,0]
+dist = _tri_dist_sq([[a,a,b],[a,b,c],[a,a,a]], [[0.5,0.1,0]] * 3)
+np.testing.assert_allclose(dist, [0.01, 0.01, 0.26], atol=1e-15)
+rng_rot = np.random.default_rng(917)
+base_tri = np.array([[0., 0., 0.], [10., 0., 0.], [20., 0., 0.]])
+base_pt = np.array([10., 0.1, 0.])
+rot_tris, rot_pts = [], []
+for _ in range(200):
+    q, _ = np.linalg.qr(rng_rot.normal(size=(3, 3)))
+    shift = rng_rot.uniform(-50., 50., 3)
+    rot_tris.append(base_tri @ q.T + shift)
+    rot_pts.append(base_pt @ q.T + shift)
+np.testing.assert_allclose(_tri_dist_sq(rot_tris, rot_pts), 0.01, rtol=0, atol=1e-12)
+cube = trimesh.creation.box([2,2,2])
+assert fast_closest_distance(cube, [[0,0,0]])[0] == 1.
+cube.apply_translation([5,0,0])
+assert fast_closest_distance(cube, [[0,0,0]])[0] == 4.
+pts = [[3.99,1,1],[3.985,0,0]]
+assert abs(fast_max_distance(cube, pts, floor=0.020) - 0.015) < 1e-14
+sphere = trimesh.creation.icosphere(subdivisions=2)
+points = np.random.default_rng(917).uniform(-1.5, 1.5, (300,3))
+ref = trimesh.proximity.closest_point_naive(sphere, points)[1]
+np.testing.assert_allclose(fast_closest_distance(sphere, points), ref, rtol=0, atol=1e-12)
+assert abs(fast_max_distance(sphere, points) - max(ref)) < 1e-12
+`, path.dirname(worker)], { encoding: "utf8", timeout: 60000 });
+  assert.equal(result.status, 0, result.stderr);
+});
+
 function inspect(fixture, mode = "solid", extra = {}, parameters = {}, edit = undefined, afterBuild = undefined) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cad-purpose-"));
   try {

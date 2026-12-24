@@ -300,3 +300,31 @@ test("cancelled queued calls remove their tickets and are never dispatched", asy
   await first;
   assert.equal(f.calls.filter((c) => c.args.includes("build")).length, 1);
 });
+
+test("a failed build holds the operation lock until the gated inspector closes", { timeout: 10000 }, async (t) => {
+  const { engine, root } = await fixture(t);
+  const draining = Promise.withResolvers();
+  const closed = Promise.withResolvers();
+  const run = engine.system.run;
+  engine.system.run = async (file, args, options) => {
+    if (args.includes("build")) throw new Error("bad design");
+    if (!args.includes("inspect")) return run(file, args, options);
+    await assert.rejects(options.exportsReady, /bad design/);
+    draining.resolve();
+    await closed.promise;
+    throw new Error("inspector stopped");
+  };
+  const result = assert.rejects(
+    engine.run({ script: source, output_dir: root, name: "failed" }),
+    /bad design/,
+  );
+  await draining.promise;
+  const lock = path.join(engine.dataDir, "operation.lock");
+  try {
+    await fs.access(lock);
+  } finally {
+    closed.resolve();
+  }
+  await result;
+  await assert.rejects(fs.access(lock), { code: "ENOENT" });
+});
