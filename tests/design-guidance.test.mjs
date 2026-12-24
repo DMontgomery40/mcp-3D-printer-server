@@ -6,22 +6,56 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { StdioClientTransport } from "./support/stdio.mjs";
-import { DESIGN_PROMPTS, FDM_SLICING_PROMPT, slicingGuidance, FDM_AFTER_SLICE, FDM_ASSEMBLY, FDM_CAPABILITY_GUIDANCE, FDM_CAPABILITY_URI, FDM_FIT_GUIDANCE, FDM_FIT_URI, FDM_FLEXURES, FDM_CORE, FDM_MULTICOLOR } from "../dist/design-guidance.js";
+import {
+  GENERIC_ZERO_PRINTER_OPTIONS,
+  DESIGN_PROMPTS,
+  FDM_SLICING_PROMPT,
+  slicingGuidance,
+  FDM_AFTER_SLICE,
+  FDM_ASSEMBLY,
+  FDM_CAPABILITY_GUIDANCE,
+  FDM_CAPABILITY_URI,
+  FDM_FIT_GUIDANCE,
+  FDM_FIT_URI,
+  FDM_FLEXURES,
+  FDM_CORE,
+  FDM_MULTICOLOR,
+  fdmCoreForPrinter,
+  fdmMulticolorForPrinter,
+  fdmFlexuresForPrinter,
+  designPromptText,
+  designGuidance,
+} from "../dist/design-guidance.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-async function server(t, env = {}) {
+const CLEAN_PRINTER_ENV = {
+  PRINTER_HOST: "",
+  PRINTER_TYPE: "",
+  BAMBU_SERIAL: "",
+  BAMBU_MODEL: "",
+  SLICER_TYPE: "",
+  PRINTERS: "",
+  BAMBU_PRINTERS: "",
+};
+
+async function server(t, env = {}, { elicitation } = {}) {
   const directory = trackedMkdtempSync(path.join(os.tmpdir(), "design-guidance-"));
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [path.join(root, "dist/index.js")],
     cwd: directory,
-    env: { ...process.env, MCP_TRANSPORT: "stdio", BAMBU_MODEL: "p1s", PRINTER_HOST: "127.0.0.1", BAMBU_SERIAL: "01PTESTSERIAL", BAMBU_TOKEN: "printer-secret-never-returned", ...env },
+    env: { ...process.env, ...CLEAN_PRINTER_ENV, MCP_TRANSPORT: "stdio", BAMBU_MODEL: "p1s", PRINTER_HOST: "127.0.0.1", BAMBU_SERIAL: "01PTESTSERIAL", BAMBU_TOKEN: "printer-secret-never-returned", ...env },
     stderr: "pipe",
   });
   transport.stderr?.on("data", () => {});
-  const client = new Client({ name: "design-guidance-tests-generic", version: "1" });
+  const client = new Client(
+    { name: "design-guidance-tests-generic", version: "1" },
+    elicitation ? { capabilities: { elicitation: { form: {} } } } : undefined,
+  );
+  if (elicitation) client.setRequestHandler(ElicitRequestSchema, elicitation);
   t.after(async () => { await client.close(); fs.rmSync(directory, { recursive: true, force: true }); });
   await client.connect(transport);
   return client;
@@ -33,7 +67,15 @@ test("the FDM design guidance is served as MCP prompts, a resource and the serve
 
   const { prompts } = await client.listPrompts();
   assert.deepEqual(prompts.map(prompt => prompt.name), ["cad_design", "fdm_design", "fdm_fit", "fdm_flexures", "fdm_multicolor", "fdm_assembly", "fdm_after_slice", "fdm_slicing"]);
-  for (const [name, text] of [["fdm_design", FDM_CORE], ["fdm_fit", FDM_FIT_GUIDANCE], ["fdm_flexures", FDM_FLEXURES], ["fdm_multicolor", FDM_MULTICOLOR], ["fdm_assembly", FDM_ASSEMBLY], ["fdm_after_slice", FDM_AFTER_SLICE]]) {
+  const defaultCtx = { printerType: "octoprint", slicerType: "prusaslicer" };
+  for (const [name, text] of [
+    ["fdm_design", designPromptText("fdm_design", defaultCtx)],
+    ["fdm_fit", FDM_FIT_GUIDANCE],
+    ["fdm_flexures", designPromptText("fdm_flexures", defaultCtx)],
+    ["fdm_multicolor", designPromptText("fdm_multicolor", defaultCtx)],
+    ["fdm_assembly", FDM_ASSEMBLY],
+    ["fdm_after_slice", FDM_AFTER_SLICE],
+  ]) {
     const result = await client.getPrompt({ name });
     assert.equal(result.messages.length, 1, name);
     assert.deepEqual(result.messages[0], { role: "user", content: { type: "text", text } }, name);
@@ -136,7 +178,7 @@ test("the flexures guidance chooses strain by duty, keeps bending in-plane, and 
 test("fdm_slicing says how the configured slicer orients, makes supports and checks a slice", async t => {
   const bambu = await server(t, { PRINTER_TYPE: "bambu", SLICER_TYPE: "bambustudio" });
   const text = (await bambu.getPrompt({ name: "fdm_slicing" })).messages[0].content.text;
-  assert.equal(text, slicingGuidance("bambustudio", { supports: true, orient: true }));
+  assert.equal(text, slicingGuidance("bambustudio", { supports: true, orient: true }, { printerType: "bambu", bambuModel: "p1s", slicerType: "bambustudio" }));
   assert.match(text, /Its slicer is Bambu Studio\./);
   assert.match(text, /Bambu Studio's own auto-orient .* keeps overhang area low; it does not check cantilevers/);
   assert.match(text, /set enable_support on every slice_stl call/);
@@ -177,9 +219,12 @@ test("the guidance builds early and stops chasing a cosmetic slicer warning afte
 });
 // Beta 8's DAD replay (Nov 17): a copy in its photos' two colours went to a P1S with no AMS, 85 manual changes.
 test("the multicolour guidance makes a copy in one colour on a printer that can't feed its colours, and says why", () => {
-  assert.match(FDM_MULTICOLOR, /First check that the printer can feed the colours itself\. get_printer_filaments lists its AMS trays/);
+  const p1sMulticolor = fdmMulticolorForPrinter({ printerType: "bambu", bambuModel: "p1s" });
+  assert.match(p1sMulticolor, /First check that the printer can feed the colours itself\. get_printer_filaments lists its AMS trays/);
+  assert.match(p1sMulticolor, /make the design in one colour by default, even a copy of an object the photos show in several/);
+  assert.match(p1sMulticolor, /"Your printer has no AMS, so it's one colour; ask for two colours if you'll change filament by hand\."/);
+  assert.match(p1sMulticolor, /slice with manual_filament_changes: true and say how many times it stops/);
   assert.match(FDM_MULTICOLOR, /make the design in one colour by default, even a copy of an object the photos show in several/);
-  assert.match(FDM_MULTICOLOR, /"Your printer has no AMS, so it's one colour; ask for two colours if you'll change filament by hand\."/);
   assert.match(FDM_MULTICOLOR, /slice with manual_filament_changes: true and say how many times it stops/);
   assert.match(slicingGuidance("bambustudio", { supports: true, orient: true }), /- Colours: a slice in more colours than the printer can feed[^\n]*needs-more-filaments/);
 });
@@ -213,26 +258,121 @@ test("the configured design pass lists resolvable prompts and when to call desig
   }
 });
 
-test("design guidance explicitly allows H3C mixed AMS-3H and external TPU285 multi-material 3MF projects", () => {
-  assert.match(FDM_MULTICOLOR, /H3C.*AMS-3H.*external TPU285/i);
-  assert.match(FDM_MULTICOLOR, /multi-part \.3mf|project_3mf\(\)/i);
-  const slicing = slicingGuidance("bambustudio", { supports: true, orient: true });
-  assert.match(slicing, /H3C.*AMS-3H.*external TPU285/i);
+test("H3C guidance includes AMS-3H 9-dock, soft-TPU bypass dock rules, TPU285 2.85 mm, and PLA Palette CMYKW optical mixing", () => {
+  const h3cCtx = { printerType: "bambu", bambuModel: "h3c", slicerType: "bambustudio" };
+  const core = fdmCoreForPrinter(h3cCtx);
+  const multicolor = fdmMulticolorForPrinter(h3cCtx);
+  const flexures = fdmFlexuresForPrinter(h3cCtx);
+  const slicing = slicingGuidance("bambustudio", { supports: true, orient: true }, h3cCtx);
+
+  for (const text of [core, multicolor, slicing]) {
+    assert.match(text, /9-dock AMS-3H/i);
+    assert.match(text, /330×320×325 mm/);
+    assert.match(text, /65 °C/);
+    assert.match(text, /1\.75 mm TPU.*AMS-3H/i);
+    assert.match(text, /docks 2 and 4/i);
+    assert.match(text, /dock 6/i);
+    assert.match(text, /TPU285.*2\.85 mm TPU/i);
+    assert.match(text, /PLA Palette CMYKW/);
+    assert.match(text, /Use official mixing kit/);
+    assert.match(text, /180\+ colors/);
+  }
+  assert.match(multicolor, /multi-part \.3mf|project_3mf\(\)/i);
+  assert.match(flexures, /9-dock AMS-3H/i);
+  assert.match(flexures, /docks 2 and 4/i);
+  assert.match(flexures, /dock 6/i);
+  assert.match(flexures, /TPU285.*2\.85 mm TPU/i);
 });
 
-test("design guidance covers H3C AMS-3H 1.75 mm TPU routing, sparesOnHand library selection, and TDS TPU Shore physics", () => {
-  // H3C AMS-3H handles 1.75 mm TPU (85A/90A/95A and TPU for AMS); only TPU285 is 2.85 mm external.
-  for (const text of [FDM_MULTICOLOR, FDM_FLEXURES, slicingGuidance("bambustudio", { supports: true, orient: true })]) {
-    assert.match(text, /1\.75 mm TPU.*AMS-3H/i);
-    assert.match(text, /TPU285.*2\.85 mm TPU/i);
+test("A1 mini, P1S, and H2D guidance stay strictly scoped to their hardware capabilities", () => {
+  const a1MiniCtx = { printerType: "bambu", bambuModel: "a1mini", slicerType: "bambustudio" };
+  const a1MiniTexts = [
+    fdmCoreForPrinter(a1MiniCtx),
+    fdmMulticolorForPrinter(a1MiniCtx),
+    fdmFlexuresForPrinter(a1MiniCtx),
+    slicingGuidance("bambustudio", { supports: true, orient: true }, a1MiniCtx),
+  ];
+  assert.match(a1MiniTexts[0], /180×180×180 mm/);
+  assert.match(a1MiniTexts[0], /open-frame/i);
+  assert.match(a1MiniTexts[0], /AMS lite/i);
+  for (const text of a1MiniTexts) {
+    assert.doesNotMatch(text, /AMS-3H|TPU285|CMYKW|H3C|H2D|dual[- ]nozzle|heated chamber/i);
   }
-  // Filament Library (sparesOnHand) guidance in FDM_CORE and FDM_MULTICOLOR.
+
+  const p1sCtx = { printerType: "bambu", bambuModel: "p1s", slicerType: "bambustudio" };
+  const p1sTexts = [
+    fdmCoreForPrinter(p1sCtx),
+    fdmMulticolorForPrinter(p1sCtx),
+    fdmFlexuresForPrinter(p1sCtx),
+    slicingGuidance("bambustudio", { supports: true, orient: true }, p1sCtx),
+  ];
+  assert.match(p1sTexts[0], /single shared-nozzle enclosed/i);
+  assert.match(p1sTexts[0], /256×256×256 mm/);
+  for (const text of p1sTexts) {
+    assert.doesNotMatch(text, /AMS-3H|TPU285|CMYKW|H3C|H2D/i);
+  }
+
+  const h2dCtx = { printerType: "bambu", bambuModel: "h2d", slicerType: "bambustudio" };
+  const h2dTexts = [
+    fdmCoreForPrinter(h2dCtx),
+    fdmMulticolorForPrinter(h2dCtx),
+    fdmFlexuresForPrinter(h2dCtx),
+    slicingGuidance("bambustudio", { supports: true, orient: true }, h2dCtx),
+  ];
+  assert.match(h2dTexts[0], /two independent physical nozzles/i);
+  assert.match(h2dTexts[0], /350×320×325 mm/);
+  for (const text of h2dTexts) {
+    assert.doesNotMatch(text, /AMS-3H|TPU285|CMYKW|H3C/i);
+  }
+});
+
+test("non-Bambu printers (Prusa, Klipper, OctoPrint) never mention Bambu, AMS, AMS-3H, TPU285, CMYKW, or H3C", () => {
+  for (const ctx of [
+    { printerType: "prusa", slicerType: "prusaslicer" },
+    { printerType: "klipper", slicerType: "orcaslicer" },
+    { printerType: "octoprint", slicerType: "prusaslicer" },
+    { printerType: "duet", slicerType: "prusaslicer" },
+    { printerType: "repetier", slicerType: "prusaslicer" },
+    { printerType: "flashforge", slicerType: "orcaslicer" },
+  ]) {
+    const texts = [
+      fdmCoreForPrinter(ctx),
+      fdmMulticolorForPrinter(ctx),
+      fdmFlexuresForPrinter(ctx),
+      slicingGuidance(ctx.slicerType, { supports: ctx.slicerType === "orcaslicer", orient: false }, ctx),
+    ];
+    for (const text of texts) {
+      assert.doesNotMatch(text, /\bBambu\b|\bAMS\b|AMS-3H|TPU285|CMYKW|H3C|H2D/i, `${ctx.printerType} leaked Bambu text`);
+    }
+    // Universal TPU Shore physics still present on non-Bambu flexures.
+    assert.match(texts[2], /1\.24 g\/cm³/);
+    assert.match(texts[2], /thermally fuse directly across printed interfaces/i);
+    assert.match(texts[2], /mechanical interlocks/i);
+  }
+  assert.match(fdmCoreForPrinter({ printerType: "prusa" }), /Nextruder/);
+  assert.match(fdmCoreForPrinter({ printerType: "prusa" }), /360° overhang cooling/);
+  assert.match(fdmCoreForPrinter({ printerType: "klipper" }), /single-extruder FDM/i);
+  assert.match(fdmCoreForPrinter({ printerType: "octoprint" }), /single-extruder FDM/i);
+});
+
+test("unknown/unconfigured guidance stays neutral and universal physics/sparesOnHand remain present", () => {
+  const neutralTexts = [
+    FDM_CORE,
+    FDM_MULTICOLOR,
+    FDM_FLEXURES,
+    slicingGuidance("bambustudio", { supports: true, orient: true }),
+    fdmCoreForPrinter({}),
+    fdmMulticolorForPrinter({}),
+    fdmFlexuresForPrinter({}),
+  ];
+  for (const text of neutralTexts) {
+    assert.doesNotMatch(text, /AMS-3H|TPU285|CMYKW|H3C/i);
+  }
   for (const text of [FDM_CORE, FDM_MULTICOLOR]) {
     assert.match(text, /sparesOnHand/);
     assert.match(text, /printer\.loaded/);
     assert.match(text, /spare spool to load/i);
   }
-  // Published Bambu Lab TDS elastomer properties and multi-shore vs TPU-to-rigid bonding.
   assert.match(FDM_FLEXURES, /Bambu TPU 85A.*1\.18 g\/cm³.*12\.0 MPa.*>700%/);
   assert.match(FDM_FLEXURES, /Bambu TPU 90A.*1\.24 g\/cm³.*12\.5 MPa.*>650%/);
   assert.match(FDM_FLEXURES, /Bambu TPU 95A HF.*1\.22 g\/cm³.*9\.8 MPa.*27\.3 MPa.*123\.2 kJ\/m²/);
@@ -240,4 +380,164 @@ test("design guidance covers H3C AMS-3H 1.75 mm TPU routing, sparesOnHand librar
   assert.match(FDM_FLEXURES, /thermally fuse directly across printed interfaces/i);
   assert.match(FDM_FLEXURES, /TPU to PLA\/PETG\/ABS\/ASA.*mechanical interlocks/i);
   assert.match(FDM_FLEXURES, /70 °C \/ 8 h/);
+
+  const prusaDirect = designGuidance({ name: "fdm_multicolor", printer_type: "prusa" }, { printerType: "bambu", bambuModel: "h3c" });
+  assert.equal(prusaDirect.printer_profile.family, "prusa");
+  assert.doesNotMatch(prusaDirect.text, /\bBambu\b|AMS-3H|CMYKW|H3C/i);
+});
+
+test("design_guidance elicitation: 1 configured printer assumes it automatically with 0 elicitation calls", async t => {
+  let elicitCalls = 0;
+  const client = await server(
+    t,
+    { PRINTER_TYPE: "prusa", PRINTER_HOST: "192.168.1.40", BAMBU_MODEL: "", BAMBU_SERIAL: "" },
+    {
+      elicitation: async () => {
+        elicitCalls += 1;
+        return { action: "accept", content: { printer: "bambu:h3c" } };
+      },
+    },
+  );
+  const reply = await client.callTool({ name: "design_guidance", arguments: { name: "fdm_multicolor" } });
+  assert.notEqual(reply.isError, true);
+  assert.equal(elicitCalls, 0);
+  assert.equal(reply.structuredContent.printer_profile.family, "prusa");
+  assert.doesNotMatch(reply.structuredContent.text, /\bBambu\b|AMS-3H|CMYKW|H3C/i);
+
+  // Single entry in available_printers also auto-selects with 0 elicitation.
+  const singleReply = await client.callTool({
+    name: "design_guidance",
+    arguments: {
+      name: "fdm_multicolor",
+      available_printers: [{ id: "only-h2d", name: "Workshop H2D", model: "h2d", type: "bambu" }],
+    },
+  });
+  assert.notEqual(singleReply.isError, true);
+  assert.equal(elicitCalls, 0);
+  assert.equal(singleReply.structuredContent.printer_profile.family, "bambu_dual");
+  assert.equal(singleReply.structuredContent.printer_profile.bambuModel, "h2d");
+});
+
+test("design_guidance elicitation: 0 configured printers elicits printer type/model, caches choice, and falls back gracefully when unsupported", async t => {
+  const elicitRequests = [];
+  const client = await server(
+    t,
+    { ...CLEAN_PRINTER_ENV },
+    {
+      elicitation: async (request) => {
+        elicitRequests.push(request.params);
+        return { action: "accept", content: { printer: "bambu:h3c" } };
+      },
+    },
+  );
+
+  const first = await client.callTool({ name: "design_guidance", arguments: { name: "fdm_multicolor" } });
+  assert.notEqual(first.isError, true);
+  assert.equal(elicitRequests.length, 1);
+  assert.deepEqual(
+    elicitRequests[0].requestedSchema.properties.printer.oneOf,
+    GENERIC_ZERO_PRINTER_OPTIONS,
+  );
+  assert.equal(first.structuredContent.printer_profile.family, "h3c");
+  assert.match(first.structuredContent.text, /PLA Palette CMYKW/);
+
+  // Second call reuses the cached session choice with zero additional elicitations.
+  const second = await client.callTool({ name: "design_guidance", arguments: { name: "fdm_flexures" } });
+  assert.notEqual(second.isError, true);
+  assert.equal(elicitRequests.length, 1);
+  assert.equal(second.structuredContent.printer_profile.family, "h3c");
+  assert.match(second.structuredContent.text, /9-dock AMS-3H/i);
+
+  // Explicit printer_type overrides without re-prompting.
+  const override = await client.callTool({ name: "design_guidance", arguments: { name: "fdm_multicolor", printer_type: "klipper" } });
+  assert.notEqual(override.isError, true);
+  assert.equal(elicitRequests.length, 1);
+  assert.equal(override.structuredContent.printer_profile.family, "generic_non_bambu");
+  assert.doesNotMatch(override.structuredContent.text, /\bBambu\b|AMS-3H|CMYKW|H3C/i);
+
+  // Non-eliciting client falls back gracefully to neutral conservative guidance without throwing.
+  const noElicitClient = await server(t, { ...CLEAN_PRINTER_ENV });
+  const fallback = await noElicitClient.callTool({ name: "design_guidance", arguments: { name: "fdm_multicolor" } });
+  assert.notEqual(fallback.isError, true);
+  assert.equal(fallback.structuredContent.printer_profile.family, "unknown");
+  assert.doesNotMatch(fallback.structuredContent.text, /AMS-3H|TPU285|CMYKW|H3C/i);
+
+  // Declined elicitation also falls back gracefully without throwing.
+  const declineClient = await server(
+    t,
+    { ...CLEAN_PRINTER_ENV },
+    { elicitation: async () => ({ action: "decline" }) },
+  );
+  const declined = await declineClient.callTool({ name: "design_guidance", arguments: { name: "fdm_multicolor" } });
+  assert.notEqual(declined.isError, true);
+  assert.equal(declined.structuredContent.printer_profile.family, "unknown");
+  assert.doesNotMatch(declined.structuredContent.text, /AMS-3H|TPU285|CMYKW|H3C/i);
+});
+
+test("design_guidance elicitation: >1 connected printers elicits oneOf matching those printers (arg and env)", async t => {
+  const elicitRequests = [];
+  const client = await server(
+    t,
+    { PRINTER_TYPE: "bambu", BAMBU_MODEL: "p1s" },
+    {
+      elicitation: async (request) => {
+        elicitRequests.push(request.params);
+        return { action: "accept", content: { printer: "mk4-bench" } };
+      },
+    },
+  );
+  const connected = [
+    { id: "h3c-shop", name: "Workshop H3C", model: "h3c", type: "bambu" },
+    { id: "mk4-bench", name: "Bench MK4S", type: "prusa" },
+  ];
+  const first = await client.callTool({
+    name: "design_guidance",
+    arguments: { name: "fdm_multicolor", available_printers: connected },
+  });
+  assert.notEqual(first.isError, true);
+  assert.equal(elicitRequests.length, 1);
+  assert.deepEqual(elicitRequests[0].requestedSchema.properties.printer.oneOf, [
+    { const: "h3c-shop", title: "Workshop H3C" },
+    { const: "mk4-bench", title: "Bench MK4S (prusa)" },
+  ]);
+  assert.equal(first.structuredContent.printer_profile.family, "prusa");
+  assert.doesNotMatch(first.structuredContent.text, /\bBambu\b|AMS-3H|CMYKW|H3C/i);
+
+  // Same printer list uses session cache without re-prompting.
+  const cached = await client.callTool({
+    name: "design_guidance",
+    arguments: { name: "fdm_flexures", available_printers: connected },
+  });
+  assert.notEqual(cached.isError, true);
+  assert.equal(elicitRequests.length, 1);
+  assert.equal(cached.structuredContent.printer_profile.family, "prusa");
+
+  // Also test >1 printers configured via PRINTERS JSON env var.
+  const envRequests = [];
+  const envClient = await server(
+    t,
+    {
+      ...CLEAN_PRINTER_ENV,
+      PRINTERS: JSON.stringify([
+        { id: "voron-1", name: "Voron 2.4", type: "klipper" },
+        { id: "h2d-lab", name: "Lab H2D", model: "h2d", type: "bambu" },
+      ]),
+    },
+    {
+      elicitation: async (request) => {
+        envRequests.push(request.params);
+        return { action: "accept", content: { printer: "voron-1" } };
+      },
+    },
+  );
+  const fromEnv = await envClient.callTool({ name: "design_guidance", arguments: { name: "fdm_multicolor" } });
+  assert.notEqual(fromEnv.isError, true);
+  assert.equal(envRequests.length, 1);
+  assert.deepEqual(envRequests[0].requestedSchema.properties.printer.oneOf, [
+    { const: "voron-1", title: "Voron 2.4 (klipper)" },
+    { const: "h2d-lab", title: "Lab H2D" },
+  ]);
+  assert.equal(fromEnv.structuredContent.printer_profile.family, "generic_non_bambu");
+  assert.equal(fromEnv.structuredContent.printer_profile.printerType, "klipper");
+  assert.doesNotMatch(fromEnv.structuredContent.text, /\bBambu\b|AMS-3H|TPU285|CMYKW|H3C/i);
 });
