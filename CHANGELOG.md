@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.104] – 2026-12-24
+
+- Gate design and slicing guidance strictly by printer hardware profile (`PrinterGuidanceContext`, `fdmCoreForPrinter`, `fdmMulticolorForPrinter`, `fdmFlexuresForPrinter`, `slicingGuidance`, `designPromptText`) across H3C (9-dock AMS-3H, soft-TPU bypass dock rules, external TPU285 2.85 mm, and PLA Palette CMYKW optical color mixing), dual-nozzle Bambu (H2D/H2D Pro/H2C/X2D), enclosed single-nozzle Bambu (X1C/X1E/P1S/P2S/H2S/X1), open-frame Bambu (A1/A1 mini/P1P), Prusa (single-extruder / Nextruder), generic non-Bambu (Klipper/OctoPrint/Duet/Repetier/FlashForge), and neutral unconfigured fallback — removing all hardcoded H3C/AMS-3H/TPU285 text from shared base constants and keeping non-Bambu profiles free of Bambu/AMS references.
+- Wire configured printer context into `GetPromptRequestSchema` and `design_guidance`, add optional `bambu_model`, `printer_type`, and `available_printers` inputs to `DESIGN_GUIDANCE_TOOL`, and return resolved `printer_profile` metadata alongside `{ name, title, text }`.
+- Add MCP elicitation (`elicitInput`) to `design_guidance` for 0 / 1 / >1 printers: auto-select a single configured printer or single `available_printers` entry with zero elicitation, elicit printer type/model when 0 printers are configured, elicit from connected printers when >1 printers are provided via `available_printers` or `PRINTERS`/`BAMBU_PRINTERS`, cache accepted choices per session, and fall back gracefully to conservative neutral guidance when elicitation is unsupported or declined.
+- Validation uses offline unit and stdio MCP regressions covering `design-guidance` (all Bambu, non-Bambu, neutral, and 0/1/>1 elicitation paths), `cad-purpose`, `cad-examples`, and `counterpart-design-context`; no physical print was run.
+
 ## [1.2.103] – 2026-12-24
 
 - Add verified Bambu Lab Technical Data Sheet elastomer and TPU guidance to `fdm_flexures` (TPU 85A, TPU 90A, TPU 95A HF, and Shore 68D TPU for AMS densities, tensile and impact properties, multi-shore polyurethane thermal fusion vs. mechanical interlocks against rigid polymers, overhang/bridging rules, and drying).

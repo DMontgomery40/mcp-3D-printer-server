@@ -27,7 +27,19 @@ import { CadEngine } from "./cad-engine.js";
 import { CadRefusal } from "./cad/refusal.js";
 import { CAD_TOOLS, cadEnabled } from "./cad/contracts.js";
 import { cadExamplesTool } from "./cad/examples.js";
-import { DESIGN_GUIDANCE_TOOL, designGuidance } from "./design-guidance.js";
+import {
+  DESIGN_GUIDANCE_TOOL,
+  buildMultiPrinterElicitation,
+  buildZeroPrinterElicitation,
+  designGuidance,
+  designPromptText,
+  parseConfiguredPrintersEnv,
+  printerChoiceToContext,
+  resolveZeroPrinterChoice,
+  validateDesignGuidanceArgs,
+  type AvailablePrinterChoice,
+  type PrinterGuidanceContext,
+} from "./design-guidance.js";
 import { BlenderMcpBridge } from "./blender-mcp-bridge.js";
 import { BLENDER_SETUP_OUTPUT_SCHEMA, BlenderAddonSetup, FUSION_ADDIN_REPOSITORY, FUSION_SETUP_OUTPUT_SCHEMA, FusionAddinSetup, defaultSetupSystem, parseAddonHandshake, type BlenderAddonHandshake } from "./design-app-setup.js";
 import { resolveFilamentProfile } from "./slicer/filament-profiles.js";
@@ -60,7 +72,7 @@ import { PrinterFactory } from "./printers/printer-factory.js";
 import { STLManipulator, SUPPORT_TYPES, type BambuSliceOptions, type ProcessOverrides, type SliceOutput } from "./stl/stl-manipulator.js";
 import { parsePauseLayers, readPlateGcode, pausedLayers, machinePauseGcode } from "./slicer/layer-pauses.js";
 import { PRINT_QUALITY_PROPERTIES, withPrintQuality } from "./slicer/print-quality.js";
-import { assertSupportedTarget, isStatusOnlyModel, statusOnlyModelValueMessage, statusOnlyPrinterName } from "./safety/status-only-models.js";
+import { assertSupportedTarget, isStatusOnlyModel, statusOnlyModelFromSerial, statusOnlyModelValueMessage, statusOnlyPrinterName } from "./safety/status-only-models.js";
 import { FilamentSlotsError, PrinterRefusal, withPrintDispatch, markPrintCommandSent, printOutcome } from "./refusal.js";
 import { uploadProgressReporter } from "./upload-progress.js";
 import { isBambuProjectSlicer, usesBambuCli } from "./slicer/capabilities.js";
@@ -181,6 +193,9 @@ const SERVER_NAME = "mcp-3d-printer-server";
 const SERVER_VERSION: string = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
 // Default values
+const CONFIGURED_PRINTER_HOST = Boolean((process.env.PRINTER_HOST || "").trim());
+const CONFIGURED_PRINTER_TYPE = (process.env.PRINTER_TYPE || "").trim().toLowerCase();
+const CONFIGURED_BAMBU_SERIAL = Boolean((process.env.BAMBU_SERIAL || "").trim());
 const DEFAULT_HOST = process.env.PRINTER_HOST || "localhost";
 const DEFAULT_PORT = process.env.PRINTER_PORT || "80";
 const DEFAULT_API_KEY = process.env.API_KEY || "";
@@ -1010,6 +1025,14 @@ class ThreeDPrinterMCPServer {
   private bambuNetwork = new BambuNetworkBridge();
   private readonly runtimeConfig: RuntimeConfig;
   private httpRuntime?: { transport: StreamableHTTPServerTransport; httpServer: HttpServer };
+  private static readonly MAX_ELICITED_GUIDANCE_CACHE = 64;
+  private readonly elicitedGuidanceCache = new Map<string, PrinterGuidanceContext>();
+  private readonly pendingGuidanceElicitations = new Map<string, {
+    promise: Promise<PrinterGuidanceContext | undefined>;
+    controller: AbortController;
+    waiters: number;
+  }>();
+  private readonly guidanceCacheGenerations = new Map<string, number>();
 
   constructor() {
     this.runtimeConfig = readRuntimeConfig();
@@ -1619,25 +1642,353 @@ class ThreeDPrinterMCPServer {
     }, bridgeSnapshotRoot()));
   }
 
+  /**
+   * Single source of truth for configured printer guidance state used by BOTH
+   * GetPromptRequestSchema and design_guidance so prompts and tool calls never disagree.
+   * Precedence:
+   *  1. Multi-printer env list (PRINTERS / BAMBU_PRINTERS with >1 entries)
+   *  2. Explicit PRINTER_TYPE (for Bambu: uses BAMBU_MODEL or serial-derived model for guidance only;
+   *     if Bambu with no host/serial/model -> 0 configured printers; for non-Bambu: applies with or without host)
+   *  3. Single-printer env list (PRINTERS / BAMBU_PRINTERS with 1 entry)
+   *  4. Configured PRINTER_HOST without explicit PRINTER_TYPE (uses DEFAULT_TYPE)
+   *  5. Configured BAMBU_MODEL or BAMBU_SERIAL without PRINTER_TYPE/PRINTER_HOST
+   *  6. No configured printer (0 printers -> elicit in design_guidance, neutral in prompts)
+   */
+  private configuredDesignPrinterState():
+    | { kind: "single"; ctx: PrinterGuidanceContext; cacheKey: string }
+    | { kind: "multi"; printers: AvailablePrinterChoice[]; cacheKey: string }
+    | { kind: "none"; cacheKey: string } {
+    const envPrinters = parseConfiguredPrintersEnv(process.env.PRINTERS, process.env.BAMBU_PRINTERS);
+    if (envPrinters.length > 1) {
+      const { cacheKey } = buildMultiPrinterElicitation(envPrinters);
+      return { kind: "multi", printers: envPrinters, cacheKey: `env:${cacheKey}` };
+    }
+    const serialModel = modelFromSerial(DEFAULT_BAMBU_SERIAL) ?? statusOnlyModelFromSerial(DEFAULT_BAMBU_SERIAL);
+    const configuredBambuModel = DEFAULT_BAMBU_MODEL || serialModel || undefined;
+    if (CONFIGURED_PRINTER_TYPE) {
+      if (CONFIGURED_PRINTER_TYPE === "bambu") {
+        if (configuredBambuModel) {
+          return {
+            kind: "single",
+            ctx: { printerType: "bambu", bambuModel: configuredBambuModel, slicerType: DEFAULT_SLICER_TYPE },
+            cacheKey: `env:bambu:${configuredBambuModel}`,
+          };
+        }
+        if (envPrinters.length === 1) {
+          const ctx = printerChoiceToContext(envPrinters[0], DEFAULT_SLICER_TYPE);
+          return { kind: "single", ctx, cacheKey: `env:single:${JSON.stringify(ctx)}` };
+        }
+        if (CONFIGURED_PRINTER_HOST || CONFIGURED_BAMBU_SERIAL) {
+          return {
+            kind: "single",
+            ctx: { printerType: "bambu", bambuModel: undefined, slicerType: DEFAULT_SLICER_TYPE },
+            cacheKey: "env:bambu:unknown",
+          };
+        }
+        return { kind: "none", cacheKey: "env:zero-printers" };
+      }
+      return {
+        kind: "single",
+        ctx: { printerType: CONFIGURED_PRINTER_TYPE, slicerType: DEFAULT_SLICER_TYPE },
+        cacheKey: `env:type:${CONFIGURED_PRINTER_TYPE}`,
+      };
+    }
+    if (envPrinters.length === 1) {
+      const ctx = printerChoiceToContext(envPrinters[0], DEFAULT_SLICER_TYPE);
+      return { kind: "single", ctx, cacheKey: `env:single:${JSON.stringify(ctx)}` };
+    }
+    if (CONFIGURED_PRINTER_HOST) {
+      return {
+        kind: "single",
+        ctx: { printerType: DEFAULT_TYPE, slicerType: DEFAULT_SLICER_TYPE },
+        cacheKey: `env:host:${DEFAULT_TYPE.toLowerCase()}`,
+      };
+    }
+    if (configuredBambuModel || CONFIGURED_BAMBU_SERIAL) {
+      return {
+        kind: "single",
+        ctx: { printerType: "bambu", bambuModel: configuredBambuModel, slicerType: DEFAULT_SLICER_TYPE },
+        cacheKey: `env:bambu:${configuredBambuModel || "unknown"}`,
+      };
+    }
+    return { kind: "none", cacheKey: "env:zero-printers" };
+  }
+
+  private printerGuidanceContext(): PrinterGuidanceContext {
+    const state = this.configuredDesignPrinterState();
+    if (state.kind === "single") {
+      return state.ctx;
+    }
+    return this.elicitedGuidanceCache.get(state.cacheKey) ?? {};
+  }
+
+  private setElicitedGuidanceCache(cacheKey: string, ctx: PrinterGuidanceContext): void {
+    if (this.elicitedGuidanceCache.has(cacheKey)) {
+      this.elicitedGuidanceCache.delete(cacheKey);
+    } else if (this.elicitedGuidanceCache.size >= ThreeDPrinterMCPServer.MAX_ELICITED_GUIDANCE_CACHE) {
+      const oldest = this.elicitedGuidanceCache.keys().next().value;
+      if (oldest !== undefined) {
+        this.elicitedGuidanceCache.delete(oldest);
+        if (!this.pendingGuidanceElicitations.has(oldest)) {
+          this.guidanceCacheGenerations.delete(oldest);
+        }
+      }
+    }
+    this.elicitedGuidanceCache.set(cacheKey, ctx);
+  }
+
+  private nextGuidanceGeneration(cacheKey: string): number {
+    if (!this.guidanceCacheGenerations.has(cacheKey) && this.guidanceCacheGenerations.size >= ThreeDPrinterMCPServer.MAX_ELICITED_GUIDANCE_CACHE) {
+      for (const candidate of this.guidanceCacheGenerations.keys()) {
+        if (!this.pendingGuidanceElicitations.has(candidate)) {
+          this.guidanceCacheGenerations.delete(candidate);
+          this.elicitedGuidanceCache.delete(candidate);
+          break;
+        }
+      }
+    }
+    const generation = (this.guidanceCacheGenerations.get(cacheKey) ?? 0) + 1;
+    this.guidanceCacheGenerations.set(cacheKey, generation);
+    return generation;
+  }
+
+  private async elicitAndCacheGuidance(
+    cacheKey: string,
+    run: (signal?: AbortSignal) => Promise<PrinterGuidanceContext | undefined>,
+    signal?: AbortSignal,
+  ): Promise<PrinterGuidanceContext> {
+    if (signal?.aborted) return {};
+    const cached = this.elicitedGuidanceCache.get(cacheKey);
+    if (cached) return cached;
+
+    let entry = this.pendingGuidanceElicitations.get(cacheKey);
+    if (!entry) {
+      if (!this.server.getClientCapabilities()?.elicitation) {
+        return {};
+      }
+      const controller = new AbortController();
+      const generation = this.nextGuidanceGeneration(cacheKey);
+      const cleanupUncachedGeneration = () => {
+        if (!this.elicitedGuidanceCache.has(cacheKey) && this.guidanceCacheGenerations.get(cacheKey) === generation) {
+          this.guidanceCacheGenerations.delete(cacheKey);
+        }
+      };
+      const promise: Promise<PrinterGuidanceContext | undefined> = (async () => {
+        try {
+          const resolved = await run(controller.signal);
+          if (!resolved || controller.signal.aborted || this.guidanceCacheGenerations.get(cacheKey) !== generation) {
+            cleanupUncachedGeneration();
+            return undefined;
+          }
+          this.setElicitedGuidanceCache(cacheKey, resolved);
+          return resolved;
+        } catch {
+          cleanupUncachedGeneration();
+          return undefined;
+        }
+      })();
+      entry = { promise, controller, waiters: 0 };
+      this.pendingGuidanceElicitations.set(cacheKey, entry);
+      const currentEntry = entry;
+      void promise.finally(() => {
+        if (this.pendingGuidanceElicitations.get(cacheKey) === currentEntry) {
+          this.pendingGuidanceElicitations.delete(cacheKey);
+        }
+      });
+    }
+
+    const activeEntry = entry;
+    activeEntry.waiters += 1;
+    let released = false;
+    const releaseWaiter = (aborted: boolean) => {
+      if (released) return;
+      released = true;
+      activeEntry.waiters = Math.max(0, activeEntry.waiters - 1);
+      if (aborted && activeEntry.waiters === 0 && !activeEntry.controller.signal.aborted) {
+        activeEntry.controller.abort();
+      }
+    };
+
+    if (!signal) {
+      try {
+        return (await activeEntry.promise) ?? {};
+      } finally {
+        releaseWaiter(false);
+      }
+    }
+
+    return await new Promise<PrinterGuidanceContext>((resolve) => {
+      const onAbort = () => {
+        releaseWaiter(true);
+        resolve({});
+      };
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+      activeEntry.promise.then(
+        (value) => {
+          signal.removeEventListener("abort", onAbort);
+          releaseWaiter(false);
+          resolve(signal.aborted ? {} : (value ?? {}));
+        },
+        () => {
+          signal.removeEventListener("abort", onAbort);
+          releaseWaiter(false);
+          resolve({});
+        },
+      );
+    });
+  }
+
+  private async resolveDesignGuidanceContext(
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<PrinterGuidanceContext> {
+    // Validate topic name and arguments FIRST before inspecting config or eliciting.
+    const { bambuModel, printerType, availablePrinters } = validateDesignGuidanceArgs(args);
+    if (bambuModel) {
+      return { printerType: "bambu", bambuModel, slicerType: DEFAULT_SLICER_TYPE };
+    }
+    if (availablePrinters !== undefined) {
+      if (availablePrinters.length === 1) {
+        return printerChoiceToContext(availablePrinters[0], DEFAULT_SLICER_TYPE);
+      }
+      if (availablePrinters.length > 1) {
+        const { message, options, cacheKey } = buildMultiPrinterElicitation(availablePrinters);
+        return this.elicitAndCacheGuidance(cacheKey, async (elicitSignal) => {
+          const response = await this.server.elicitInput({
+            mode: "form" as const,
+            message,
+            requestedSchema: {
+              type: "object",
+              properties: {
+                printer: {
+                  type: "string",
+                  title: "Printer",
+                  description: "Which connected printer are you designing for?",
+                  oneOf: options.map(({ const: value, title }) => ({ const: value, title })),
+                },
+              },
+              required: ["printer"],
+            },
+          }, { timeout: confirmationTimeoutMs(), ...(elicitSignal ? { signal: elicitSignal } : {}) });
+          if (response.action === "accept" && typeof response.content?.printer === "string") {
+            const matched = options.find(opt => opt.const === response.content?.printer);
+            if (matched) return printerChoiceToContext(matched.printer, DEFAULT_SLICER_TYPE);
+          }
+          return undefined;
+        }, signal);
+      }
+      // Explicit empty available_printers: 0 connected printers for this call (isolated from env cache).
+      const { message, options } = buildZeroPrinterElicitation("generic");
+      return this.elicitAndCacheGuidance("list:empty", async (elicitSignal) => {
+        const response = await this.server.elicitInput({
+          mode: "form" as const,
+          message,
+          requestedSchema: {
+            type: "object",
+            properties: {
+              printer: {
+                type: "string",
+                title: "Printer",
+                description: "Which printer type or model are you designing for?",
+                oneOf: options,
+              },
+            },
+            required: ["printer"],
+          },
+        }, { timeout: confirmationTimeoutMs(), ...(elicitSignal ? { signal: elicitSignal } : {}) });
+        if (response.action === "accept" && typeof response.content?.printer === "string") {
+          return resolveZeroPrinterChoice(response.content.printer, DEFAULT_SLICER_TYPE);
+        }
+        return undefined;
+      }, signal);
+    }
+    if (printerType) {
+      if (printerType === "bambu") {
+        const serialModel = modelFromSerial(DEFAULT_BAMBU_SERIAL) ?? statusOnlyModelFromSerial(DEFAULT_BAMBU_SERIAL);
+        return { printerType: "bambu", bambuModel: DEFAULT_BAMBU_MODEL || serialModel || undefined, slicerType: DEFAULT_SLICER_TYPE };
+      }
+      return { printerType, bambuModel: undefined, slicerType: DEFAULT_SLICER_TYPE };
+    }
+
+    const state = this.configuredDesignPrinterState();
+    if (state.kind === "single") {
+      return state.ctx;
+    }
+    if (state.kind === "multi") {
+      const { message, options } = buildMultiPrinterElicitation(state.printers);
+      return this.elicitAndCacheGuidance(state.cacheKey, async (elicitSignal) => {
+        const response = await this.server.elicitInput({
+          mode: "form" as const,
+          message,
+          requestedSchema: {
+            type: "object",
+            properties: {
+              printer: {
+                type: "string",
+                title: "Printer",
+                description: "Which connected printer are you designing for?",
+                oneOf: options.map(({ const: value, title }) => ({ const: value, title })),
+              },
+            },
+            required: ["printer"],
+          },
+        }, { timeout: confirmationTimeoutMs(), ...(elicitSignal ? { signal: elicitSignal } : {}) });
+        if (response.action === "accept" && typeof response.content?.printer === "string") {
+          const matched = options.find(opt => opt.const === response.content?.printer);
+          if (matched) return printerChoiceToContext(matched.printer, DEFAULT_SLICER_TYPE);
+        }
+        return undefined;
+      }, signal);
+    }
+    const { message, options } = buildZeroPrinterElicitation("generic");
+    return this.elicitAndCacheGuidance(state.cacheKey, async (elicitSignal) => {
+      const response = await this.server.elicitInput({
+        mode: "form" as const,
+        message,
+        requestedSchema: {
+          type: "object",
+          properties: {
+            printer: {
+              type: "string",
+              title: "Printer",
+              description: "Which printer type or model are you designing for?",
+              oneOf: options,
+            },
+          },
+          required: ["printer"],
+        },
+      }, { timeout: confirmationTimeoutMs(), ...(elicitSignal ? { signal: elicitSignal } : {}) });
+      if (response.action === "accept" && typeof response.content?.printer === "string") {
+        return resolveZeroPrinterChoice(response.content.printer, DEFAULT_SLICER_TYPE);
+      }
+      return undefined;
+    }, signal);
+  }
+
   /** The FDM design guidance as MCP prompts: the client decides when to attach each one. */
   setupPromptHandlers() {
     this.server.setRequestHandler(ListPromptsRequestSchema, async () => ({
       prompts: [...DESIGN_PROMPTS.filter(p => CAD_ENABLED || p.name !== "cad_design"), FDM_SLICING_PROMPT].map(({ name, title, description }) => ({ name, title, description })),
     }));
     this.server.setRequestHandler(GetPromptRequestSchema, async (request) => {
+      const ctx = this.printerGuidanceContext();
       if (request.params.name === FDM_SLICING_PROMPT.name) {
         // The slicer slice_stl uses by default, and what it applies there (as counterpart_printer_info reports it).
         const bambu = DEFAULT_TYPE.toLowerCase() === "bambu";
         return {
           description: FDM_SLICING_PROMPT.description,
-          messages: [{ role: "user" as const, content: { type: "text" as const, text: slicingGuidance(DEFAULT_SLICER_TYPE, sliceCapabilities(DEFAULT_SLICER_TYPE, bambu)) } }],
+          messages: [{ role: "user" as const, content: { type: "text" as const, text: slicingGuidance(DEFAULT_SLICER_TYPE, sliceCapabilities(DEFAULT_SLICER_TYPE, bambu), ctx) } }],
         };
       }
       const prompt = DESIGN_PROMPTS.find(item => item.name === request.params.name && (CAD_ENABLED || item.name !== "cad_design"));
       if (!prompt) throw new McpError(ErrorCode.InvalidParams, `Unknown prompt: ${request.params.name}`);
       return {
         description: prompt.description,
-        messages: [{ role: "user" as const, content: { type: "text" as const, text: prompt.text } }],
+        messages: [{ role: "user" as const, content: { type: "text" as const, text: designPromptText(prompt.name, ctx) ?? prompt.text } }],
       };
     });
   }
@@ -4196,8 +4547,10 @@ class ThreeDPrinterMCPServer {
             return { content: [{ type: "text", text: layFlatResult.path }], structuredContent: layFlatResult };
           }
 
-          case "design_guidance":
-            return structured(designGuidance(args ?? {}));
+          case "design_guidance": {
+            const guidanceCtx = await this.resolveDesignGuidanceContext(args ?? {}, extra.signal);
+            return structured(designGuidance(args ?? {}, guidanceCtx));
+          }
 
           case "cad_examples":
             return structured(cadExamplesTool(args ?? {}));
