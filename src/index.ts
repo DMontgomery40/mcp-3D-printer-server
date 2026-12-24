@@ -1025,8 +1025,13 @@ class ThreeDPrinterMCPServer {
   private bambuNetwork = new BambuNetworkBridge();
   private readonly runtimeConfig: RuntimeConfig;
   private httpRuntime?: { transport: StreamableHTTPServerTransport; httpServer: HttpServer };
+  private static readonly MAX_ELICITED_GUIDANCE_CACHE = 64;
   private readonly elicitedGuidanceCache = new Map<string, PrinterGuidanceContext>();
-  private readonly pendingGuidanceElicitations = new Map<string, Promise<PrinterGuidanceContext | undefined>>();
+  private readonly pendingGuidanceElicitations = new Map<string, {
+    promise: Promise<PrinterGuidanceContext | undefined>;
+    controller: AbortController;
+    waiters: number;
+  }>();
   private readonly guidanceCacheGenerations = new Map<string, number>();
 
   constructor() {
@@ -1662,11 +1667,22 @@ class ThreeDPrinterMCPServer {
     const configuredBambuModel = DEFAULT_BAMBU_MODEL || serialModel || undefined;
     if (CONFIGURED_PRINTER_TYPE) {
       if (CONFIGURED_PRINTER_TYPE === "bambu") {
-        if (configuredBambuModel || CONFIGURED_PRINTER_HOST || CONFIGURED_BAMBU_SERIAL) {
+        if (configuredBambuModel) {
           return {
             kind: "single",
             ctx: { printerType: "bambu", bambuModel: configuredBambuModel, slicerType: DEFAULT_SLICER_TYPE },
-            cacheKey: `env:bambu:${configuredBambuModel || "unknown"}`,
+            cacheKey: `env:bambu:${configuredBambuModel}`,
+          };
+        }
+        if (envPrinters.length === 1) {
+          const ctx = printerChoiceToContext(envPrinters[0], DEFAULT_SLICER_TYPE);
+          return { kind: "single", ctx, cacheKey: `env:single:${JSON.stringify(ctx)}` };
+        }
+        if (CONFIGURED_PRINTER_HOST || CONFIGURED_BAMBU_SERIAL) {
+          return {
+            kind: "single",
+            ctx: { printerType: "bambu", bambuModel: undefined, slicerType: DEFAULT_SLICER_TYPE },
+            cacheKey: "env:bambu:unknown",
           };
         }
         return { kind: "none", cacheKey: "env:zero-printers" };
@@ -1706,6 +1722,36 @@ class ThreeDPrinterMCPServer {
     return this.elicitedGuidanceCache.get(state.cacheKey) ?? {};
   }
 
+  private setElicitedGuidanceCache(cacheKey: string, ctx: PrinterGuidanceContext): void {
+    if (this.elicitedGuidanceCache.has(cacheKey)) {
+      this.elicitedGuidanceCache.delete(cacheKey);
+    } else if (this.elicitedGuidanceCache.size >= ThreeDPrinterMCPServer.MAX_ELICITED_GUIDANCE_CACHE) {
+      const oldest = this.elicitedGuidanceCache.keys().next().value;
+      if (oldest !== undefined) {
+        this.elicitedGuidanceCache.delete(oldest);
+        if (!this.pendingGuidanceElicitations.has(oldest)) {
+          this.guidanceCacheGenerations.delete(oldest);
+        }
+      }
+    }
+    this.elicitedGuidanceCache.set(cacheKey, ctx);
+  }
+
+  private nextGuidanceGeneration(cacheKey: string): number {
+    if (!this.guidanceCacheGenerations.has(cacheKey) && this.guidanceCacheGenerations.size >= ThreeDPrinterMCPServer.MAX_ELICITED_GUIDANCE_CACHE) {
+      for (const candidate of this.guidanceCacheGenerations.keys()) {
+        if (!this.pendingGuidanceElicitations.has(candidate)) {
+          this.guidanceCacheGenerations.delete(candidate);
+          this.elicitedGuidanceCache.delete(candidate);
+          break;
+        }
+      }
+    }
+    const generation = (this.guidanceCacheGenerations.get(cacheKey) ?? 0) + 1;
+    this.guidanceCacheGenerations.set(cacheKey, generation);
+    return generation;
+  }
+
   private async elicitAndCacheGuidance(
     cacheKey: string,
     run: (signal?: AbortSignal) => Promise<PrinterGuidanceContext | undefined>,
@@ -1714,48 +1760,86 @@ class ThreeDPrinterMCPServer {
     if (signal?.aborted) return {};
     const cached = this.elicitedGuidanceCache.get(cacheKey);
     if (cached) return cached;
-    const existing = this.pendingGuidanceElicitations.get(cacheKey);
-    if (existing) {
-      if (!signal) return (await existing) ?? {};
-      return await new Promise<PrinterGuidanceContext>((resolve) => {
-        const onAbort = () => resolve({});
-        signal.addEventListener("abort", onAbort, { once: true });
-        existing.then(
-          (value) => {
-            signal.removeEventListener("abort", onAbort);
-            resolve(signal.aborted ? {} : (value ?? {}));
-          },
-          () => {
-            signal.removeEventListener("abort", onAbort);
-            resolve({});
-          },
-        );
-      });
-    }
-    if (!this.server.getClientCapabilities()?.elicitation) {
-      return {};
-    }
-    const generation = (this.guidanceCacheGenerations.get(cacheKey) ?? 0) + 1;
-    this.guidanceCacheGenerations.set(cacheKey, generation);
-    const promise: Promise<PrinterGuidanceContext | undefined> = (async () => {
-      try {
-        const resolved = await run(signal);
-        if (!resolved || signal?.aborted || this.guidanceCacheGenerations.get(cacheKey) !== generation) {
+
+    let entry = this.pendingGuidanceElicitations.get(cacheKey);
+    if (!entry) {
+      if (!this.server.getClientCapabilities()?.elicitation) {
+        return {};
+      }
+      const controller = new AbortController();
+      const generation = this.nextGuidanceGeneration(cacheKey);
+      const cleanupUncachedGeneration = () => {
+        if (!this.elicitedGuidanceCache.has(cacheKey) && this.guidanceCacheGenerations.get(cacheKey) === generation) {
+          this.guidanceCacheGenerations.delete(cacheKey);
+        }
+      };
+      const promise: Promise<PrinterGuidanceContext | undefined> = (async () => {
+        try {
+          const resolved = await run(controller.signal);
+          if (!resolved || controller.signal.aborted || this.guidanceCacheGenerations.get(cacheKey) !== generation) {
+            cleanupUncachedGeneration();
+            return undefined;
+          }
+          this.setElicitedGuidanceCache(cacheKey, resolved);
+          return resolved;
+        } catch {
+          cleanupUncachedGeneration();
           return undefined;
         }
-        this.elicitedGuidanceCache.set(cacheKey, resolved);
-        return resolved;
-      } catch {
-        return undefined;
+      })();
+      entry = { promise, controller, waiters: 0 };
+      this.pendingGuidanceElicitations.set(cacheKey, entry);
+      const currentEntry = entry;
+      void promise.finally(() => {
+        if (this.pendingGuidanceElicitations.get(cacheKey) === currentEntry) {
+          this.pendingGuidanceElicitations.delete(cacheKey);
+        }
+      });
+    }
+
+    const activeEntry = entry;
+    activeEntry.waiters += 1;
+    let released = false;
+    const releaseWaiter = (aborted: boolean) => {
+      if (released) return;
+      released = true;
+      activeEntry.waiters = Math.max(0, activeEntry.waiters - 1);
+      if (aborted && activeEntry.waiters === 0 && !activeEntry.controller.signal.aborted) {
+        activeEntry.controller.abort();
       }
-    })();
-    this.pendingGuidanceElicitations.set(cacheKey, promise);
-    void promise.finally(() => {
-      if (this.pendingGuidanceElicitations.get(cacheKey) === promise) {
-        this.pendingGuidanceElicitations.delete(cacheKey);
+    };
+
+    if (!signal) {
+      try {
+        return (await activeEntry.promise) ?? {};
+      } finally {
+        releaseWaiter(false);
       }
+    }
+
+    return await new Promise<PrinterGuidanceContext>((resolve) => {
+      const onAbort = () => {
+        releaseWaiter(true);
+        resolve({});
+      };
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+      activeEntry.promise.then(
+        (value) => {
+          signal.removeEventListener("abort", onAbort);
+          releaseWaiter(false);
+          resolve(signal.aborted ? {} : (value ?? {}));
+        },
+        () => {
+          signal.removeEventListener("abort", onAbort);
+          releaseWaiter(false);
+          resolve({});
+        },
+      );
     });
-    return (await promise) ?? {};
   }
 
   private async resolveDesignGuidanceContext(
@@ -1764,13 +1848,6 @@ class ThreeDPrinterMCPServer {
   ): Promise<PrinterGuidanceContext> {
     // Validate topic name and arguments FIRST before inspecting config or eliciting.
     const { bambuModel, printerType, availablePrinters } = validateDesignGuidanceArgs(args);
-    if (printerType) {
-      if (printerType === "bambu") {
-        const serialModel = modelFromSerial(DEFAULT_BAMBU_SERIAL) ?? statusOnlyModelFromSerial(DEFAULT_BAMBU_SERIAL);
-        return { printerType: "bambu", bambuModel: bambuModel || DEFAULT_BAMBU_MODEL || serialModel || undefined, slicerType: DEFAULT_SLICER_TYPE };
-      }
-      return { printerType, bambuModel: undefined, slicerType: DEFAULT_SLICER_TYPE };
-    }
     if (bambuModel) {
       return { printerType: "bambu", bambuModel, slicerType: DEFAULT_SLICER_TYPE };
     }
@@ -1828,6 +1905,13 @@ class ThreeDPrinterMCPServer {
         }
         return undefined;
       }, signal);
+    }
+    if (printerType) {
+      if (printerType === "bambu") {
+        const serialModel = modelFromSerial(DEFAULT_BAMBU_SERIAL) ?? statusOnlyModelFromSerial(DEFAULT_BAMBU_SERIAL);
+        return { printerType: "bambu", bambuModel: DEFAULT_BAMBU_MODEL || serialModel || undefined, slicerType: DEFAULT_SLICER_TYPE };
+      }
+      return { printerType, bambuModel: undefined, slicerType: DEFAULT_SLICER_TYPE };
     }
 
     const state = this.configuredDesignPrinterState();
