@@ -53,11 +53,8 @@ function nonEmptyText(value: unknown, label: string): string {
   return value;
 }
 
-/** Parse a binary or ASCII STL into an indexed mesh, merging bit-identical vertices so edges stay shared. */
-async function readMesh(filePath: string, label: string): Promise<Mesh> {
-  const stat = await fs.lstat(filePath).catch(() => fail(`${label} does not exist or is not readable.`));
-  if (!stat.isFile() || stat.size === 0 || stat.size > MAX_STL_BYTES) fail(`${label} must be a non-empty regular STL file of at most 256 MiB.`);
-  const buffer = await fs.readFile(filePath);
+/** Parse a binary or ASCII STL buffer into an indexed mesh, merging bit-identical vertices so edges stay shared. */
+function parseMeshBuffer(buffer: Buffer, label: string): Mesh {
   let geometry;
   try {
     geometry = new STLLoader().parse(Uint8Array.from(buffer).buffer);
@@ -92,6 +89,13 @@ async function readMesh(filePath: string, label: string): Promise<Mesh> {
   } finally {
     geometry?.dispose();
   }
+}
+
+async function readMesh(filePath: string, label: string): Promise<Mesh> {
+  const stat = await fs.lstat(filePath).catch(() => fail(`${label} does not exist or is not readable.`));
+  if (!stat.isFile() || stat.size === 0 || stat.size > MAX_STL_BYTES) fail(`${label} must be a non-empty regular STL file of at most 256 MiB.`);
+  const buffer = await fs.readFile(filePath);
+  return parseMeshBuffer(buffer, label);
 }
 
 /** Shortest decimal that reads back as the same float32. */
@@ -500,8 +504,13 @@ function setMetadata(block: string, key: string, value: string, child?: { start:
  * is written as counterpart_make_3mf writes one, an object per assembly on its plate. An edit copies the base 3MF and
  * changes only what the script changed, so its print settings, painting, plates and other parts stay as they were.
  */
-export async function writeCadProject3mf(manifest: unknown, partsDir: string, inputs: Record<string, string>, outPath: string)
-  : Promise<{ base: string | null; changed: string[] }> {
+export async function writeCadProject3mf(
+  manifest: unknown,
+  partsDir: string,
+  inputs: Record<string, string>,
+  outPath: string,
+  partBuffers?: ReadonlyMap<number, Buffer>,
+): Promise<{ base: string | null; changed: string[] }> {
   if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) fail("The design's 3MF project manifest is malformed.");
   const project = manifest as Record<string, unknown>;
   if (project.version !== 1) fail("The design's 3MF project manifest has an unknown version.");
@@ -510,7 +519,8 @@ export async function writeCadProject3mf(manifest: unknown, partsDir: string, in
   const partMesh = async (index: unknown, label: string): Promise<Mesh> => {
     if (typeof index !== "number" || !Number.isInteger(index) || index < 0 || index >= MAX_PARTS || stlIndexes.has(index)) fail(`${label} names no part file.`);
     stlIndexes.add(index);
-    const mesh = await readMesh(path.join(partsDir, `${index}.stl`), label);
+    const preloaded = partBuffers?.get(index);
+    const mesh = preloaded ? parseMeshBuffer(preloaded, label) : await readMesh(path.join(partsDir, `${index}.stl`), label);
     if ((triangles += mesh.triangles) > MAX_TOTAL_TRIANGLES) fail(`The project's new parts have more than ${MAX_TOTAL_TRIANGLES} triangles; decimate them first.`);
     return mesh;
   };

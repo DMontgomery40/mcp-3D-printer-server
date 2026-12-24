@@ -55,7 +55,7 @@ def inspect(request):
         part_stls_verified = purpose.pop('_part_stls_verified', None)
     elif os.path.lexists(str(base) + '.project.json'):
         try:
-            hashes, stl_err = _verify_project_part_stls(base, None)
+            hashes, stl_err = _verify_project_part_stls(base, None, built=step)
             part_stl_hashes, part_stls_verified = (hashes, True) if not stl_err else (None, False)
         except Exception:
             part_stl_hashes, part_stls_verified = None, False

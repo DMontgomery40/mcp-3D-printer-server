@@ -1395,9 +1395,66 @@ def _materials(project):
     return {f: (said[f - 1].strip()[:64], _filament(said[f - 1])) if fine else (None, None) for f in used}
 
 
-def _verify_project_part_stls(base, parts_step=None):
-    """Hash every printable part STL referenced by <base>.project.json (symlink-free, bounded) and, when parts.step is
-    supplied, verify each exported part STL matches its B-rep solid so mutations in use() invalidate design evidence."""
+def _reconcile_parts_with_model(manifest, parts_step, built):
+    """Verify parts.step matches the combined model.step (built) B-rep so substituting both parts.step and part STLs
+    cannot pass verification while model.step stays unchanged."""
+    import manifold3d as mf
+    objects = manifest.get('objects')
+    if not isinstance(objects, list) or built is None or parts_step is None:
+        return None
+    if len(built.children) != len(objects) or len(parts_step) != sum(len(o.get('parts', [])) for o in objects):
+        return 'parts.step does not match the object and part counts in model.step'
+    for obj, obj_body in zip(objects, built.children):
+        obj_name = obj.get('name') or 'object'
+        part_shapes = []
+        for p in obj.get('parts', []):
+            idx = p.get('stl')
+            if type(idx) is not int or idx < 0 or idx >= len(parts_step):
+                return f'parts.step is missing part {idx} of {obj_name}'
+            part_shapes.append(parts_step[idx])
+        if not part_shapes:
+            return f'{obj_name} has no parts in parts.step'
+        obj_solids = _solids(obj_body)
+        part_solids = [s for ps in part_shapes for s in _solids(ps)]
+        if not obj_solids or not part_solids:
+            return f'{obj_name} has no solids in model.step or parts.step'
+        # Overall bounding box of the object's parts must match the object in model.step.
+        ob = obj_body.bounding_box()
+        o_min, o_max = np.array(tuple(ob.min), float), np.array(tuple(ob.max), float)
+        p_bbs = [ps.bounding_box() for ps in part_shapes]
+        p_min = np.min([tuple(bb.min) for bb in p_bbs], axis=0)
+        p_max = np.max([tuple(bb.max) for bb in p_bbs], axis=0)
+        if float(np.max(np.abs(p_min - o_min))) > 0.2 or float(np.max(np.abs(p_max - o_max))) > 0.2:
+            return f'parts.step bounds for {obj_name} do not match model.step'
+        o_vol = sum(float(s.volume) for s in obj_solids)
+        p_sum_vol = sum(float(s.volume) for s in part_solids)
+        if p_sum_vol + max(0.5, 0.01 * o_vol) < o_vol:
+            return f'parts.step volume for {obj_name} is smaller than model.step'
+        if len(part_solids) == 1 and len(obj_solids) == 1:
+            ps, os_ = part_solids[0], obj_solids[0]
+            if abs(float(ps.volume) - float(os_.volume)) > max(0.5, 0.01 * float(os_.volume)):
+                return f'parts.step volume for {obj_name} does not match model.step'
+            ex_p, ex_o = _exact(ps), _exact(os_)
+            if not (_same_solid(ex_p, ex_o) and _on_surface(ex_p['points'], ex_o) and _on_surface(ex_o['points'], ex_p)):
+                return f'parts.step geometry for {obj_name} does not match model.step'
+        else:
+            p_mfs = [_closed({'solid': s}) for s in part_solids]
+            o_mfs = [_closed({'solid': s}) for s in obj_solids]
+            if any(m is None for m in p_mfs) or any(m is None for m in o_mfs):
+                return f'parts.step or model.step solids for {obj_name} are not closed manifolds'
+            p_union = p_mfs[0] if len(p_mfs) == 1 else mf.Manifold.batch_boolean(p_mfs, mf.OpType.Add)
+            o_union = o_mfs[0] if len(o_mfs) == 1 else mf.Manifold.batch_boolean(o_mfs, mf.OpType.Add)
+            diff_vol = float((p_union - o_union).volume()) + float((o_union - p_union).volume())
+            if diff_vol > max(1.0, 0.02 * o_vol):
+                return f'parts.step union for {obj_name} differs from model.step by {diff_vol:.1f} mm^3'
+    return None
+
+
+def _verify_project_part_stls(base, parts_step=None, built=None):
+    """Hash every printable part STL referenced by <base>.project.json (symlink-free, bounded), reconcile parts.step
+    against model.step (built), and verify each exported part STL is a watertight, consistently wound, manifold,
+    positive-volume mesh matching its B-rep solid so mutations in use() invalidate design evidence."""
+    import manifold3d as mf
     import trimesh
     manifest = _read_project_manifest(base)
     root = Path(base).parent
@@ -1409,6 +1466,12 @@ def _verify_project_part_stls(base, parts_step=None):
         if os.path.lexists(parts_step_file):
             from build123d import import_step
             parts_step = import_step(str(_safe_path(parts_step_file, root))).children
+    if built is not None and isinstance(manifest.get('objects'), list):
+        if parts_step is None:
+            return {}, 'parts.step is missing for this solid 3MF project'
+        reconcile_err = _reconcile_parts_with_model(manifest, parts_step, built)
+        if reconcile_err:
+            return {}, reconcile_err
     entries = []
     if isinstance(manifest.get('objects'), list):
         for obj in manifest['objects']:
@@ -1442,6 +1505,13 @@ def _verify_project_part_stls(base, parts_step=None):
                     return {}, f'{fname} ({label}) has no finite triangles'
                 verts, inv = np.unique(pts, axis=0, return_inverse=True)
                 clean = trimesh.Trimesh(verts, inv.reshape(-1, 3), process=False)
+                if not clean.is_winding_consistent:
+                    return {}, f'{fname} ({label}) mesh winding is not consistent'
+                mm = mf.Manifold(mf.Mesh(np.asarray(clean.vertices, dtype=np.float32), np.asarray(clean.faces, dtype=np.uint32)))
+                if mm.status() != mf.Error.NoError:
+                    return {}, f'{fname} ({label}) mesh is not a closed watertight manifold ({mm.status().name})'
+                if mm.is_empty() or float(mm.volume()) <= 0 or float(clean.volume) <= 0:
+                    return {}, f'{fname} ({label}) mesh does not have positive volume'
                 solids = _solids(parts_step[idx])
                 if not solids:
                     return {}, f'{fname} ({label}) has no solid in parts.step'
@@ -1453,8 +1523,8 @@ def _verify_project_part_stls(base, parts_step=None):
                 if abs(float(clean.volume) - s_vol) > max(0.5, 0.02 * s_vol):
                     return {}, f'{fname} ({label}) volume does not match build()'
                 src = _exact(solids[0]) if len(solids) == 1 else {'solid': parts_step[idx], 'points': np.concatenate([_exact(s)['points'] for s in solids])}
-                # Check vertices at EXACT_MM against the B-rep, face centres within curved chord tolerance (0.2 mm),
-                # and exact B-rep corners/edge points against the STL within 0.05 mm.
+                # Check vertices at EXACT_MM against the B-rep, face centres within curved chord tolerance (0.3 mm),
+                # and exact B-rep corners/edge points against the STL within 0.15 mm.
                 sample_v = verts if len(verts) <= 2000 else verts[np.linspace(0, len(verts) - 1, 2000, dtype=int)]
                 if not _on_surface(sample_v, src):
                     return {}, f'{fname} ({label}) mesh surface does not match build()'
@@ -2635,7 +2705,7 @@ def inspect_purpose(request, built=None):
                         'fix': 'Return use() as a Compound of closed solids labelled with the part, held:<name> and world:<name>; the engine could not measure it as returned'})
     if project:
         try:
-            stl_hashes, stl_err = _verify_project_part_stls(base, parts_step)
+            stl_hashes, stl_err = _verify_project_part_stls(base, parts_step, built=built)
         except Exception as e:
             stl_hashes, stl_err = {}, f'project sidecar validation failed: {type(e).__name__}: {e}'[:250]
         if stl_err:
@@ -2645,6 +2715,7 @@ def inspect_purpose(request, built=None):
         else:
             evidence['_part_stls_verified'] = True
             evidence['_part_stl_sha256'] = stl_hashes
+            evidence['part_stl_sha256'] = stl_hashes
     if loads:
         evidence['load_pose'] = 'use() as assembled, before any motion'
     if materials:

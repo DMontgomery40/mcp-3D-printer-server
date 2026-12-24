@@ -1349,18 +1349,18 @@ def use():
   }
 });
 
-test("motion checks fail when a motion separates bodies fused into one printed solid", runtime, () => {
+test("motion checks fail when a motion separates bodies fused into one printed solid, and pass when they translate or rotate together", runtime, () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cad-purpose-fused-motion-"));
   try {
-    const mkScript = (movers) => {
-      const p = path.join(dir, movers.includes("Base") ? "together.py" : "split.py");
+    const mkScript = (tag, movers, pathSpec) => {
+      const p = path.join(dir, `${tag}.py`);
       fs.writeFileSync(p, `
 from build123d import Box, Compound, Pos
 P = {}
 PURPOSE = {
   "for": "a two-colour tile tested in motion",
   "modelled_on": "a coaster",
-  "motions": [{"name": "slide", "movers": ${movers}, "path": [{"s": [0, 0, 0]}, {"s": [10, 0, 0]}]}]
+  "motions": [{"name": "move", "movers": ${movers}, "path": ${pathSpec}}]
 }
 def build():
   proj = project_3mf(materials=["PLA", "PETG"])
@@ -1374,23 +1374,24 @@ def use():
 `);
       return p;
     };
-    const split = inspect(mkScript('{"s": ["Inlay"]}'));
+    const split = inspect(mkScript("split", '{"s": ["Inlay"]}', '[{"s": [0, 0, 0]}, {"s": [10, 0, 0]}]'));
     assert.equal(split.ready, false);
-    assert.equal(find(split, "motion slide: printed pieces stay whole")?.status, "fail", JSON.stringify(split.purpose.requirements));
-    const together = inspect(mkScript('{"s": ["Base", "Inlay"]}'));
+    assert.equal(find(split, "motion move: printed pieces stay whole")?.status, "fail", JSON.stringify(split.purpose.requirements));
+    const together = inspect(mkScript("together", '{"s": ["Base", "Inlay"]}', '[{"s": [0, 0, 0]}, {"s": [10, 0, 0]}]'));
     assert.equal(together.ready, true, JSON.stringify(together.purpose.blocked));
+    const rotated = inspect(mkScript("rotated", '{"s": {"bodies": ["Base", "Inlay"], "axes": [[0, 0, 1]], "about": [0, 0, 0]}}', '[{"s": [0, 0, 0, 0]}, {"s": [0, 0, 0, 90]}]'));
+    assert.equal(rotated.ready, true, JSON.stringify(rotated.purpose.blocked));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("mutating a 3MF part STL inside use() invalidates printable part mesh verification", runtime, () => {
+test("mutating a 3MF part STL, removing a face, or substituting both parts.step and 0.stl invalidates verification", runtime, () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cad-purpose-stl-tamper-"));
   try {
     const scriptPath = path.join(dir, "tamper.py");
     fs.writeFileSync(scriptPath, `
-from pathlib import Path
-from build123d import Box, Compound, Pos, export_stl
+from build123d import Box, Compound, Pos
 P = {}
 PURPOSE = {
   "for": "a desk tray",
@@ -1406,8 +1407,8 @@ def use():
   desk = Pos(0, 0, -5) * Box(200, 200, 10); desk.label = "world:desk"
   return Compound(children=[tray, desk])
 `);
-    // Shift the exported printable part STL after build() wrote it.
-    const r = inspect(scriptPath, "solid", {}, {}, undefined, (runDir) => {
+    // 1. Shift the exported printable part STL after build() wrote it.
+    const shifted = inspect(scriptPath, "solid", {}, {}, undefined, (runDir) => {
       const target = path.join(runDir, "part.parts", "0.stl");
       const raw = fs.readFileSync(target);
       const count = raw.readUInt32LE(80);
@@ -1416,9 +1417,36 @@ def use():
       }
       fs.writeFileSync(target, raw);
     });
-    assert.equal(r.ready, false);
-    assert.equal(r._part_stls_verified, false);
-    assert.equal(find(r, "printable part meshes")?.status, "fail", JSON.stringify(r.purpose.requirements));
+    assert.equal(shifted.ready, false);
+    assert.equal(shifted._part_stls_verified, false);
+    assert.equal(find(shifted, "printable part meshes")?.status, "fail", JSON.stringify(shifted.purpose.requirements));
+
+    // 2. Drop one triangle/face from 0.stl so it is no longer watertight.
+    const openMesh = inspect(scriptPath, "solid", {}, {}, undefined, (runDir) => {
+      const target = path.join(runDir, "part.parts", "0.stl");
+      const raw = fs.readFileSync(target);
+      const count = raw.readUInt32LE(80);
+      assert.ok(count > 2);
+      const truncated = Buffer.from(raw.subarray(0, 84 + 50 * (count - 1)));
+      truncated.writeUInt32LE(count - 1, 80);
+      fs.writeFileSync(target, truncated);
+    });
+    assert.equal(openMesh.ready, false);
+    assert.equal(openMesh._part_stls_verified, false);
+    assert.match(find(openMesh, "printable part meshes")?.says ?? "", /watertight/i);
+
+    // 3. Substitute BOTH parts.step and 0.stl with a 10 mm tray while leaving 40 mm part.step intact.
+    const substituted = inspect(scriptPath, "solid", {}, {}, undefined, (runDir) => {
+      const code = `from build123d import Box, Compound, Pos, export_step, export_stl
+small = Pos(0, 0, 5) * Box(10, 10, 10)
+export_stl(small, ${JSON.stringify(path.join(runDir, "part.parts", "0.stl"))})
+export_step(Compound(children=[small]), ${JSON.stringify(path.join(runDir, "part.parts", "parts.step"))})`;
+      const r = spawnSync(python, ["-I", "-B", "-c", code], { encoding: "utf8", timeout: 60000 });
+      assert.equal(r.status, 0, r.stderr);
+    });
+    assert.equal(substituted.ready, false);
+    assert.equal(substituted._part_stls_verified, false);
+    assert.match(find(substituted, "printable part meshes")?.says ?? "", /model\.step/i);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

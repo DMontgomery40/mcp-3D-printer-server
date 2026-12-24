@@ -200,6 +200,11 @@ export const CAD_TOOLS = [
         snapshot_bytes_reused: { type: "integer" },
         stl_sha256: { type: "string" },
         three_mf_sha256: { type: "string" },
+        part_stl_sha256: {
+          type: "object",
+          additionalProperties: { type: "string" },
+          description: "SHA-256 of each verified printable part STL packed into the 3MF project.",
+        },
         design_checks: {
           type: "object",
           description: "Checks for this design revision and its assembly, with assumptions and limitations. A measured result does not certify physical performance.",

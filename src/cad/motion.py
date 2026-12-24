@@ -448,7 +448,18 @@ class _Pair:
         return max(float(np.linalg.norm(x - y)) for x in p for y in q) + turn + turned
 
     def still(self):
-        """Whether the two stay just as use() shows them."""
+        """Whether the two stay rigidly fixed to each other just as use() shows them throughout the path."""
+        if self.a.move is self.b.move and self.a.move.rigid:
+            return True
+        if self.a.move.rigid and self.b.move.rigid:
+            if all(self.travel(i) < 1e-9 for i in range(self.run.parts)) and np.allclose(self.lay(0, 0), np.eye(4), atol=1e-9):
+                return True
+            # Two rigid bodies driven by matching transforms (including lockstep rotations) have identity relative pose.
+            return all(
+                np.allclose(self.lay(i, t), np.eye(4), atol=1e-6)
+                for i in range(self.run.parts)
+                for t in (0.0, 0.25, 0.5, 0.75, 1.0)
+            )
         if not self.b.move.rigid:
             return (all(self.travel(i) < 1e-9 for i in range(self.run.parts))
                     and np.allclose(self.a.move.matrix(0, 0), np.eye(4), atol=1e-9)
@@ -644,23 +655,61 @@ def _stop(pair, spec):
         return {**out, 'status': 'fail'}, (f'{a} and {b} do not move against each other at the {spec["stop"]} of the path', f'Make the {spec["stop"]} of the path run onto the stop')
     along = lambda e: 1 + e / length if end else -e / length
     volume = lambda e: pair.shared(i, along(e)).volume()
-    area = lambda e: (volume(e + SOFT_MM) - volume(e)) / SOFT_MM
-    # Search across [0, within] so thin stops (where volume has already plateaued by e = within) still register contact.
+    # Bound the derivative probe and sweep step by the thinner body's extent along the motion direction, and clamp
+    # purely translating stops to the exact 1D AABB overlap interval inside [0, within] so ultra-thin tabs never slip
+    # completely between coarse samples.
+    search_lo, search_hi, thin = 0.0, within, None
+    if pair.a.move.rigid and pair.b.move.rigid and within > 0:
+        lay0 = pair.lay(i, along(0.0))
+        de_probe = min(within, 1.0)
+        lay1 = pair.lay(i, along(de_probe))
+        bb_a = np.array(pair.a.solid.transform(lay0[:3]).bounding_box(), float)
+        bb_b = np.array(pair.b.solid.bounding_box(), float)
+        ext_a, ext_b = bb_a[3:] - bb_a[:3], bb_b[3:] - bb_b[:3]
+        if np.allclose(lay0[:3, :3], lay1[:3, :3], atol=1e-6):
+            vel = (lay1[:3, 3] - lay0[:3, 3]) / de_probe
+            speed = float(np.linalg.norm(vel))
+            if speed > 1e-9:
+                u_dir = vel / speed
+                thin = min(float(np.abs(u_dir) @ ext_a), float(np.abs(u_dir) @ ext_b))
+                lo_e, hi_e = 0.0, within
+                possible = True
+                for ax in range(3):
+                    vk = float(vel[ax])
+                    if abs(vk) < 1e-9:
+                        if bb_a[ax + 3] < bb_b[ax] - 1e-6 or bb_a[ax] > bb_b[ax + 3] + 1e-6:
+                            possible = False
+                            break
+                    else:
+                        t1 = (bb_b[ax] - bb_a[ax + 3]) / vk
+                        t2 = (bb_b[ax + 3] - bb_a[ax]) / vk
+                        lo_e = max(lo_e, min(t1, t2))
+                        hi_e = min(hi_e, max(t1, t2))
+                if possible and lo_e <= hi_e:
+                    search_lo, search_hi = max(0.0, lo_e), min(within, hi_e)
+                else:
+                    search_lo, search_hi = within + 1.0, within  # disjoint AABBs throughout [0, within]
+        else:
+            thin = float(min(ext_a.min(), ext_b.min()))
+    delta = min(SOFT_MM, max(0.005, thin / 4)) if thin is not None and thin > 0 else SOFT_MM
+    area = lambda e: (volume(e + delta) - volume(e)) / delta
     low, high, hit_area = 0.0, None, 0.0
     a0 = area(0.0)
     if a0 >= FACE_MM2:
         high, hit_area = 0.0, a0
-    elif within > 0:
-        steps = max(1, min(50, math.ceil(within / min(0.2, max(SOFT_MM, within / 10)))))
+    elif search_lo <= search_hi and within > 0:
+        span = search_hi - search_lo
+        target_step = min(0.2, max(0.005, thin / 2)) if thin is not None and thin > 0 else min(0.2, max(SOFT_MM, within / 10))
+        steps = max(1, min(200, math.ceil(span / target_step))) if span > 1e-9 else 1
+        samples = [search_lo] if span <= 1e-9 else [search_lo + span * k / steps for k in range(steps + 1)]
         prev_e, prev_v = 0.0, volume(0.0)
-        for k in range(1, steps + 1):
-            e = within * k / steps
+        for e in samples:
             ak = area(e)
             if ak >= FACE_MM2:
                 low, high, hit_area = prev_e, e, ak
                 break
             vk = volume(e)
-            if vk > prev_v + FACE_MM2 * SOFT_MM:
+            if vk > prev_v + FACE_MM2 * delta:
                 # Overlap grew inside (prev_e, e) then plateaued (a very thin stop): probe its sub-intervals.
                 for sub in range(1, 9):
                     es = prev_e + (e - prev_e) * sub / 8
@@ -676,15 +725,29 @@ def _stop(pair, spec):
         return {**out, 'status': 'fail', 'gap_mm': round(max(gap, 0.0), 2)}, \
             (f'nothing of {b} stops {a} within {within:g} mm past the {spec["stop"]} of the path' + (f': {gap:.2f} mm is still between them there' if 0 < gap < within + 5 else ''),
              f'End the path where {a} meets {b}, or give {b} a face across the motion')
-    while high - low > SOFT_MM / 2:
+    while high - low > delta / 2:
         mid = (low + high) / 2
         am = area(mid)
         if am >= FACE_MM2:
             high, hit_area = mid, am
         else:
             low = mid
-    pair.stopped = (i, along(high))
-    return {**out, 'status': 'pass', 'past_mm': round(high, 2), 'area_mm2': round(max(hit_area, area(high)), 1), 'pose': pair.run.pose(i, along(high))}, None
+    # Pinpoint exact contact onset inside [high, min(within, high + delta)] so past_mm is not pulled early by delta/2
+    # and area_mm2 is measured wholly on the rising contact ramp rather than straddling the air gap.
+    c_lo, c_hi = high, min(within, high + delta)
+    if volume(c_lo) <= SPECK_MM3 and volume(c_hi) > SPECK_MM3:
+        while c_hi - c_lo > min(0.002, delta / 8):
+            mid = (c_lo + c_hi) / 2
+            if volume(mid) > SPECK_MM3:
+                c_hi = mid
+            else:
+                c_lo = mid
+        contact = c_hi
+    else:
+        contact = high
+    contact_area = max(hit_area, area(contact))
+    pair.stopped = (i, along(contact))
+    return {**out, 'status': 'pass', 'past_mm': round(contact, 2), 'area_mm2': round(contact_area, 1), 'pose': pair.run.pose(i, along(contact))}, None
 
 
 # --- pins and springs
@@ -763,59 +826,120 @@ def _engaged(pair, pin, spec, frame):
     ring = _ring(u)
     bore = pair.b if pair.a is pin else pair.a
 
+    def pin_bearing(s):
+        """Whether the pin itself presents bearing material at radius r around axial coordinate s."""
+        m = at + s * u
+        probe_out = r + 0.05
+        hits = []
+        for dir_v in ring:
+            hit = pin.solid.ray_cast(tuple(m + dir_v * probe_out), tuple(m))
+            hits.append(bool(hit) and hit[0].distance * probe_out <= 0.12)
+        return _round(hits)
+
     def sample_slices(target_step, max_slices=200):
         total = sum(hi - lo for lo, hi in intervals)
         if total <= 1e-6:
-            return np.empty((0, 3)), 0.0
+            return [], 0.0
         n_total = max(8, min(max_slices, math.ceil(total / target_step)))
         step = total / n_total
-        pts, widths = [], []
+        # Keep per-segment (lo, hi, coords, bearing_flags) so boundary bisection can pinpoint exact engagement length.
+        segments = []
         for lo, hi in intervals:
             seg = hi - lo
             k = max(1, round(seg / step))
             w = seg / k
-            coords = lo + (np.arange(k) + 0.5) * w
-            for m in at + np.outer(coords, u):
-                # Confirm the pin itself actually presents bearing material at radius r around this slice.
-                probe_out = r + 0.05
-                hits = []
-                for dir_v in ring:
-                    hit = pin.solid.ray_cast(tuple(m + dir_v * probe_out), tuple(m))
-                    hits.append(bool(hit) and hit[0].distance * probe_out <= 0.12)
-                if _round(hits):
-                    pts.append(m)
-                    widths.append(w)
-        return (np.array(pts, float) if pts else np.empty((0, 3))), (np.array(widths, float) if widths else np.empty(0, float)), step
+            coords = (lo + (np.arange(k) + 0.5) * w).tolist()
+            bearing = [pin_bearing(s) for s in coords]
+            segments.append((lo, hi, w, coords, bearing))
+        return segments, step
 
-    middles, widths, step = sample_slices(0.25)
+    segments, step = sample_slices(0.25)
     lengths = [pair.travel(i) for i in range(pair.run.parts)]
     apart = max(1.0, sum(lengths) / 60)
     poses = [(0, 0.0)] + [(i, k / m) for i, d in enumerate(lengths) if d > 1e-9 for m in [math.ceil(d / apart)] for k in range(1, m + 1)]
+    start_r = max(r / 2, r - 0.1)
 
-    def measure_at(i, t, slice_pts, slice_widths):
-        if not len(slice_pts):
-            return 0.0
+    def engaged_at_s(lay, d, s):
+        if not pin_bearing(s):
+            return False
+        m = (at + s * u) @ lay[:3, :3].T + lay[:3, 3]
+        walls = [h[0].normal for h in (bore.solid.ray_cast(tuple(m + w * start_r), tuple(m + w * (r + WALL_MM))) for w in d) if h]
+        return _held(walls, d)
+
+    def measure_coarse(i, t):
         pair.run.tick()
         lay = np.linalg.inv(bore.move.matrix(i, t)) @ pin.move.matrix(i, t)
-        q, d = slice_pts @ lay[:3, :3].T + lay[:3, 3], ring @ lay[:3, :3].T
-        start_r = max(r / 2, r - 0.1)
-        walls = lambda m: [h[0].normal for h in (bore.solid.ray_cast(tuple(m + w * start_r), tuple(m + w * (r + WALL_MM))) for w in d) if h]
-        return float(sum(w for m, w in zip(q, slice_widths) if _held(walls(m), d)))
+        d = ring @ lay[:3, :3].T
+        total_len = 0.0
+        for _, _, w, coords, bearing in segments:
+            for s, ok_pin in zip(coords, bearing):
+                if not ok_pin:
+                    continue
+                m = (at + s * u) @ lay[:3, :3].T + lay[:3, 3]
+                walls = [h[0].normal for h in (bore.solid.ray_cast(tuple(m + dir_w * start_r), tuple(m + dir_w * (r + WALL_MM))) for dir_w in d) if h]
+                if _held(walls, d):
+                    total_len += w
+        return total_len
 
-    got = [(measure_at(i, t, middles, widths), i, t) for i, t in poses]
-    least, i, t = min(got)
+    def measure_exact_pose(i, t):
+        """Exact axial engagement at pose (i, t) via dense sampling + bisection at every engagement transition,
+        so coarse stepping can never over-report engagement past needed_mm."""
+        pair.run.tick()
+        lay = np.linalg.inv(bore.move.matrix(i, t)) @ pin.move.matrix(i, t)
+        d = ring @ lay[:3, :3].T
+        total_len = 0.0
+        fine_step = min(0.05, max(0.005, spec['least_mm'] / 4)) if spec['least_mm'] > 0 else 0.05
+        for lo, hi in intervals:
+            seg = hi - lo
+            if seg <= 1e-6:
+                continue
+            k = max(2, min(400, math.ceil(seg / fine_step)))
+            grid = [lo + seg * idx / k for idx in range(k + 1)]
+            flags = [engaged_at_s(lay, d, s) for s in grid]
+            def bisect(s_out, s_in):
+                a_s, b_s = s_out, s_in
+                for _ in range(9):
+                    mid = (a_s + b_s) / 2
+                    if engaged_at_s(lay, d, mid):
+                        b_s = mid
+                    else:
+                        a_s = mid
+                return (a_s + b_s) / 2
+            idx = 0
+            while idx < len(grid):
+                if not flags[idx]:
+                    idx += 1
+                    continue
+                start_idx = idx
+                while idx + 1 < len(grid) and flags[idx + 1]:
+                    idx += 1
+                end_idx = idx
+                left_s = grid[0] if start_idx == 0 else bisect(grid[start_idx - 1], grid[start_idx])
+                right_s = grid[-1] if end_idx == len(grid) - 1 else bisect(grid[end_idx + 1], grid[end_idx])
+                total_len += max(0.0, right_s - left_s)
+                idx += 1
+        return total_len
+
     needed = spec['least_mm']
-    # Never inflate 0 engagement into a pass; when a positive measurement sits within slice uncertainty of needed_mm,
-    # refine axially at the worst pose rather than blindly adding half a coarse step.
-    if 0.0 < least < needed and least + step >= needed:
-        fine_step = min(0.02, max(0.005, needed / 8))
-        fine_pts, fine_widths, actual_fine_step = sample_slices(fine_step, max_slices=2000)
-        least = measure_at(i, t, fine_pts, fine_widths)
-        step = actual_fine_step
-    ok = (least > 0.0 and least >= needed - 1e-6) if needed > 0 else True
-    out = {'pin': pin.name, 'in': bore.name, 'least_mm': round(least, 1), 'needed_mm': needed, 'most_mm': round(max(got)[0], 1), 'at': pair.run.pose(i, t),
+    got = []
+    refined = False
+    for i, t in poses:
+        coarse = measure_coarse(i, t)
+        # Refine whenever coarse sampling sits within 2*step of needed on EITHER side (prevents over-reporting a
+        # narrow 0.14 mm band as 0.25 mm and under-reporting a true pass) or when needed itself is narrower than 2*step.
+        if needed > 0 and ((coarse > 0.0 and coarse <= needed + 2 * step) or needed <= 2 * step):
+            val = measure_exact_pose(i, t)
+            refined = True
+        else:
+            val = coarse
+        got.append((val, i, t))
+    least, i, t = min(got)
+    if refined:
+        step = min(step, 0.005)
+    ok = (least > 0.0 and least >= needed - 1e-4) if needed > 0 else True
+    out = {'pin': pin.name, 'in': bore.name, 'least_mm': round(least, 2 if needed < 1 else 1), 'needed_mm': needed, 'most_mm': round(max(got)[0], 2 if needed < 1 else 1), 'at': pair.run.pose(i, t),
            'pin_diameter_mm': round(2 * r, 2), 'accuracy_mm': round(step, 2), 'poses': len(got), 'spacing_mm': round(min(apart, max(lengths)), 2), 'status': 'pass' if ok else 'fail'}
-    return out, None if ok else (f'only {least:.1f} mm of {pin.name} is held in {bore.name} ({needed:g} mm needed) with {_say(out["at"])}', 'Lengthen the pin or its bore, or shorten the travel')
+    return out, None if ok else (f'only {least:.2f} mm of {pin.name} is held in {bore.name} ({needed:g} mm needed) with {_say(out["at"])}' if needed < 1 else f'only {least:.1f} mm of {pin.name} is held in {bore.name} ({needed:g} mm needed) with {_say(out["at"])}', 'Lengthen the pin or its bore, or shorten the travel')
 
 
 class _Spring:

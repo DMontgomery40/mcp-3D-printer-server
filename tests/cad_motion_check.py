@@ -331,5 +331,33 @@ def thin_stop():
     })
 
 
+@case
+def pin_narrow_overreport():
+    # 20 mm long pin (coarse step = 0.25 mm) with only 0.14 mm actual bore engagement against least_mm: 0.24.
+    # Coarse sampling alone hits 1 slice (0.25 mm >= 0.24 mm); exact boundary refinement must measure ~0.14 mm and fail.
+    pin = rod(0.0, 20.0, 2.0)
+    bore = block(-10.0, 0.14, -8, 8, -8, 8) - rod(-11.0, 1.0, 2.1)
+    return check({'Pin': pin, 'Bore': bore}, {
+        'movers': {'pin': ['Pin']},
+        'path': [{'pin': [0, 0, 0]}, {'pin': [0, 0, 0.0]} if False else {'pin': [-1.0, 0, 0]}, {'pin': [0.0, 0, 0]}],
+        'engagement': [{'pin': 'Pin', 'in': 'Bore', 'least_mm': 0.24}],
+    })
+
+
+@case
+def ultra_thin_stop():
+    # Two 0.08 mm thick tabs (8x8 mm = 64 mm^2 face) separated by 0.02 mm with within_mm: 5.0.
+    # Overlap occurs strictly inside [0.02, 0.18], which falls completely between coarse samples of width 0.20 mm.
+    bodies = {
+        'TabA': block(-0.08, 0.0, -4, 4, -4, 4),
+        'TabB': block(0.02, 0.10, -4, 4, -4, 4),
+    }
+    return check(bodies, {
+        'movers': {'a': ['TabA']},
+        'path': [{'a': [-2.0, 0, 0]}, {'a': [0.0, 0, 0]}],
+        'pairs': [{'between': ['TabA', 'TabB'], 'clear_mm': 0, 'stop': 'end', 'within_mm': 5.0}],
+    })
+
+
 if __name__ == '__main__':
     print(json.dumps({name: CASES[name]() for name in sys.argv[1:] or CASES}, allow_nan=False))

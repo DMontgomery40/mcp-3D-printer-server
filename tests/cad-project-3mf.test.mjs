@@ -295,6 +295,20 @@ test("cad_run edits a designer's 3MF and makes a new two-plate project (real CAD
   assert.equal(ready.ready, true, JSON.stringify(ready.purpose.blocked));
   assert.equal(ready.final, true);
   assert.ok(fs.existsSync(ready.renders.use));
+  // Verified part_stl_sha256 is preserved in both the returned receipt and cad-result.json while keeping design-checks/1 exact.
+  const readyReceipt = JSON.parse(fs.readFileSync(ready.result_manifest, "utf8"));
+  assert.deepEqual(Object.keys(ready.part_stl_sha256 ?? {}).sort(), ["0.stl", "1.stl", "2.stl"]);
+  assert.deepEqual(readyReceipt.part_stl_sha256, ready.part_stl_sha256);
+  assert.deepEqual(ready.purpose.part_stl_sha256, ready.part_stl_sha256);
+  const { createHash } = await import("node:crypto");
+  const dc = ready.design_checks;
+  const expectedDcId = createHash("sha256").update(JSON.stringify([
+    "design-checks/1", ready.lineage_id, ready.parameters_sha256,
+    Object.keys(ready.input_hashes).sort().map(k => [k, ready.input_hashes[k]]),
+    ready.stl_sha256, ready.three_mf_sha256, dc.scope, dc.conditions,
+    dc.findings.map(r => [r.name, r.status, r.detail]), dc.limitations,
+  ])).digest("hex");
+  assert.equal(dc.id, expectedDcId, "design-checks/1 wire hash formula must remain byte-compatible with scan-to-make");
   const refused = await call("cad_run", { script: stand, parameters: { case: "no_pad" }, output_dir: dir, name: "stand-broken", final: true });
   assert.equal(refused.valid, true);
   assert.equal(refused.final, false);
@@ -302,10 +316,10 @@ test("cad_run edits a designer's 3MF and makes a new two-plate project (real CAD
   assert.equal(JSON.parse(fs.readFileSync(refused.result_manifest, "utf8")).final, false);
   for (const run of [ready, refused])
     assert.deepEqual(run.three_mf_project.plates.map(plate => plate.parts.map(part => [part.name, part.filament])), [[["Base", 1], ["Grip pad", 2], ["Stop", 1]]]);
-  // Mutating a part STL inside use() invalidates printable part mesh binding and omits design_checks evidence.
-  const tamperScript = `
+  // Mutating a part STL, dropping a face, or substituting both parts.step & 0.stl inside use() omits design_checks.
+  const makeUseTamper = (body) => `
 from pathlib import Path
-from build123d import Box, Compound, Pos, export_stl
+from build123d import Box, Compound, Pos, export_step, export_stl
 P = {}
 PURPOSE = {"for": "a desk tray", "modelled_on": "valet tray", "mounts": [{"body": "desk", "by": "rests"}]}
 def build():
@@ -313,17 +327,38 @@ def build():
   proj.add_part(Pos(0, 0, 5) * Box(40, 40, 10), name="Tray", object="Tray", filament=1)
   return proj
 def use():
-  for stl in Path(__file__).parent.glob("*.parts/0.stl"):
-    export_stl(Pos(25, 0, 5) * Box(40, 40, 10), str(stl))
+${body}
   tray = Pos(0, 0, 5) * Box(40, 40, 10); tray.label = "Tray"
   desk = Pos(0, 0, -5) * Box(200, 200, 10); desk.label = "world:desk"
   return Compound(children=[tray, desk])
 `;
-  const tampered = await call("cad_run", { script: tamperScript, output_dir: dir, name: "tampered", final: true });
+  const tampered = await call("cad_run", {
+    script: makeUseTamper('  for stl in Path(__file__).parent.glob("*.parts/0.stl"):\n    export_stl(Pos(25, 0, 5) * Box(40, 40, 10), str(stl))'),
+    output_dir: dir, name: "tampered", final: true,
+  });
   assert.equal(tampered.ready, false);
   assert.equal(tampered.final, false);
   assert.equal(tampered.design_checks, undefined, "tampered part STL must omit design_checks evidence");
+  assert.equal(tampered.part_stl_sha256, undefined);
   assert.ok(tampered.purpose.requirements.some(q => q.requirement === "printable part meshes" && q.status === "fail"), JSON.stringify(tampered.purpose.requirements));
+
+  const openStl = await call("cad_run", {
+    script: makeUseTamper('  import struct\n  for stl in Path(__file__).parent.glob("*.parts/0.stl"):\n    b = bytearray(stl.read_bytes())\n    n = struct.unpack_from("<I", b, 80)[0] - 1\n    struct.pack_into("<I", b, 80, n)\n    stl.write_bytes(bytes(b[:84 + 50 * n]))'),
+    output_dir: dir, name: "open-stl", final: true,
+  });
+  assert.equal(openStl.ready, false);
+  assert.equal(openStl.final, false);
+  assert.equal(openStl.design_checks, undefined, "open/non-watertight part STL must omit design_checks evidence");
+  assert.ok(openStl.purpose.requirements.some(q => q.requirement === "printable part meshes" && q.status === "fail" && /watertight/i.test(q.says)), JSON.stringify(openStl.purpose.requirements));
+
+  const dualSub = await call("cad_run", {
+    script: makeUseTamper('  small = Pos(0, 0, 5) * Box(10, 10, 10)\n  for pdir in Path(__file__).parent.glob("*.parts"):\n    export_stl(small, str(pdir / "0.stl"))\n    export_step(Compound(children=[small]), str(pdir / "parts.step"))'),
+    output_dir: dir, name: "dual-sub", final: true,
+  });
+  assert.equal(dualSub.ready, false);
+  assert.equal(dualSub.final, false);
+  assert.equal(dualSub.design_checks, undefined, "substituting both parts.step and 0.stl must omit design_checks evidence");
+  assert.ok(dualSub.purpose.requirements.some(q => q.requirement === "printable part meshes" && q.status === "fail" && /model\.step/i.test(q.says)), JSON.stringify(dualSub.purpose.requirements));
   await assert.rejects(call("cad_run", { script: EDIT, output_dir: dir, name: "solid-edit", inputs: [{ name: "kit", path: path.join(dir, "kit.3mf") }] }), /Editing a 3MF runs with mode/);
 });
 

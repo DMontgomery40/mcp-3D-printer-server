@@ -830,7 +830,7 @@ export class CadEngine {
           delete checked._part_stl_sha256;
           delete checked._part_stls_verified;
           const printed = built.stdout.trim();
-          const project = await this.project3mf(job, name, snapshots, partStlHashes);
+          const project = await this.project3mf(job, name, snapshots, partStlHashes, partStlsVerified !== false);
           // final is the designer's selection, and it no longer stands on its own word (scan-to-make #608): a solid
           // design is selected only when the engine found it ready, its purpose evaluated on the design as used.
           const blocked: string[] = Array.isArray(checked.purpose?.blocked) ? checked.purpose.blocked : [];
@@ -960,6 +960,7 @@ export class CadEngine {
     name: string,
     inputs: Record<string, string>,
     expectedPartHashes?: Record<string, string>,
+    recordVerifiedHashes = true,
   ): Promise<Record<string, unknown>> {
     const manifestName = `${name}.project.json`;
     const manifestPath = path.join(job, manifestName);
@@ -976,45 +977,40 @@ export class CadEngine {
     if (!dir || dir.isSymbolicLink() || !dir.isDirectory()) {
       throw new Error("The design's 3MF project parts are missing or unsafe.");
     }
-    const verifyPartStls = async (): Promise<Record<string, string>> => {
-      const hashes: Record<string, string> = {};
-      const indices = new Set<number>();
-      if (Array.isArray(parsedManifest?.objects)) {
-        for (const obj of parsedManifest.objects) {
-          if (Array.isArray(obj?.parts)) {
-            for (const part of obj.parts) {
-              if (Number.isInteger(part?.stl) && part.stl >= 0) indices.add(part.stl);
-            }
+    const partBuffers = new Map<number, Buffer>();
+    const verifiedHashes: Record<string, string> = {};
+    const indices = new Set<number>();
+    if (Array.isArray(parsedManifest?.objects)) {
+      for (const obj of parsedManifest.objects) {
+        if (Array.isArray(obj?.parts)) {
+          for (const part of obj.parts) {
+            if (Number.isInteger(part?.stl) && part.stl >= 0) indices.add(part.stl);
           }
         }
-      } else if (Array.isArray(parsedManifest?.edits)) {
-        for (const edit of parsedManifest.edits) {
-          if (Number.isInteger(edit?.stl) && edit.stl >= 0) indices.add(edit.stl);
-        }
       }
-      for (const idx of indices) {
-        const fname = `${idx}.stl`;
-        const raw = await this.readSafeSidecar(job, [partsDirName, fname], 64 * 1024 * 1024);
-        const digest = createHash("sha256").update(raw).digest("hex");
-        if (expectedPartHashes && expectedPartHashes[fname] !== digest) {
-          throw new Error(`Printable part STL ${fname} changed after inspection.`);
-        }
-        hashes[fname] = digest;
-      }
-      return hashes;
-    };
-    const beforeHashes = await verifyPartStls();
-    const out = path.join(job, `${name}.3mf`);
-    const written = await writeCadProject3mf(parsedManifest, partsDir, inputs, out);
-    const afterHashes = await verifyPartStls();
-    for (const [fname, digest] of Object.entries(beforeHashes)) {
-      if (afterHashes[fname] !== digest) {
-        throw new Error(`Printable part STL ${fname} changed while writing the 3MF.`);
+    } else if (Array.isArray(parsedManifest?.edits)) {
+      for (const edit of parsedManifest.edits) {
+        if (Number.isInteger(edit?.stl) && edit.stl >= 0) indices.add(edit.stl);
       }
     }
+    // Read each printable part STL once (O_NOFOLLOW, bounded), verify against inspector hashes, and pass the exact
+    // verified in-memory bytes to writeCadProject3mf so there is no TOCTOU re-read from disk.
+    for (const idx of indices) {
+      const fname = `${idx}.stl`;
+      const raw = await this.readSafeSidecar(job, [partsDirName, fname], 64 * 1024 * 1024);
+      const digest = createHash("sha256").update(raw).digest("hex");
+      if (expectedPartHashes && expectedPartHashes[fname] !== digest) {
+        throw new Error(`Printable part STL ${fname} changed after inspection.`);
+      }
+      partBuffers.set(idx, raw);
+      verifiedHashes[fname] = digest;
+    }
+    const out = path.join(job, `${name}.3mf`);
+    const written = await writeCadProject3mf(parsedManifest, partsDir, inputs, out, partBuffers);
     const listed = await listModelPlates(out);
     return {
       three_mf: out,
+      ...(recordVerifiedHashes && Object.keys(verifiedHashes).length ? { part_stl_sha256: verifiedHashes } : {}),
       three_mf_project: {
         base: written.base,
         changes: written.changed,
