@@ -469,6 +469,35 @@ test("a taped plate above the loaded bracket's own lends it no tape, however nea
     assert.match(find(inspect("project_brackets.py", "solid", {}, { plate: 0 }, edit), "tape on wall, sustained (Left bracket)").says, /peak tension 4[45][0-9.]* kPa.* over 1600 mm\^2/);
 });
 
+test("a load tipping away from a lower shelf cannot borrow its tape", runtime, () => {
+  const samples = [-28, -32, -40].map(drill_x => ["project_brackets.py", { wide:100, low:0.4, drill_x }]);
+  for (const r of purposes(samples)) {
+    assert.equal(r.ready, false, r.said + JSON.stringify(r.purpose.blocked));
+    assert.ok(!r.purpose.requirements.some(q => /tape on wall, sustained/.test(q.requirement) && /3200 mm\^2/.test(q.says)));
+  }
+});
+
+test("a flush material insert stays in place even when both its rims lie in existing layer planes", runtime, () => {
+  const samples = ["parts", "relocated", "rotated shift", "crossing"].map(kase =>
+    ["project_stand.py", { dot:true, layers:"build", levels:"flush", case:kase }]);
+  const [ok, ...moved] = purposes(samples);
+  assert.equal(ok.ready, true, JSON.stringify(ok.purpose.blocked));
+  for (const r of moved) refused(r, /does not show Stand as printed/);
+});
+
+test("refusing to enumerate ambiguous loads never claims those cases were checked", runtime, () => {
+  const r = inspect("project_brackets.py", "solid", {}, { jaws:"both" }, script => script
+    .replace('{"body": "drill", "mass_g": 800}', Array.from({length:7}, (_,i) => '{"body":"item'+i+'","mass_g":12}').join(','))
+    .replace('    return Compound(children=[left, right, drill, wall])',
+      '    items = [Pos(0, 16 + 10*i, 44) * Box(60, 8, 8) for i in range(7)]\n' +
+      '    for i, item in enumerate(items): item.label = f"held:item{i}"\n' +
+      '    return Compound(children=[left, right, *items, wall])'));
+  assert.equal(r.ready, false);
+  assert.equal(r.purpose.loads.length, 0);
+  assert.ok(r.purpose.requirements.some(q => q.status === "not_modelled" && /7 held bodies/.test(q.says)));
+  assert.ok(!r.purpose.not_checked.some(note => note.includes("was checked with all of it")));
+});
+
 test("a support that a load does not reach shares it only where the load would tip onto it", runtime, () => {
   const wide = 100, low = 0.4;
   const [level, near] = verdicts("project_brackets.py", [[{ wide }, null], [{ wide, low }, null], [{ wide, low, drill_x: -22 }, ["tape on wall, sustained (Left bracket)", /over 1600 mm\^2/]]]);

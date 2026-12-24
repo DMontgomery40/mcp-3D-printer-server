@@ -23,6 +23,8 @@ def base():
 def slab(low, high):
     return base() & (Pos(0, 0, (low + high) / 2) * Box(300, 300, high - low))
 def layers():
+    if P["levels"] == "flush":
+        return [slab(0, 0.2), slab(0.2, 8)]
     return [slab(float(z) - P["cut"] / 2, float(z) + P["cut"] / 2) for z in P["levels"].split()]
 def stop():
     return Pos(0, 0, 6) * Box(10, 60, 12)
@@ -31,7 +33,7 @@ def build():
     for name, part in [(f"Layer {k}", s) for k, s in enumerate(layers(), 1)] if P["layers"] == "build" else [("Base", base())]:
         project.add_part(part, name=name, filament=1, object="Stand")
     project.add_part(pad(), name="Grip pad", filament=2, object="Stand")
-    project.add_part(Pos(80, 0, 0) * stop(), name="Stop", filament=1)
+    project.add_part(Pos(80, 0, 0) * stop(), name="Stop", filament=1, plate=2 if P["levels"] == "flush" else 1)
     return project
 def use():
     case = P["case"]
@@ -41,7 +43,11 @@ def use():
         return build()
     turn = Location((200, 50, 0), (0, 0, 30))
     if case == "relocated":                                     # the recess and the pad in it, both elsewhere
-        SHIFT[:] = [2, 6]
+        SHIFT[:] = [-2.8, 0] if P["levels"] == "flush" else [2, 6]
+    elif case == "rotated shift":
+        SHIFT[:] = [-1.4, 1.4]
+    elif case == "crossing":
+        SHIFT[:] = [-1.6, 0]
     bases = layers() if P["layers"] == "use" else [base()]
     moved = {"slipped": Pos(0, 6, 0), "nudged": Pos(0, 0.1, 0), "apart": Pos(0, 0, -20)}.get(case, Pos(0, 0, 0))
     parts = bases + ([] if case == "no_pad" else [moved * pad()])

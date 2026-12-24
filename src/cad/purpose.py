@@ -587,18 +587,42 @@ def _hangs(pieces, held, standing, one=()):
         return bears[i, j]
     joined = lambda i, j: (min(i, j), max(i, j)) in one or lies(max(i, j), min(i, j)) is not None
 
+    unsupported = set()
+
     def under(j, able):
-        """Those of the pieces that a body rests on. One within TOUCH_MM of it that it does not reach has none of its
-        weight while it lies steady on those it does reach: its centre of mass is over them."""
+        """Only count a lower contact when the load could tip onto it. If even the full set of
+        upward contacts cannot balance gravity, it provides no basis for pooling mounts."""
         from shapely.geometry import MultiPoint, Point
-        rests = [i for i in able if how(i, j) == 'rests']
-        reach, corners = [], []
-        for i in rests if len(rests) > 1 else ():
-            p = _lies(bodies[j], bodies[i], PATCH_MM)
-            up = None if p is None else p['normals'][:, 2] < -0.5
-            if up is not None and p['areas'][up].sum() >= FACE_MM2:
-                reach.append(i); corners += p['tri'][up][:, :, :2].reshape(-1, 2).tolist()
-        return reach if corners and MultiPoint(corners).convex_hull.buffer(1e-6).contains(Point(*bodies[j]['com'][:2])) else rests
+        rests = sorted(i for i in able if how(i, j) == 'rests')
+        if len(rests) < 2:
+            return rests
+        centre = Point(*bodies[j]['com'][:2])
+        def holds(patches):
+            points = [q for corners in patches.values() for q in corners]
+            return bool(points) and MultiPoint(points).convex_hull.buffer(1e-6).contains(centre)
+
+        def patches(reach):
+            sites = {}
+            for i in rests:
+                p = lies(j, i) if reach == TOUCH_MM else _lies(bodies[j], bodies[i], reach)
+                if p is None:
+                    continue
+                up = p['normals'][:, 2] < -0.5
+                if p['areas'][up].sum() >= FACE_MM2:
+                    sites[i] = p['tri'][up][:, :, :2].reshape(-1, 2).tolist()
+            return sites
+
+        actual = patches(PATCH_MM)
+        if holds(actual):
+            # A separate shelf outside the footprint needed to balance this body is not a counterweight.
+            alone = [i for i, points in actual.items() if holds({i: points})]
+            return alone if len(alone) == 1 else list(actual)
+        possible = patches(TOUCH_MM)
+        if actual and holds(possible):
+            return list(possible)
+        if not any(how(i, j) == 'grips' for i in able):
+            unsupported.add(j)
+        return []
 
     def between(i, j):
         """Whether piece i, itself on a mount, has j lying on it on the side away from that mount; where both stand on
@@ -674,7 +698,7 @@ def _hangs(pieces, held, standing, one=()):
                 del waiting[j]
             structures.append(sorted(some)); doubts.append(maybe)
     gripped = [(j, i) for (j, i), v in bears.items() if v == 'grips' and j >= n > i and i in carried - set(standing) and not any(how(k, i) == 'rests' or (k < n and joined(k, i)) for k in touching[i] & carried)]
-    return {'touching': touching, 'carried': carried, 'structures': structures, 'doubts': doubts, 'joints': joints, 'beside': beside, 'gripped': gripped}
+    return {'touching': touching, 'carried': carried, 'structures': structures, 'doubts': doubts, 'unsupported': unsupported, 'joints': joints, 'beside': beside, 'gripped': gripped}
 
 
 def _exact(solid, bodies=()):
@@ -693,7 +717,7 @@ def _exact(solid, bodies=()):
         out['corners'] = np.unique(np.concatenate([corners] + [w['corners'] for w in within]).round(5), axis=0)
         out['inner'] = np.concatenate([w['points'] for w in within])
         out['made_of'] = {'solid': Compound(list(bodies))}
-        out['bodies'] = [{'solid': b} for b in bodies]
+        out['bodies'] = within
     return out
 
 
@@ -769,10 +793,15 @@ def _slack(volume):
     return EXACT_MM3 + 1e-7 * volume
 
 
+def _matching_properties(a, b):
+    return (abs(a['volume'] - b['volume']) <= _slack(b['volume']) and abs(a['area'] - b['area']) <= 1e-5 * b['area']
+            and np.abs(a['moments'] - b['moments']).max() <= 1e-5 * b['moments'][-1])
+
+
 def _same_solid(a, b, mirror=False):
     """Whether a rigid move (with mirror, a reflection) lays solid a exactly on solid b, and the bodies a was fused from,
     where it was, along the surfaces of those b is made of, each of them once."""
-    if abs(a['volume'] - b['volume']) > _slack(b['volume']) or abs(a['area'] - b['area']) > 1e-5 * b['area'] or np.abs(a['moments'] - b['moments']).max() > 1e-5 * b['moments'][-1]:
+    if not _matching_properties(a, b):
         return False
     failed = []
     for turn in _turns(a, b, mirror):
@@ -807,6 +836,23 @@ def _once(a, b, turn):
     bodies, parts = a.get('bodies', []), b.get('bodies') or [b]
     if not bodies:
         return True
+    # A complete insert shown separately has to be where the printed insert is. A moved
+    # recess can leave both rims on other parts' layer planes, even though its wall has moved.
+    # A recut with no corresponding whole part still goes through the coverage checks below.
+    if len(parts) > 1:
+        for body in bodies:
+            like = [part for part in parts if _matching_properties(body, part)]
+            if not like:
+                continue
+            centre = turn @ (body['com'] - a['com']) + b['com']
+            def seated(part):
+                if np.linalg.norm(centre - part['com']) > EXACT_MM:
+                    return False
+                # Check in this assembly pose, not a fresh alignment of the insert alone.
+                return _on_surface((body['points'] - a['com']) @ turn.T + b['com'], part) and \
+                    _on_surface((part['points'] - b['com']) @ turn + a['com'], body)
+            if not any(seated(part) for part in like) and any(_same_solid(body, part, np.linalg.det(turn) < 0) for part in like):
+                return False
     apart = sum(float(x['solid'].volume) for x in bodies) <= a['volume'] + _slack(a['volume'])      # but for what that slack may hide
     if any(_closed(x) is None for x in bodies):
         return apart and all(_overlap(x['solid'], y['solid'])[0] <= EXACT_MM3 for k, x in enumerate(bodies) for y in bodies[:k])
@@ -1229,8 +1275,11 @@ def evaluate(use_step, compiled, built=None, pieces=None):
             notes.append(f'how the printed pieces that touch are joined, and whether the joints hold: {pairs(hangs["joints"])}')
         if hangs['beside']:
             notes.append(f'whether pieces that only lie side by side are joined; each was checked on its own contacts: {pairs(hangs["beside"])}')
-        for j in sorted({k for units in doubts for unit in units for k in unit if k >= n}):
-            notes.append(f'which of the pieces that touch held:{things[j - n]["name"]} carries it: none is under it or closely round it, so each that may was checked with all of it and with none')
+        for j in sorted(hangs['unsupported']):
+            name = 'held:' + things[j - n]['name']
+            results.append({'requirement': f'support of {name}', 'status': 'not_modelled',
+                            'says': 'the centre of mass is outside the support area or no bearing surface is reached',
+                            'fix': f'Show how {name} is supported in use(): place contacts under its centre of mass or model the grip that prevents tipping'})
         for j, i in hangs['gripped']:
             notes.append(f'whether held:{things[j - n]["name"]} grips {bodies[i]["name"]}: only the close fit round it keeps the piece up')
     # The faces requirement: the held object's exposed face turned toward the person's eye.
@@ -1323,6 +1372,7 @@ def evaluate(use_step, compiled, built=None, pieces=None):
         return masses, [(label + f' with {elsewhere} held elsewhere', *case) for label, *case in cases] if elsewhere else cases
 
     # A structure that touches no other carries its own weight and what it holds on its own contacts only.
+    evaluated = set()
     loaded = [g for g in range(len(structures)) if any(q == g for _, _, q in patches)]
     for g in loaded:
         contacts = [(m, p) for m, p, q in patches if q == g]
@@ -1382,6 +1432,13 @@ def evaluate(use_step, compiled, built=None, pieces=None):
                 steady, brief, _ = rows(group(by[kind]), kind, loadings)
                 carry(steady + brief)
             notes.append(f'the strength of the {kind} interface on {names}: its loads are computed (purpose.loads), its capacity is not')
+        if len(loads) > before:
+            evaluated.add(g)
+    for j in sorted({k for units in doubts for unit in units for k in unit if k >= len(bodies)}):
+        maybe = {i for i, units in enumerate(doubts) if any(j in unit for unit in units)}
+        if maybe <= evaluated:
+            name = 'held:' + things[j - len(bodies)]['name']
+            notes.append(f'which of the pieces that touch {name} carries it: each possible carrier was checked with all of it and with none')
     return results, loads, notes
 
 
