@@ -328,6 +328,47 @@ test("matchFilamentPreset and parseFilamentPresetMatch handle variants, fibers, 
   assert.equal(matchFilamentPreset(amsTpuOnly, { material: "TPU", finish: "68D" }).matchedPreset?.id, "Bambu TPU for AMS @BBL H3C");
   assert.equal(matchFilamentPreset(amsTpuOnly, { material: "TPU for AMS" }).matchedPreset?.id, "Bambu TPU for AMS @BBL H3C");
 
+  // Support materials stay distinct from regular PLA/PA/ABS presets (even when filament_type is PLA/PA/ABS)
+  const supportCatalog = [
+    ...presets,
+    { id: "Bambu Support For PLA @BBL H3C", displayName: "Bambu Support For PLA", vendor: "Bambu Lab", material: "PLA", source: "system", defaultOpacity: "opaque", settings: { nozzleTemp: 220 } },
+    { id: "Bambu Support For PLA/PETG @BBL H3C", displayName: "Bambu Support For PLA/PETG", vendor: "Bambu Lab", material: "PLA", source: "system", defaultOpacity: "clear", settings: { nozzleTemp: 230 } },
+    { id: "Bambu Support For PA/PET @BBL H3C", displayName: "Bambu Support For PA/PET", vendor: "Bambu Lab", material: "PA", source: "system", defaultOpacity: "opaque", settings: { nozzleTemp: 280 } },
+    { id: "Bambu Support for ABS @BBL H3C", displayName: "Bambu Support for ABS", vendor: "Bambu Lab", material: "ABS", source: "system", defaultOpacity: "opaque", settings: { nozzleTemp: 260 } },
+    { id: "Bambu ABS @BBL H3C", displayName: "Bambu ABS", vendor: "Bambu Lab", material: "ABS", source: "system", defaultOpacity: "opaque", settings: { nozzleTemp: 270 } },
+    { id: "Bambu PA6-CF @BBL H3C", displayName: "Bambu PA6-CF", vendor: "Bambu Lab", material: "PA6-CF", source: "system", defaultOpacity: "opaque", settings: { nozzleTemp: 290 } },
+    { id: "Bambu PAHT-CF @BBL H3C", displayName: "Bambu PAHT-CF", vendor: "Bambu Lab", material: "PA-CF", source: "system", defaultOpacity: "opaque", settings: { nozzleTemp: 290 } },
+  ];
+  const supPlaPetg = matchFilamentPreset(supportCatalog, { material: "Support for PLA/PETG" });
+  assert.equal(supPlaPetg.matchedMaterial, "SUPPORT-PLA");
+  assert.equal(normalizeMaterial(supPlaPetg.matchedMaterial), "SUPPORT-PLA");
+  assert.equal(supPlaPetg.matchedPreset?.id, "Bambu Support For PLA/PETG @BBL H3C");
+  const supPla = matchFilamentPreset(supportCatalog, { material: "Support for PLA" });
+  assert.equal(supPla.matchedMaterial, "SUPPORT-PLA");
+  assert.equal(supPla.matchedPreset?.id, "Bambu Support For PLA @BBL H3C");
+  const supPa = matchFilamentPreset(supportCatalog, { material: "Support for PA/PET" });
+  assert.equal(supPa.matchedMaterial, "SUPPORT-PA");
+  assert.equal(normalizeMaterial(supPa.matchedMaterial), "SUPPORT-PA");
+  assert.equal(supPa.matchedPreset?.id, "Bambu Support For PA/PET @BBL H3C");
+  const supAbs = matchFilamentPreset(supportCatalog, { material: "Support for ABS" });
+  assert.equal(supAbs.matchedMaterial, "ABS");
+  assert.equal(supAbs.matchedPreset?.id, "Bambu Support for ABS @BBL H3C");
+  assert.equal(matchFilamentPreset(supportCatalog, { material: "PA6-CF", vendor: "Bambu Lab" }).matchedPreset?.id, "Bambu PA6-CF @BBL H3C");
+  assert.equal(matchFilamentPreset(supportCatalog, { material: "PAHT-CF", vendor: "Bambu Lab" }).matchedPreset?.id, "Bambu PAHT-CF @BBL H3C");
+
+  // Compound polymers (PC-ABS, PLA-PETG) never satisfy unblended single-polymer requests
+  const compoundCatalog = [
+    { id: "Generic PC-ABS @BBL H3C", displayName: "Generic PC-ABS", vendor: "Generic", material: "PC-ABS", source: "system", defaultOpacity: "opaque", settings: { nozzleTemp: 275 } },
+    { id: "Generic PLA-PETG @BBL H3C", displayName: "Generic PLA-PETG", vendor: "Generic", material: "PLA-PETG", source: "system", defaultOpacity: "opaque", settings: { nozzleTemp: 235 } },
+  ];
+  assert.equal(matchFilamentPreset(compoundCatalog, { material: "PC" }).matchedPreset, undefined);
+  assert.equal(matchFilamentPreset(compoundCatalog, { material: "ABS" }).matchedPreset, undefined);
+  assert.equal(matchFilamentPreset(compoundCatalog, { material: "PLA" }).matchedPreset, undefined);
+  const pcAbs = matchFilamentPreset(compoundCatalog, { material: "PC-ABS" });
+  assert.equal(pcAbs.matchedMaterial, "PC-ABS");
+  assert.equal(pcAbs.matchedPreset?.id, "Generic PC-ABS @BBL H3C");
+  assert.equal(matchFilamentPreset(compoundCatalog, { material: "ABS-PC" }).matchedPreset?.id, "Generic PC-ABS @BBL H3C");
+
   assert.deepEqual(parseFilamentPresetMatch({ material: " PLA ", finish: " Silk ", opacity: "opaque" }), { material: "PLA", finish: "Silk", opacity: "opaque" });
   assert.throws(() => parseFilamentPresetMatch({ material: "" }), /non-empty/);
   assert.throws(() => parseFilamentPresetMatch({ material: "PLA", extra: true }), /Unknown match property/);

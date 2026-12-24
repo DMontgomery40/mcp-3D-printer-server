@@ -1210,6 +1210,32 @@ function matchTokens(text: string): string[] {
 
 const KNOWN_POLYMER_TOKEN = /^(?:PPA|PPS|PETG|PLA|ABS|ASA|TPU|PVA|BVOH|HIPS|PP|POM|PET|PA(?:6|12|HT)?|PC|NYLON)$/;
 
+function supportMaterialCode(text: string): "SUPPORT-PLA" | "SUPPORT-PA" | undefined {
+  const upper = text.trim().toUpperCase().replace(/^BAMBU(?: LAB)?\s+/, "").replace(/^GENERIC\s+/, "");
+  if (
+    upper === "SUPPORT-PLA" ||
+    /\bSUPPORT(?: FOR)?[\s-]+(?:PLA(?:[ /]+PETG)?|W)\b/.test(upper) ||
+    /\bPLA(?:[ /]+PETG)?[\s-]+SUPPORT\b/.test(upper)
+  ) return "SUPPORT-PLA";
+  if (
+    upper === "SUPPORT-PA" ||
+    /\bSUPPORT(?: FOR)?[\s-]+(?:PA(?:[ /]+PET)?|G)\b/.test(upper) ||
+    /\bPA(?:[ /]+PET)?[\s-]+SUPPORT\b/.test(upper)
+  ) return "SUPPORT-PA";
+  return undefined;
+}
+
+function canonicalPolymer(token: string): string {
+  if (token === "NYLON" || /^PA(?:6|12|HT)$/.test(token)) return "PA";
+  return token;
+}
+
+function samePolymerSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const item of a) if (!b.has(item)) return false;
+  return true;
+}
+
 /**
  * Resolve a spool label's material, finish, vendor, opacity, and optional basePreset hint
  * against the installed slicer preset catalog.
@@ -1218,19 +1244,34 @@ export function matchFilamentPreset(
   presets: readonly FilamentPresetSummary[],
   match: FilamentPresetMatch,
 ): { matchedMaterial?: string; matchedPreset?: FilamentPresetSummary } {
-  const tokens = matchTokens([match.material, match.finish].filter(Boolean).join(" "));
+  const rawLabel = [match.material, match.finish].filter(Boolean).join(" ");
+  const tokens = matchTokens(rawLabel);
+  const supportCode = supportMaterialCode(rawLabel);
+  const isSupport = supportCode !== undefined || tokens.includes("SUPPORT");
   const reinforcement = tokens.find(t => t === "CF" || t === "GF");
-  const knownPolymer = tokens.find(t => KNOWN_POLYMER_TOKEN.test(t));
-  const polymer = knownPolymer ?? tokens.find(t => t && t !== "CF" && t !== "GF");
-  if (!polymer || !/[A-Z]/.test(polymer)) return {};
-  const basePolymer = polymer === "NYLON" ? "PA" : polymer;
-  const matchedMaterial = reinforcement
-    ? `${basePolymer}-${reinforcement}`
-    : knownPolymer
-      ? basePolymer
-      : match.material.trim();
-  const family = presetPolymerFamily(matchedMaterial);
-  const variants = new Set(tokens.filter(t => t !== polymer));
+  const knownList = tokens.filter(t => KNOWN_POLYMER_TOKEN.test(t));
+  const polymer = knownList[0] ?? tokens.find(t => t && t !== "CF" && t !== "GF");
+  if (!isSupport && (!polymer || !/[A-Z]/.test(polymer))) return {};
+
+  const requestedPolymers = new Set(knownList.map(canonicalPolymer));
+  const canonicalKnown = [...new Set(knownList.map(t => (t === "NYLON" ? "PA" : t)))];
+  const basePolymer = canonicalKnown.length > 0 ? canonicalKnown.join("-") : (polymer ?? "");
+  const matchedMaterial = isSupport
+    ? (supportCode ?? (knownList.length > 0 ? basePolymer : match.material.trim()))
+    : reinforcement
+      ? `${basePolymer}-${reinforcement}`
+      : knownList.length > 0
+        ? basePolymer
+        : match.material.trim();
+  const family = isSupport ? (supportCode ?? presetPolymerFamily(matchedMaterial)) : presetPolymerFamily(matchedMaterial);
+  const polymerTokenSet = new Set(
+    isSupport
+      ? ["SUPPORT", "FOR"]
+      : knownList.length > 0
+        ? knownList.filter(t => !/^PA(?:6|12|HT)$/.test(t))
+        : [polymer!],
+  );
+  const variants = new Set(tokens.filter(t => !polymerTokenSet.has(t)));
   const hardness = tokens.find(t => /^\d{2,3}[AD]$/.test(t));
   if (
     match.opacity === "translucent" ||
@@ -1243,22 +1284,49 @@ export function matchFilamentPreset(
   let best: FilamentPresetSummary | undefined;
   let score = -Infinity;
   for (const preset of presets) {
-    const tags = matchTokens([preset.material, preset.displayName, preset.id.split("@")[0]].join(" "));
+    const presetText = [preset.material, preset.displayName, preset.id.split("@")[0]].join(" ");
+    const tags = matchTokens(presetText);
+    if ((tags.includes("CLEAR") || tags.includes("TRANSPARENT")) && !tags.includes("TRANSLUCENT")) {
+      tags.push("TRANSLUCENT");
+    }
+    const presetSupportCode = supportMaterialCode(presetText);
+    const presetIsSupport = presetSupportCode !== undefined || tags.includes("SUPPORT");
+    if (isSupport !== presetIsSupport) continue;
+    const presetPolymers = new Set(tags.filter(t => KNOWN_POLYMER_TOKEN.test(t)).map(canonicalPolymer));
+    if (isSupport) {
+      if (supportCode) {
+        if (presetSupportCode !== supportCode) continue;
+      } else {
+        if (presetSupportCode !== undefined) continue;
+        if (requestedPolymers.size > 0 && !samePolymerSet(requestedPolymers, presetPolymers)) continue;
+        if (requestedPolymers.size === 0 && (presetPolymers.size > 0 || presetPolymerFamily(preset.material) !== family)) continue;
+      }
+    } else {
+      const fibre = tags.find(t => t === "CF" || t === "GF");
+      if (fibre !== reinforcement) continue;
+      if (requestedPolymers.size > 0) {
+        if (!samePolymerSet(requestedPolymers, presetPolymers)) continue;
+      } else {
+        if (presetPolymers.size > 0) continue;
+        const presetMatTokens = matchTokens(preset.material);
+        const presetPolymer = presetMatTokens.find(t => t !== "CF" && t !== "GF") ?? preset.material;
+        const presetFamily = presetPolymerFamily(fibre ? `${presetPolymer}-${fibre}` : preset.material);
+        if (presetFamily !== family) continue;
+      }
+    }
+    if (hardness && tags.some(t => /^\d{2,3}[AD]$/.test(t) && t !== hardness)) continue;
+    if (tags.some(t => SPECIAL_BLEND_TOKENS.has(t) && !variants.has(t))) continue;
     if ((preset.defaultOpacity === "translucent" || preset.defaultOpacity === "clear") && !tags.includes("TRANSLUCENT")) {
       tags.push("TRANSLUCENT");
     }
-    const fibre = tags.find(t => t === "CF" || t === "GF");
-    const presetMatTokens = matchTokens(preset.material);
-    const presetPolymer = presetMatTokens.find(t => t !== "CF" && t !== "GF") ?? preset.material;
-    const presetFamily = presetPolymerFamily(fibre ? `${presetPolymer}-${fibre}` : preset.material);
-    if (fibre !== reinforcement || presetFamily !== family) continue;
-    if (hardness && tags.some(t => /^\d{2,3}[AD]$/.test(t) && t !== hardness)) continue;
-    if (tags.some(t => SPECIAL_BLEND_TOKENS.has(t) && !variants.has(t))) continue;
 
     const hits = [...variants].filter(t => tags.includes(t)).length;
-    const plain = tags.includes("BASIC") || matchTokens(preset.displayName).every(t => ["GENERIC", ...tokens].includes(t));
+    const extraSupportPolymer = isSupport && tags.some(t => KNOWN_POLYMER_TOKEN.test(t) && !variants.has(t));
+    const vendorTokens = matchTokens(preset.vendor);
+    const plain = tags.includes("BASIC") || matchTokens(preset.displayName).every(t => ["GENERIC", ...vendorTokens, ...tokens].includes(t));
     const rank =
-      hits * 100 +
+      hits * 100 -
+      Number(extraSupportPolymer) * 20 +
       Number(Boolean(match.basePreset) && preset.id === match.basePreset) * 40 +
       Number(plain) * 10 +
       Number(Boolean(match.opacity) && preset.defaultOpacity === match.opacity) * 8 +
