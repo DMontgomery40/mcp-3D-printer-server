@@ -241,7 +241,7 @@ export const CAD_TOOLS = [
         ready: {
           type: "boolean",
           description:
-            "Solid mode: the design's PURPOSE is declared and every requirement it compiles to passed on use(). final: true is recorded only when ready. Absent for mesh mode, check runs and 3MF projects whose script declares no PURPOSE.",
+            "Solid mode: the design's PURPOSE is declared and every requirement it compiles to passed on use(). final: true is recorded only when ready. Absent for mesh mode and 3MF projects.",
         },
         purpose: {
           type: "object",

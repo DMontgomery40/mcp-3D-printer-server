@@ -2,7 +2,6 @@
 Inspection is a fresh process: user stdout, globals and check claims are never receipts.
 """
 import ast
-import copy
 import errno
 import json
 import math
@@ -108,15 +107,13 @@ def main():
         ast.fix_missing_locations(tree)
         from scan_touchup import scan_touchup_factory
         from scan_measure import measure_scan
-        from project3mf import Project3mf, export as export_project, export_parts, project_factory
-        from purpose import applies
+        from project3mf import Project3mf, export as export_project, project_factory
         namespace = {'project_3mf': project_factory(request.get('inputs', {})), '__name__': 'cad_design', '__file__': request['script'], '__cad_parameters__': merged, 'INPUTS': request.get('inputs', {}), 'load_scan': scan_loader(request.get('inputs', {})),
                      'scan_touchup': scan_touchup_factory(request.get('inputs', {})), 'measure_scan': measure_scan}
         exec(compile(tree, request['script'], 'exec'), namespace)
         shape = namespace['build']()
         out = Path(request['output']) / request['name']
-        project = isinstance(shape, Project3mf)
-        if project:
+        if isinstance(shape, Project3mf):
             # A 3MF project: parts and a manifest for the MCP to write the 3MF from, plus the usual combined exports.
             export_project(shape, out, request.get('mode', 'solid'))
         elif request.get('mode', 'solid') == 'mesh':
@@ -129,27 +126,17 @@ def main():
                 raise ValueError('build() must return a valid build123d Shape containing solids.')
             cad.export_stl(shape, str(out) + '.stl', tolerance=0.01, angular_tolerance=0.1)
             cad.export_step(shape, str(out) + '.step')
-        # The design as it is used: the part with what it holds (held:<name>) and what it meets (world:<name>),
-        # Z up. Exported for the inspection process, which computes its loads; the script never reports them.
-        # A use() that fails costs the run its readiness, never the export build() already made. A 3MF project's use()
-        # is called only when the script declares a PURPOSE to evaluate on it.
-        if request.get('mode', 'solid') == 'solid' and callable(namespace.get('use')) and (not project or applies(request, project)):
-            try:
-                if project:
-                    export_parts(shape, out)
-                used = namespace['use']()
-                if not isinstance(used, cad.Shape) or not used.solids():
-                    raise ValueError('use() must return a build123d Shape: a Compound of the part with labelled held:<name> and world:<name> solids.')
-                # STEP keeps one name for all copies of a shape: each body goes out as a shape of its own, so that two
-                # pins made from one keep theirs.
-                kids = list(used.children)
-                if kids:
-                    # The parent's pose is relative to the world. A child's location alone is relative to that parent.
-                    kids = [copy.deepcopy(c).move(used.location) for c in kids]
-                    used = cad.Compound(label=used.label, children=kids)
-                cad.export_step(used, str(out) + '.use.step')
-            except Exception as e:
-                Path(str(out) + '.use.error').write_text(f'{type(e).__name__}: {e}'[:300])
+            # The design as it is used: the part with what it holds (held:<name>) and what it meets (world:<name>),
+            # Z up. Exported for the inspection process, which computes its loads; the script never reports them.
+            # A use() that fails costs the run its readiness, never the export build() already made.
+            if callable(namespace.get('use')):
+                try:
+                    used = namespace['use']()
+                    if not isinstance(used, cad.Shape) or not used.solids():
+                        raise ValueError('use() must return a build123d Shape: a Compound of the part with labelled held:<name> and world:<name> solids.')
+                    cad.export_step(used, str(out) + '.use.step')
+                except Exception as e:
+                    Path(str(out) + '.use.error').write_text(f'{type(e).__name__}: {e}'[:300])
     elif mode == 'inspect':
         from geometry import inspect
         print(json.dumps(inspect(request), allow_nan=False))

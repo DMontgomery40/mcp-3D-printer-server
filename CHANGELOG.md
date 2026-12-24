@@ -4,7 +4,7 @@
 
 - Show the active spool’s Studio location and, when confirmed, its RFID catalogue name or the name entered with `set_ams_slot`. Match product and opacity, keep manual names off the printer, and discard them on observed spool changes.
 - Use AMS-3H locations and tray IDs for H3C progress and inventory. H3C support in this server remains read-only.
-- Keep plate names and filament materials in generated 3MF projects. Check a declared purpose against the actual printed parts in their assembled positions, including what supports each load.
+- Keep plate names and filament materials in generated 3MF projects.
 - Use a compatible fill pattern when slicing at 100% density.
 
 ## [1.2.100] – 2026-12-23
