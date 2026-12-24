@@ -473,6 +473,8 @@ test("a load tipping away from a lower shelf cannot borrow its tape", runtime, (
   const samples = [-28, -32, -40].map(drill_x => ["project_brackets.py", { wide:100, low:0.4, drill_x }]);
   for (const r of purposes(samples)) {
     assert.equal(r.ready, false, r.said + JSON.stringify(r.purpose.blocked));
+    assert.equal(find(r, "support of held:drill").status, "not_modelled", r.said);
+    assert.ok(r.purpose.loads.length, r.said);
     assert.ok(!r.purpose.requirements.some(q => /tape on wall, sustained/.test(q.requirement) && /3200 mm\^2/.test(q.says)));
   }
 });

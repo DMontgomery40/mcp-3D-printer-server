@@ -1393,8 +1393,7 @@ def evaluate(use_step, compiled, built=None, pieces=None):
         alone = len(by) > 1             # other kinds share the load in reality; each kind checked here carries all of it
         tape = by.get('tape', [])
         if tape:
-            g = group(tape)
-            sets = [tape] if float(np.linalg.norm(g['normal'])) >= FLAT else [[t] for t in tape]   # mounts in different planes: each alone
+            sets = [tape] if float(np.linalg.norm(group(tape)['normal'])) >= FLAT else [[t] for t in tape]   # mounts in different planes: each alone
             for items in sets:
                 names = ', '.join(m['body'] for m, _ in items)
                 steady, brief, _ = rows(group(items), 'tape', loadings)
