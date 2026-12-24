@@ -12,7 +12,7 @@
 import fs from "node:fs";
 import { h3cTrayIndex, h3cTrayLabel, isH3cExternal } from "../ams-rack.js";
 import { activeFeed, usesAms3h } from "../counterpart/active-filament.js";
-import { trayIdNumber, trayPresent } from "../counterpart/tray-presence.js";
+import { reportedAt, trayIdNumber, trayPresent } from "../counterpart/tray-presence.js";
 import { isDualNozzleModel, normalizeModel } from "../safety/limits.js";
 import path from "node:path";
 import { detectProfilesRoot } from "../slicer/profile-flatten.js";
@@ -595,9 +595,11 @@ export function externalSpools(status: any, source: FilamentProfileSource | Bamb
   // X1C 01.12 can label its only virtual spool 255 even though tray_now and
   // print_3mf both use 254. Never borrow a legacy tray for a missing nozzle.
   if (!dual && virtual.length > 1) return [];
-  const spools = virtual
-    .filter((slot) => [254, 255].includes(Number(slot?.id)))
-    .map((slot) => ({ slot: dual ? Number(slot.id) : 254, tray: slot }));
+  const spools = virtual.flatMap(tray => {
+    const id = trayIdNumber(tray?.id);
+    if ((id !== 254 && id !== 255) || !reportedAt(virtual, id)) return [];
+    return [{ slot: dual ? id : 254, tray }];
+  });
   if (!dual && !virtual.length && raw?.vt_tray && typeof raw.vt_tray === "object") spools.push({ slot: 254, tray: raw.vt_tray });
   const profiles = resolvedProfiles(source);
   return spools.map(({ slot, tray }) => {

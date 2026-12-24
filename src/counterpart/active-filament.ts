@@ -2,19 +2,13 @@ import { AMS_3H, h3cRackSlot, h3cTrayLabel, isH3cExternal } from "../ams-rack.js
 import { activeExtruder, activeRackTray, unsigned32 } from "../printers/extruders.js";
 import { isDualNozzleModel, modelSpelling, normalizeModel } from "../safety/limits.js";
 import { bambuTrayLabel, NO_COLOUR_NAMES, spoolIdentity, type ColourNames, type SpoolIdentity } from "./spool-identity.js";
-import { hasSpoolTag, trayIdNumber, trayPresent, trayReading } from "./tray-presence.js";
+import { hasSpoolTag, reportedAt, trayIdNumber, trayPresent, trayReading } from "./tray-presence.js";
 
 type Report = Record<string, any>;
 export type ActiveFilament = { slot: string; label?: string; material?: string; color?: string } & Partial<SpoolIdentity>;
 
-function one(items: unknown, id: number): Report | undefined {
-  if (!Array.isArray(items)) return;
-  const found = items.filter(item => trayIdNumber(item?.id) === id);
-  return found.length === 1 ? found[0] : undefined;
-}
-
 export function usesAms3h(raw: Report, model: string | undefined): boolean {
-  return modelSpelling(model ?? "") === "h3c" || one(raw.ams?.ams, AMS_3H) !== undefined;
+  return modelSpelling(model ?? "") === "h3c" || reportedAt(raw.ams?.ams, AMS_3H) !== undefined;
 }
 
 /** Numeric slot for printer operations, Studio label for display. Never borrow a neighbouring tray. */
@@ -41,11 +35,13 @@ export function activeFeed(raw: Report, model = "") {
       const index = trayIdNumber(ams?.tray_now);
       if (index === undefined || index >= 255) return;
       unit = index >= 128 ? index : Math.floor(index / 4);
-      local = index === 254 ? 0 : index % 4;
+      local = index >= 128 ? 0 : index % 4;
     }
     external = unit === 254 || unit === 255;
     if (external && local !== 0) return;
     if (!external && !(unit <= 3 && local <= 3) && !(unit >= 128 && unit <= 135)) return;
+    // AMS HT reports the unit as its global address. Its only physical tray is always zero.
+    if (!external && unit >= 128) local = 0;
     slot = external && !dual ? 254 : unit >= 128 ? unit : unit * 4 + local;
   }
   return {slot, unit, local, external, dual, rack};
@@ -55,17 +51,16 @@ export function activeSpool(raw: Report, model: string, serial?: string, names: 
   const location = activeFeed(raw, model);
   if (!location) return;
   const {slot, unit, external, dual, rack} = location, ams = raw.ams;
-  let {local} = location;
+  const {local} = location;
   let tray: Report | undefined;
   if (external) {
     const virtual = Array.isArray(raw.vir_slot) ? raw.vir_slot : [];
-    if (rack || dual) tray = one(virtual, unit);
+    if (rack || dual) tray = reportedAt(virtual, unit);
     else if (virtual.length === 1 && [254, 255].includes(trayIdNumber(virtual[0]?.id) ?? -1)) tray = virtual[0];
     else if (!virtual.length) tray = raw.vt_tray;
   } else {
-    const trays = one(ams?.ams, unit)?.tray;
-    if (unit >= 128 && Array.isArray(trays) && trays.length === 1 && trayIdNumber(trays[0]?.id) === 0) local = 0;
-    tray = one(trays, local);
+    const trays = reportedAt(ams?.ams, unit)?.tray;
+    tray = reportedAt(trays, local);
   }
   const position = {slot: external && !rack && !dual ? "ext" : String(slot)};
   const identity = tray && spoolIdentity(tray, {serial, ams, unit, local, slot, external}, names);

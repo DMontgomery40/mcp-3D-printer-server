@@ -9,6 +9,7 @@
  * A declaration only records what the caller said. It does not prove what is physically loaded.
  */
 import { isDualNozzleModel } from "./safety/limits.js";
+import { reportedAt, trayIdNumber } from "./counterpart/tray-presence.js";
 
 export const AMS_SLOT_DECLARATION_NOTE =
   "Manual declaration: the printer stores what was sent. Without RFID it does not prove which filament is physically loaded.";
@@ -186,19 +187,15 @@ export function buildAmsSlotPayload(request: AmsSlotRequest, model: string, sequ
 /** The tray as a report shows it, or undefined when the report does not carry it. Presence is not required. */
 export function reportedAmsSlot(raw: Record<string, any>, target: AmsSlotTarget, model: string): Record<string, any> | undefined {
   if (target.kind === "ams") {
-    const units = raw?.ams?.ams;
-    const unit = Array.isArray(units) ? units.find((value: any) => Number(value?.id) === target.amsId) : undefined;
-    const tray = Array.isArray(unit?.tray) ? unit.tray.find((value: any) => Number(value?.id) === target.trayId) : undefined;
-    return tray && typeof tray === "object" ? tray : undefined;
+    const unit = reportedAt(raw?.ams?.ams, target.amsId);
+    return reportedAt(unit?.tray, target.trayId);
   }
   const { report_tray } = amsSlotWireIds(target, model);
   const slots = raw?.vir_slot;
   if (Array.isArray(slots) && slots.length > 0) {
-    const selected = slots.filter((slot: any) => Number(slot?.id) === report_tray);
-    if (selected.length === 1) return selected[0];
-    // A single-nozzle printer with one external slot (X1C 01.12 reports it as 255).
-    if (!isDualNozzleModel(model) && slots.length === 1) return slots[0];
-    return undefined;
+    if (isDualNozzleModel(model)) return reportedAt(slots, report_tray);
+    // A single-nozzle printer can report its only external spool as 254 or 255.
+    return slots.length === 1 && [254, 255].includes(trayIdNumber(slots[0]?.id) ?? -1) ? slots[0] : undefined;
   }
   if (isDualNozzleModel(model)) return undefined;
   return raw?.vt_tray && typeof raw.vt_tray === "object" ? raw.vt_tray : undefined;

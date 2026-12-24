@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { trackedMkdtempSync } from "./support/temp.mjs";
 import { buildAmsSlotPayload, buildAmsSlotRequest } from "../dist/ams-slot.js";
 import { hasSpoolTag } from "../dist/counterpart/tray-presence.js";
-import { manualSpoolName, observeSpoolReport, stampSpoolReport } from "../dist/counterpart/manual-spool.js";
+import { beginSpoolDeclaration, manualSpoolName, observeSpoolReport, stampSpoolReport } from "../dist/counterpart/manual-spool.js";
 import { activeSpool } from "../dist/counterpart/active-filament.js";
 import { BambuImplementation } from "../dist/printers/bambu.js";
 
@@ -50,6 +50,38 @@ async function named() {
   assert.equal(result.spool_name_saved, true, result.spool_name_note);
   return serial;
 }
+test("only one explicitly addressed tray can confirm or change a manual name", () => {
+  const zero = request({tray_id:0}), tray0 = {id:"0", ...NEW};
+  const report = (trays, id="0") => ({ams:{tray_exist_bits:"1", ams:[{id, tray:trays}]}});
+  const confirm = (serial,raw) => {
+    const saving = beginSpoolDeclaration(serial,zero,"P1S");
+    try { return saving.remember(raw); } finally { saving.end(); }
+  };
+  for (const id of [null,"",undefined,"00",false]) {
+    const serial = newSerial();
+    const missing = {...tray0,id};
+    assert.ok(confirm(serial,report([missing])));
+    assert.ok(confirm(serial,{ams:{ams:[{id, tray:[tray0]}]}}));
+    assert.ok(confirm(serial,report([tray0,tray0])));
+    assert.equal(confirm(serial,report([missing,tray0])),undefined);
+    assert.equal(manualSpoolName(serial,0,tray0,true),NAME);
+    observeSpoolReport(serial,report([missing,{...tray0,tag_uid:"12345678"}]));
+    assert.equal(manualSpoolName(serial,0,tray0,true),undefined);
+  }
+});
+
+test("AMS HT B always identifies its own tray zero, even beside a placeholder", () => {
+  for (const other of [{id:null},{id:"1",tray_type:"ABS"}]) {
+    const raw = {ams:{tray_now:"129",ams:[{id:"129",tray:[other,{id:"0",...NEW}]}]}};
+    for (const device of [undefined, {extruder:{state:0, info:[{id:0,snow:0x8101}]}}]) {
+      const active = activeSpool({...raw,device},"P1S");
+      assert.equal(active?.slot,"129");
+      assert.equal(active?.material,"PLA");
+      assert.equal(active?.label,"AMS HT B");
+    }
+  }
+});
+
 const nameOf = (serial, fields = NEW, present = true) => manualSpoolName(serial, 2, tray(fields), present);
 
 test("spool_name is one line of 1 to 128 characters and never part of the command", () => {
@@ -143,7 +175,7 @@ test("a name is saved only when one report proves the whole declaration", async 
     [[status({})], "unconfirmed", /exactly the declared filament/],
     [[ams(OLD), ams({ ...NEW, tray_color: "808080" })], "applied", /full colour/],
     [[ams(OLD), ams({ ...NEW, tray_color: "80808000" })], "applied", /full colour/],
-    [[ams(OLD), twice], "applied", /exactly the declared filament/],
+    [[ams(OLD), twice], "unconfirmed", /exactly the declared filament/],
     [[ams(OLD), ams({ ...NEW, tag_uid: "5A3B00C100000100" })], "applied", /RFID tag/],
     [[ams(OLD), ams(NEW, "b")], "applied", /empty or still being read/],
     [[ams(OLD), reading], "applied", /empty or still being read/],

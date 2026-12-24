@@ -3,6 +3,13 @@ export function trayIdNumber(id: unknown): number | undefined {
   return (typeof id === "string" || typeof id === "number") && /^(?:0|[1-9]\d{0,2})$/.test(String(id)) ? Number(id) : undefined;
 }
 
+/** Addressed units and trays are unique. A placeholder has no address, even for slot zero. */
+export function reportedAt(items: unknown, id: number): Record<string, any> | undefined {
+  if (!Array.isArray(items)) return;
+  const found = items.filter(item => trayIdNumber(item?.id) === id);
+  return found.length === 1 ? found[0] : undefined;
+}
+
 /** A printer mask is either an integer or hex text, including the high AMS-3H bits. */
 function presenceMask(value: unknown): bigint | undefined {
   if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return BigInt(value);
@@ -18,18 +25,17 @@ function presenceMask(value: unknown): bigint | undefined {
  */
 export function trayPresent(ams: any, unit: number | null, tray: number | null): boolean | undefined {
   if (unit === null || tray === null || !Number.isSafeInteger(unit) || !Number.isSafeInteger(tray) || tray < 0) return undefined;
-  const units = (Array.isArray(ams?.ams) ? ams.ams : []).filter((item: any) => trayIdNumber(item?.id) === unit);
-  if (units.length !== 1 || !Array.isArray(units[0].tray) ||
-      units[0].tray.filter((item: any) => trayIdNumber(item?.id) === tray).length !== 1) return undefined;
+  const addressed = reportedAt(ams?.ams, unit);
+  if (!reportedAt(addressed?.tray, tray)) return undefined;
   const ht = unit >= 128 && unit < 254 && tray === 0;
-  const local = ht && units[0].tray_exist_bits !== undefined;
+  const local = ht && addressed?.tray_exist_bits !== undefined;
   const bit = local ? 0
     : unit >= 0 && unit <= 3 && tray <= 3 ? unit * 4 + tray
     : ht && unit <= 135 ? 16 + unit - 128
     : unit === 32 && tray <= 8 ? 28 + tray
     : undefined;
   if (bit === undefined) return undefined;
-  const mask = presenceMask(local ? units[0].tray_exist_bits : ams.tray_exist_bits);
+  const mask = presenceMask(local ? addressed?.tray_exist_bits : ams.tray_exist_bits);
   return mask === undefined ? undefined : (mask & (1n << BigInt(bit))) !== 0n;
 }
 

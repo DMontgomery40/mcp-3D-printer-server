@@ -1,5 +1,5 @@
 import { assertNotStatusOnly, statusOnlyModel, statusOnlyModelFromSerial } from "./status-only-models.js";
-import { trayIdNumber, trayPresent, trayReading, hasSpoolTag } from "../counterpart/tray-presence.js";
+import { reportedAt, trayIdNumber, trayPresent, trayReading, hasSpoolTag } from "../counterpart/tray-presence.js";
 import { PrinterRefusal } from "../refusal.js";
 import { HIDDEN_HMS } from "./hidden-hms.js";
 import type { BambuClient } from "bambu-node";
@@ -424,11 +424,11 @@ function externalTray(raw: Record<string,any>, trayIndex: number, model: string)
   const slots = raw.vir_slot;
   const dualNozzle = isDualNozzleModel(model);
   if (Array.isArray(slots)) {
-    const selected = slots.filter((slot:any) => Number(slot?.id) === trayIndex);
+    const selected = slots.filter((slot:any) => trayIdNumber(slot?.id) === trayIndex);
     if (selected.length === 1 && (dualNozzle || slots.length === 1)) return selected[0];
     // X1C firmware 01.12 reports its single external slot as id 255 (ams_id 255, slot 0) while
     // tray_now is 254. One external slot on a single-nozzle printer is unambiguous.
-    if (!dualNozzle && slots.length === 1 && [254,255].includes(Number(slots[0]?.id)) && [254,255].includes(trayIndex)) return slots[0];
+    if (!dualNozzle && slots.length === 1 && [254,255].includes(trayIdNumber(slots[0]?.id) ?? -1) && [254,255].includes(trayIndex)) return slots[0];
     if (dualNozzle && selected.length === 0 && slots.length > 0) throw new Error(`External spool ${trayIndex} is not in the fresh per-nozzle report; cannot verify the selected material.`);
     if (slots.length > 0) throw new Error("External spool report is ambiguous for this nozzle; cannot verify the selected material.");
   }
@@ -439,13 +439,10 @@ function mappedTray(raw: Record<string,any>, index: number): Record<string,any> 
   // An AMS-HT tray index is the unit's own id, with its single slot 0 (Bambu Studio DevFilaSystem.cpp:367-368).
   const unit = index >= 128 ? index : Math.floor(index / 4);
   const slot = index >= 128 ? 0 : index % 4;
-  const units = raw.ams?.ams;
-  const matching = Array.isArray(units) ? units.filter((value:any) => trayIdNumber(value?.id) === unit) : [];
-  const ams = matching.length === 1 ? matching[0] : undefined;
-  const trays = Array.isArray(ams?.tray) ? ams.tray.filter((value:any) => trayIdNumber(value?.id) === slot) : [];
-  const tray = trays.length === 1 ? trays[0] : undefined;
+  const ams = reportedAt(raw.ams?.ams, unit);
+  const tray = reportedAt(ams?.tray, slot);
   if (!object(tray)) throw new Error(`AMS mapped slot ${index} is not present in the fresh printer report.`);
-  const local = index >= 128 && ams.tray_exist_bits !== undefined;
+  const local = index >= 128 && ams?.tray_exist_bits !== undefined;
   if (local || (raw.ams?.tray_exist_bits !== undefined && (index < 16 || (index >= 128 && index <= 135)))) {
     const present = trayPresent(raw.ams, unit, slot);
     if (present === undefined) throw new Error("AMS slot presence report is malformed.");
