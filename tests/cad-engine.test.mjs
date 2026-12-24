@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash as shaHash } from "node:crypto";
 import test from "node:test";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -355,6 +356,19 @@ test("CAD parameter edits retain the prior checkpoint and use separate build and
   assert.match(first.next, /^Read renders\.perspective before the next cad_run/);
   assert.equal(first.printed, "user output is NOT a receipt");
   assert.equal(JSON.parse(await fs.readFile(first.result_manifest, "utf8")).printed, first.printed);
+  const paramsDigest = async run => shaHash("sha256").update(await fs.readFile(run.parameters)).digest("hex");
+  assert.equal(first.parameters_sha256, await paramsDigest(first));
+  assert.equal(second.parameters_sha256, await paramsDigest(second));
+  assert.notEqual(first.parameters_sha256, second.parameters_sha256);
+  assert.equal(first.lineage_id, second.lineage_id);
+  const named = { example: "phone_stand", output_dir: root, name: "trial" };
+  for (const extra of [{ script: "x" }, { script_path: first.script }, { script: "" }])
+    await assert.rejects(engine.run({ ...named, ...extra }), /exactly one/);
+  await assert.rejects(engine.run({ ...named, example: "../phone_stand" }), /exact name/);
+  const trial = await engine.run(named);
+  assert.equal(trial.example, "phone_stand");
+  assert.equal(trial.lineage_id, shaHash("sha256").update(await fs.readFile(trial.script)).digest("hex"));
+  assert.equal(trial.parameters_sha256, await paramsDigest(trial));
 });
 
 test("cad_check_fit waits for the engine like cad_run, and its own timeout ends the wait (scan-to-make #734)", async (t) => {
@@ -853,4 +867,59 @@ test("every receipt says whether the run is the design or a check, and every val
   assert.equal(broken.receipt.role, "design");
   // only design or check
   await assert.rejects(engine.run({ script: "P={}\ndef build(): pass", output_dir: root, name: "bad", role: "draft" }), /role must be "design" or "check"/);
+});
+
+test("project3mf refuses symlinked, oversized (>1 MiB) sidecar manifests and post-inspect part STL tampering", async (t) => {
+  const { CadEngine } = await import("../dist/cad-engine.js");
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "cad-sidecar-"));
+  const outside = await fs.mkdtemp(path.join(os.tmpdir(), "cad-sidecar-outside-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  t.after(() => fs.rm(outside, { recursive: true, force: true }));
+  const outsideManifest = path.join(outside, "evil.project.json");
+  await fs.writeFile(outsideManifest, JSON.stringify({ version: 1, objects: [] }));
+  let mode = "symlink";
+  const system = {
+    platform: "linux",
+    run: async (_cmd, args) => {
+      if (args[0] === "venv") {
+        await fs.mkdir(path.join(root, "runtime", "bin"), { recursive: true });
+        await fs.writeFile(path.join(root, "runtime", "bin", "python"), "stub");
+      }
+      if (args.includes("smoke"))
+        return { stdout: JSON.stringify({ build123d: "0.13.0", watertight: true, manifold: true, step_valid: true, solid_count: 1 }) };
+      if (args.includes("parameters")) return { stdout: "{}" };
+      if (args.includes("build")) {
+        const req = JSON.parse(await fs.readFile(args.at(-1), "utf8"));
+        await fs.writeFile(path.join(req.output, `${req.name}.stl`), "solid x\nendsolid x\n");
+        await fs.writeFile(path.join(req.output, `${req.name}.step`), "ISO-10303-21;");
+        const partsDir = path.join(req.output, `${req.name}.parts`);
+        await fs.mkdir(partsDir, { recursive: true });
+        await fs.writeFile(path.join(partsDir, "0.stl"), "part-stl-bytes");
+        const manifestPath = path.join(req.output, `${req.name}.project.json`);
+        if (mode === "symlink") {
+          await fs.symlink(outsideManifest, manifestPath);
+        } else if (mode === "oversized") {
+          await fs.writeFile(manifestPath, JSON.stringify({ version: 1, objects: [], pad: "a".repeat(1024 * 1024 + 128) }));
+        } else if (mode === "tampered") {
+          await fs.writeFile(manifestPath, JSON.stringify({ version: 1, objects: [{ name: "Tray", plate: 1, parts: [{ stl: 0, name: "Tray", filament: 1 }] }] }));
+        }
+        return { stdout: "" };
+      }
+      if (args.includes("inspect")) {
+        if (mode === "tampered") {
+          return { stdout: JSON.stringify({ valid: true, bounds_mm: [[0, 0, 0], [1, 1, 1]], solid_count: 1, checks: {}, renders: {}, _part_stls_verified: true, _part_stl_sha256: { "0.stl": "0".repeat(64) } }) };
+        }
+        return { stdout: JSON.stringify({ valid: true, bounds_mm: [[0, 0, 0], [1, 1, 1]], solid_count: 1, checks: {}, renders: {} }) };
+      }
+      return { stdout: "" };
+    },
+  };
+  const engine = new CadEngine({ dataDir: root, outputRoots: [root], system });
+  await engine.setup({ install: true });
+  mode = "symlink";
+  await assert.rejects(engine.run({ script: "P={}\ndef build(): pass", output_dir: root, name: "sym" }), /unsafe or too large|symlink/i);
+  mode = "oversized";
+  await assert.rejects(engine.run({ script: "P={}\ndef build(): pass", output_dir: root, name: "big" }), /unsafe or too large|size limit/i);
+  mode = "tampered";
+  await assert.rejects(engine.run({ script: "P={}\ndef build(): pass", output_dir: root, name: "tamp" }), /changed after inspection/i);
 });

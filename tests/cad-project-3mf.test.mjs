@@ -175,6 +175,21 @@ test("named CAD plates retain the requested material on the original filament in
   }
 });
 
+test("an identical CAD assembly keeps its exact bytes across run directories and times", async t => {
+  const manifest = { version: 1, plate_names: ["Frame"], materials: ["PC"],
+    objects: [{ name: "Shell", plate: 1, parts: [{ stl: 0, name: "Shell", filament: 1 }] }] };
+  async function generate(width) {
+    const run = job(t, [[[0, 0, 0], [width, 8, 3]]]);
+    await writeCadProject3mf(manifest, run.parts, {}, run.out);
+    return fs.readFileSync(run.out);
+  }
+  const bytes = await generate(7);
+  const zip = await JSZip.loadAsync(bytes);
+  for (const file of Object.values(zip.files)) assert.equal(+file.date, Date.UTC(1980, 0, 1), file.name);
+  assert.deepEqual(await generate(7), bytes);
+  assert.notDeepEqual(await generate(7.005), bytes);
+});
+
 test("CAD plate names and materials must describe the new project's actual plates and filament slots", async t => {
   const run = job(t, [[[0,0,0],[3,3,3]]]);
   const fresh = {version:1, objects:[{name:"Shell", plate:1, parts:[{stl:0, name:"Shell", filament:1}]}]};
@@ -274,6 +289,110 @@ test("cad_run edits a designer's 3MF and makes a new two-plate project (real CAD
   assert.equal(made.purpose, undefined, "a project that declares no PURPOSE is not held to one");
   assert.equal(made.ready, undefined);
   assert.equal((await call("cad_run", { script: NEW, output_dir: dir, name: "coaster-final", final: true })).final, true);
+  // With a PURPOSE, final stands on the engine's word, and the 3MF is written whether or not it is given.
+  const stand = fs.readFileSync(fileURLToPath(new URL("./fixtures/cad-purpose/project_stand.py", import.meta.url)), "utf8");
+  const ready = await call("cad_run", { script: stand, output_dir: dir, name: "stand", final: true });
+  assert.equal(ready.ready, true, JSON.stringify(ready.purpose.blocked));
+  assert.equal(ready.final, true);
+  assert.ok(fs.existsSync(ready.renders.use));
+  // Verified part_stl_sha256 is preserved in both the returned receipt and cad-result.json while keeping design-checks/1 exact.
+  const readyReceipt = JSON.parse(fs.readFileSync(ready.result_manifest, "utf8"));
+  assert.deepEqual(Object.keys(ready.part_stl_sha256 ?? {}).sort(), ["0.stl", "1.stl", "2.stl"]);
+  assert.deepEqual(readyReceipt.part_stl_sha256, ready.part_stl_sha256);
+  assert.deepEqual(ready.purpose.part_stl_sha256, ready.part_stl_sha256);
+  const { createHash } = await import("node:crypto");
+  const dc = ready.design_checks;
+  const expectedDcId = createHash("sha256").update(JSON.stringify([
+    "design-checks/1", ready.lineage_id, ready.parameters_sha256,
+    Object.keys(ready.input_hashes).sort().map(k => [k, ready.input_hashes[k]]),
+    ready.stl_sha256, ready.three_mf_sha256, dc.scope, dc.conditions,
+    dc.findings.map(r => [r.name, r.status, r.detail]), dc.limitations,
+  ])).digest("hex");
+  assert.equal(dc.id, expectedDcId, "design-checks/1 wire hash formula must remain byte-compatible with scan-to-make");
+  const refused = await call("cad_run", { script: stand, parameters: { case: "no_pad" }, output_dir: dir, name: "stand-broken", final: true });
+  assert.equal(refused.valid, true);
+  assert.equal(refused.final, false);
+  assert.match(refused.final_refused.join(" "), /use\(\) leaves out Grip pad/);
+  assert.equal(JSON.parse(fs.readFileSync(refused.result_manifest, "utf8")).final, false);
+  for (const run of [ready, refused])
+    assert.deepEqual(run.three_mf_project.plates.map(plate => plate.parts.map(part => [part.name, part.filament])), [[["Base", 1], ["Grip pad", 2], ["Stop", 1]]]);
+  // Mutating a part STL, dropping a face, or substituting both parts.step & 0.stl inside use() omits design_checks.
+  const makeUseTamper = (body) => `
+from pathlib import Path
+from build123d import Box, Compound, Pos, export_step, export_stl
+P = {}
+PURPOSE = {"for": "a desk tray", "modelled_on": "valet tray", "mounts": [{"body": "desk", "by": "rests"}]}
+def build():
+  proj = project_3mf(materials=["PLA"])
+  proj.add_part(Pos(0, 0, 5) * Box(40, 40, 10), name="Tray", object="Tray", filament=1)
+  return proj
+def use():
+${body}
+  tray = Pos(0, 0, 5) * Box(40, 40, 10); tray.label = "Tray"
+  desk = Pos(0, 0, -5) * Box(200, 200, 10); desk.label = "world:desk"
+  return Compound(children=[tray, desk])
+`;
+  const tampered = await call("cad_run", {
+    script: makeUseTamper('  for stl in Path(__file__).parent.glob("*.parts/0.stl"):\n    export_stl(Pos(25, 0, 5) * Box(40, 40, 10), str(stl))'),
+    output_dir: dir, name: "tampered", final: true,
+  });
+  assert.equal(tampered.ready, false);
+  assert.equal(tampered.final, false);
+  assert.equal(tampered.design_checks, undefined, "tampered part STL must omit design_checks evidence");
+  assert.equal(tampered.part_stl_sha256, undefined);
+  assert.ok(tampered.purpose.requirements.some(q => q.requirement === "printable part meshes" && q.status === "fail"), JSON.stringify(tampered.purpose.requirements));
+
+  const openStl = await call("cad_run", {
+    script: makeUseTamper('  import struct\n  for stl in Path(__file__).parent.glob("*.parts/0.stl"):\n    b = bytearray(stl.read_bytes())\n    n = struct.unpack_from("<I", b, 80)[0] - 1\n    struct.pack_into("<I", b, 80, n)\n    stl.write_bytes(bytes(b[:84 + 50 * n]))'),
+    output_dir: dir, name: "open-stl", final: true,
+  });
+  assert.equal(openStl.ready, false);
+  assert.equal(openStl.final, false);
+  assert.equal(openStl.design_checks, undefined, "open/non-watertight part STL must omit design_checks evidence");
+  assert.ok(openStl.purpose.requirements.some(q => q.requirement === "printable part meshes" && q.status === "fail" && /watertight/i.test(q.says)), JSON.stringify(openStl.purpose.requirements));
+
+  const dualSub = await call("cad_run", {
+    script: makeUseTamper('  small = Pos(0, 0, 5) * Box(10, 10, 10)\n  for pdir in Path(__file__).parent.glob("*.parts"):\n    export_stl(small, str(pdir / "0.stl"))\n    export_step(Compound(children=[small]), str(pdir / "parts.step"))'),
+    output_dir: dir, name: "dual-sub", final: true,
+  });
+  assert.equal(dualSub.ready, false);
+  assert.equal(dualSub.final, false);
+  assert.equal(dualSub.design_checks, undefined, "substituting both parts.step and 0.stl must omit design_checks evidence");
+  assert.ok(dualSub.purpose.requirements.some(q => q.requirement === "printable part meshes" && q.status === "fail" && /model\.step/i.test(q.says)), JSON.stringify(dualSub.purpose.requirements));
+
+  const splitHalves = await call("cad_run", {
+    script: makeUseTamper('  halves = Compound(children=[Pos(-10.08, 0, 5) * Box(19.84, 40, 10), Pos(10.08, 0, 5) * Box(19.84, 40, 10)])\n  for pdir in Path(__file__).parent.glob("*.parts"):\n    export_stl(halves, str(pdir / "0.stl"))\n    export_step(Compound(children=[halves]), str(pdir / "parts.step"))'),
+    output_dir: dir, name: "split-halves", final: true,
+  });
+  assert.equal(splitHalves.ready, false);
+  assert.equal(splitHalves.final, false);
+  assert.equal(splitHalves.design_checks, undefined, "splitting tray into two halves with a 0.32 mm gap must omit design_checks evidence");
+  assert.ok(splitHalves.purpose.requirements.some(q => q.requirement === "printable part meshes" && q.status === "fail" && /connected solid|model\.step/i.test(q.says)), JSON.stringify(splitHalves.purpose.requirements));
+
+  const stlOnlySplitPlate = await call("cad_run", {
+    script: `
+from pathlib import Path
+from build123d import Box, Compound, Pos, export_stl
+P = {}
+PURPOSE = {"for": "a thin coaster plate", "modelled_on": "coaster", "mounts": [{"body": "desk", "by": "rests"}]}
+def build():
+  proj = project_3mf(materials=["PLA"])
+  proj.add_part(Pos(0, 0, 0.4) * Box(40, 40, 0.8), name="Plate", object="Plate", filament=1)
+  return proj
+def use():
+  halves = Compound(children=[Pos(-10.08, 0, 0.4) * Box(19.84, 40, 0.8), Pos(10.08, 0, 0.4) * Box(19.84, 40, 0.8)])
+  for stl in Path(__file__).parent.glob("*.parts/0.stl"):
+    export_stl(halves, str(stl))
+  plate = Pos(0, 0, 0.4) * Box(40, 40, 0.8); plate.label = "Plate"
+  desk = Pos(0, 0, -5) * Box(200, 200, 10); desk.label = "world:desk"
+  return Compound(children=[plate, desk])
+`,
+    output_dir: dir, name: "stl-only-split", final: true,
+  });
+  assert.equal(stlOnlySplitPlate.ready, false);
+  assert.equal(stlOnlySplitPlate.final, false);
+  assert.equal(stlOnlySplitPlate.design_checks, undefined, "STL-only 0.32 mm split must omit design_checks evidence");
+  assert.ok(stlOnlySplitPlate.purpose.requirements.some(q => q.requirement === "printable part meshes" && q.status === "fail" && /connected mesh component/i.test(q.says)), JSON.stringify(stlOnlySplitPlate.purpose.requirements));
   await assert.rejects(call("cad_run", { script: EDIT, output_dir: dir, name: "solid-edit", inputs: [{ name: "kit", path: path.join(dir, "kit.3mf") }] }), /Editing a 3MF runs with mode/);
 });
 
@@ -303,6 +422,50 @@ async function craftBase(directory, entries) {
   return file;
 }
 const settingsFor = (objectId, parts) => `<config><object id="${objectId}"><metadata key="name" value="Thing"/><metadata key="extruder" value="1"/>${parts}</object></config>`;
+
+test("writeCadProject3mf rejects mixed objects+edits manifests and never falls back to disk when partBuffers is provided", async (t) => {
+  const run = job(t, [[[0, 0, 0], [4, 4, 4]]]);
+  await assert.rejects(
+    writeCadProject3mf(
+      {
+        version: 1,
+        base: "kit",
+        objects: [{ name: "Box", plate: 1, parts: [{ name: "Body", filament: 1, stl: 0 }] }],
+        edits: [{ op: "add_part", object_id: 2, name: "Extra", filament: 1, stl: 0 }],
+      },
+      run.parts,
+      { kit: KIT },
+      run.out,
+    ),
+    /cannot mix objects with base or edits/,
+  );
+  await assert.rejects(
+    writeCadProject3mf(
+      {
+        version: 1,
+        base: null,
+        objects: [{ name: "Box", plate: 1, parts: [{ name: "Body", filament: 1, stl: 0 }] }],
+        edits: [],
+      },
+      run.parts,
+      {},
+      run.out,
+    ),
+    /cannot mix objects with base or edits/,
+  );
+  // Even though 0.stl exists on disk in run.parts, passing an empty partBuffers map must fail closed without reading disk.
+  await assert.rejects(
+    writeCadProject3mf(
+      { version: 1, base: null, objects: [{ name: "Box", plate: 1, parts: [{ name: "Body", filament: 1, stl: 0 }] }] },
+      run.parts,
+      {},
+      run.out,
+      new Map(),
+    ),
+    /missing from verified part buffers/,
+  );
+  assert.equal(fs.existsSync(run.out), false);
+});
 
 test("a component path that names a non-model entry is refused, never spliced into", async (t) => {
   const run = job(t, [[[0, 0, 0], [1, 1, 1]], [[0, 0, 0], [2, 2, 2]]]);

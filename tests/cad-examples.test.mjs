@@ -6,11 +6,11 @@ import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "./support/stdio.mjs";
-import { cadExamples, cadExampleLines, cadExamplesTool, CAD_EXAMPLE_ORDER } from "../dist/cad/examples.js";
+import { shippedExample, cadExamples, cadExampleLines, cadExamplesTool, CAD_EXAMPLE_ORDER } from "../dist/cad/examples.js";
 import { CAD_DESIGN_PROMPT } from "../dist/cad/contracts.js";
 import { designGuidance, FDM_FIT_GUIDANCE, FDM_FLEXURES, FDM_CORE } from "../dist/design-guidance.js";
 
-// Its own switch, not CAD_E2E_DATA_DIR: the nineteen builds hold the engine's one execution slot for about two minutes,
+// Its own switch, not CAD_E2E_DATA_DIR: the cookbook builds need the engine’s exclusive execution slot,
 // which would starve cad-real.test.mjs's deadline checks if both ran against the same runtime at once.
 const data = process.env.CAD_COOKBOOK_DATA_DIR;
 const entry = fileURLToPath(new URL("../dist/index.js", import.meta.url));
@@ -31,8 +31,27 @@ test("every cookbook example carries its whole record and a script the engine ac
     // use() returns the design as used, a labelled Compound of the part, what it holds and what it meets
     assert.doesNotMatch(e.script.split(/^def use\(\):/m)[0], /__main__|export_st|children=/, e.name);
     assert.doesNotMatch(e.script, /__main__|export_st/, e.name);
-    assert.ok(e.script.length < 12000, `${e.name}: short enough to hand to a worker (${e.script.length} bytes)`);
+    // The assembly includes the motion declarations. A caller can run it directly by name.
+    const limit = e.name === "spring_grip_mount" ? 18000 : 12000;
+    assert.ok(Buffer.byteLength(e.script) < limit, `${e.name}: example is too large (${Buffer.byteLength(e.script)} bytes)`);
   }
+});
+
+test("named examples come only from the executable list, with one fixed purpose per variant", () => {
+  for (const name of ["../cable_clip", "./cable_clip.py", "/tmp/part", "toString", true, null, ["phone_stand"]])
+    assert.throws(() => shippedExample(name), /exact name/);
+  const mount = shippedExample("spring_grip_mount");
+  const gauge = shippedExample("spring_grip_gauge");
+  for (const script of [mount, gauge]) {
+    assert.equal(script.match(/^PURPOSE = /gm)?.length, 1);
+    assert.doesNotMatch(script, /^# variant /m);
+    assert.doesNotMatch(script.match(/^P = \{[\s\S]+?^\}/m)[0], /"gauge"/);
+  }
+  assert.match(mount, /^gauge=False$/m);
+  assert.match(mount, /"motions":/);
+  assert.match(gauge, /^gauge=True$/m);
+  assert.doesNotMatch(gauge, /"motions":/);
+  assert.equal(gauge.match(/^P = \{[\s\S]+?^\}/m)[0], mount.match(/^P = \{[\s\S]+?^\}/m)[0]);
 });
 
 test("the engine prompt names every example by purpose in one line each, and the tool returns the list or one script", () => {
@@ -148,12 +167,23 @@ test("every cookbook example builds valid through cad_run, with the bodies its c
     const status = (await c.callTool({ name: "cad_status", arguments: {} })).structuredContent;
     if (!status.ready) { t.skip("CAD runtime exists but is not ready: run cad_setup first"); return; }
     for (const e of cadExamples()) {
-      const r = await c.callTool({ name: "cad_run", arguments: { script: e.script, output_dir: dir, name: e.name, timeout_ms: 240000 } }, undefined, { timeout: 300000 });
+      const r = await c.callTool({ name: "cad_run", arguments: { example: e.name, output_dir: dir, name: e.name, timeout_ms: 240000 } }, undefined, { timeout: 300000 });
       assert.notEqual(r.isError, true, `${e.name}: ${JSON.stringify(r).slice(0, 600)}`);
       const s = r.structuredContent;
       assert.equal(s.valid, true, `${e.name}: ${JSON.stringify(s.checks)}`);
       assert.ok(s.solid_count >= 1 && s.solid_count === s.mesh_components, `${e.name}: ${s.solid_count} solids, ${s.mesh_components} mesh components`);
-      assert.ok(s.seconds < 60, `${e.name}: ${s.seconds} s`);
+      assert.equal(s.example, e.name);
+      assert.equal(await fs.readFile(s.script, "utf8"), e.script);
+      if (e.name === "axial_bar") {
+        assert.equal(s.ready, true, JSON.stringify(s.purpose.blocked));
+        assert.equal(s.design_checks.scope, "part");
+        assert.equal(s.purpose.structural.limit.verdict, "within");
+      }
+      if (e.name.startsWith("spring_grip_")) {
+        assert.equal(s.ready, true, JSON.stringify(s.purpose.blocked));
+        assert.equal(s.three_mf_project.plate_count, 2);
+      }
+      assert.ok(s.seconds < (e.name === "spring_grip_mount" ? 120 : 60), `${e.name}: ${s.seconds} s`);
       await fs.access(s.renders.perspective);
       assert.match(s.next, /^Read renders\.perspective/, e.name);
       // a design reports a number it computed through print(), without failing the run to read it
