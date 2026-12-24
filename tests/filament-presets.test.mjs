@@ -267,6 +267,7 @@ test("matchFilamentPreset and parseFilamentPresetMatch handle variants, fibers, 
     { id: "Generic PLA Silk @BBL H3C", displayName: "Generic PLA Silk", vendor: "Generic", material: "PLA", source: "system", defaultOpacity: "opaque", settings: { nozzleTemp: 230 } },
     { id: "Bambu PLA Wood @BBL H3C", displayName: "Bambu PLA Wood", vendor: "Bambu Lab", material: "PLA", source: "system", defaultOpacity: "opaque", settings: { nozzleTemp: 220 } },
     { id: "Bambu PLA-CF @BBL H3C", displayName: "Bambu PLA-CF", vendor: "Bambu Lab", material: "PLA-CF", source: "system", defaultOpacity: "opaque", settings: { nozzleTemp: 230 } },
+    { id: "Generic PA-CF @BBL H3C", displayName: "Generic PA-CF", vendor: "Generic", material: "PA-CF", source: "system", defaultOpacity: "opaque", settings: { nozzleTemp: 280 } },
     { id: "Bambu PETG Translucent @BBL H3C", displayName: "Bambu PETG Translucent", vendor: "Bambu Lab", material: "PETG", source: "system", defaultOpacity: "translucent", settings: { nozzleTemp: 255 } },
     { id: "Bambu PETG HF @BBL H3C", displayName: "Bambu PETG HF", vendor: "Bambu Lab", material: "PETG", source: "system", defaultOpacity: "opaque", settings: { nozzleTemp: 245 } },
     { id: "Bambu TPU 85A @BBL H3C", displayName: "Bambu TPU 85A", vendor: "Bambu Lab", material: "TPU", source: "system", defaultOpacity: "opaque", settings: { nozzleTemp: 225 } },
@@ -280,6 +281,10 @@ test("matchFilamentPreset and parseFilamentPresetMatch handle variants, fibers, 
   const cf = matchFilamentPreset(presets, { material: "Carbon Fiber PLA" });
   assert.equal(cf.matchedMaterial, "PLA-CF");
   assert.equal(cf.matchedPreset?.id, "Bambu PLA-CF @BBL H3C");
+
+  const nylonCf = matchFilamentPreset(presets, { material: "Nylon", finish: "Carbon Fiber" });
+  assert.equal(nylonCf.matchedMaterial, "PA-CF");
+  assert.equal(nylonCf.matchedPreset?.id, "Generic PA-CF @BBL H3C");
 
   assert.deepEqual(matchFilamentPreset(presets, { material: "Carbon Fiber" }), {});
 

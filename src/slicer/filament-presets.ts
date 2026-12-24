@@ -1181,7 +1181,7 @@ function presetPolymerFamily(material: string): string {
   if (/^PETG[- ]?(CF|GF)\b/.test(cleaned)) return "PETG-CF";
   if (/^ABS[- ]?(CF|GF)\b/.test(cleaned)) return "ABS-GF";
   if (/^ASA[- ]?(CF|GF)\b/.test(cleaned)) return "ASA-CF";
-  if (/^(PA|PA6|PA12|PAHT)[- ]?(CF|GF)\b/.test(cleaned)) return "PA-CF";
+  if (/^(PA|PA6|PA12|PAHT|NYLON)[- ]?(CF|GF)\b/.test(cleaned)) return "PA-CF";
   if (/^PLA\b/.test(cleaned) || cleaned === "PLA+") return "PLA";
   if (/^PETG\b/.test(cleaned) || cleaned === "PETG+") return "PETG";
   if (/^TPU\b/.test(cleaned)) return "TPU";
@@ -1219,7 +1219,8 @@ export function matchFilamentPreset(
   const reinforcement = tokens.find(t => t === "CF" || t === "GF");
   const polymer = tokens.find(t => t && t !== "CF" && t !== "GF");
   if (!polymer || !/[A-Z]/.test(polymer)) return {};
-  const matchedMaterial = reinforcement ? `${polymer}-${reinforcement}` : match.material.trim();
+  const basePolymer = polymer === "NYLON" ? "PA" : polymer;
+  const matchedMaterial = reinforcement ? `${basePolymer}-${reinforcement}` : match.material.trim();
   const family = presetPolymerFamily(matchedMaterial);
   const variants = new Set(tokens.filter(t => t !== polymer));
   const hardness = tokens.find(t => /^\d{2,3}[AD]$/.test(t));
