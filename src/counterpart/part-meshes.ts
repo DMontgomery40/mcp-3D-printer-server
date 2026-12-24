@@ -16,7 +16,7 @@ import { readSafe3mfArchive } from "../safety/archive.js";
 import { listModelPlates } from "./model-plates.js";
 import { COUNTERPART_CONTRACT } from "./contract.js";
 
-const MAX_MODEL_BYTES = 64 * 1024 * 1024;
+const MAX_MODEL_BYTES = 128 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 256 * 1024 * 1024;
 const MAX_DEPTH = 8;
 /** All the STLs one call writes, together: about 200 MB of binary STL. Parts beyond it are listed in skipped. */
