@@ -595,9 +595,16 @@ def _hangs(pieces, held, standing, one=()):
                 tied[i].add(j); tied[j].add(i); joints.append((i, j))
             else:
                 beside.append((i, j))
+    # An independently anchored piece above a load cannot support it just because the load would support that piece.
+    anchored, todo = set(standing), list(standing)
+    while todo:
+        neighbours = tied[todo.pop()] - anchored
+        anchored.update(neighbours)
+        todo.extend(neighbours)
     for j in range(n, len(bodies)):
         under = [i for i in touching[j] if how(i, j) == 'rests'] or touching[j]
-        for i in {*under, *(i for i in touching[j] if how(j, i))} or {min(range(n), key=lambda i: float(bodies[j]['solid'].distance_to(bodies[i]['solid'])))}:
+        carried_by_load = {i for i in touching[j] if i not in anchored and how(j, i)}
+        for i in set(under) | carried_by_load or {min(range(n), key=lambda i: float(bodies[j]['solid'].distance_to(bodies[i]['solid'])))}:
             tied[i].add(j); tied[j].add(i)          # one that floats, which is reported, weighs on the piece it is nearest to
     left, structures = set(range(len(bodies))), []
     for i in range(n):
@@ -725,7 +732,27 @@ def _once(a, b, turn):
     move = np.column_stack([turn, b['com'] - turn @ a['com']])
     shown, free = [x['closed'].transform(move) for x in bodies], [x['closed'] for x in parts]
     join = lambda some: mf.Manifold.batch_boolean(list(some), mf.OpType.Add)
-    within = lambda x, y: (x - y).volume() <= 0.01 * x.surface_area()       # but for a skin of the meshes' error
+    within = lambda x, y: (x - y).volume() <= 0.01 * x.surface_area()
+
+    # A fused base can contain a tiny pad that is also shown separately. Test the regions with two or
+    # more layers locally, so neither the base's whole surface nor overlap elsewhere can hide that pad.
+    def layers(solids):
+        levels = []
+        for solid in solids:
+            for i, covered in enumerate(levels):
+                overlap = covered ^ solid
+                levels[i] = covered + solid
+                if overlap.volume() <= EXACT_MM3:
+                    break
+                solid = overlap
+            else:
+                levels.append(solid)
+        return levels[1:]
+
+    extra = layers(shown)
+    available = layers(free)
+    if len(extra) > len(available) or any(not within(x, y) for x, y in zip(extra, available)):
+        return False
     left = []
     for x in shown:
         part = next((k for k, y in enumerate(free) if within(x, y) and within(y, x)), None)

@@ -43,6 +43,8 @@ def use():
     parts = bases + ([] if case == "no_pad" else [moved * pad()])
     if case == "pad_twice":
         parts.append(pad())
+    if case == "fused_and_pad":
+        parts = [base() + pad(), pad()]
     if case == "pad_on_top":
         parts.append(Pos(0, 0, 8) * pad())
     if case == "pad_buried":                                    # inside the base, where build()'s layers overlap

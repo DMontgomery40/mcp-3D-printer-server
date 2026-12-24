@@ -143,7 +143,11 @@ def main():
                 # STEP keeps one name for all copies of a shape: each body goes out as a shape of its own, so that two
                 # pins made from one keep theirs.
                 kids = list(used.children)
-                cad.export_step(cad.Compound(label=used.label, children=[copy.deepcopy(c) for c in kids]) if kids else used, str(out) + '.use.step')
+                if kids:
+                    # The parent's pose is relative to the world. A child's location alone is relative to that parent.
+                    kids = [copy.deepcopy(c).move(used.location) for c in kids]
+                    used = cad.Compound(label=used.label, children=kids)
+                cad.export_step(used, str(out) + '.use.step')
             except Exception as e:
                 Path(str(out) + '.use.error').write_text(f'{type(e).__name__}: {e}'[:300])
     elif mode == 'inspect':

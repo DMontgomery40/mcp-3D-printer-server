@@ -401,6 +401,29 @@ test("a second pad is refused where build()'s own parts overlap and leave room f
   verdicts("project_stand.py", all);
 });
 
+test("a thin pad fused into a large base cannot be counted again against that base's area", runtime, () => {
+  const p = { layers: "build", cut: 5, dot: true };
+  verdicts("project_stand.py", [[{...p, fused:true}, null], [p, null],
+    [{...p, case:"fused_and_pad"}, ["use is the built part", /Stand|more body/]]]);
+});
+
+test("an independent upper support cannot lend tape to the bracket below the load", runtime, () => {
+  const alone = ["tape on wall, sustained (Left bracket)", /over 1600 mm\^2/];
+  verdicts("project_brackets.py", [[{above:1}, alone], [{above:0.35}, alone], [{above:0.01}, alone]]);
+});
+
+test("rotating the whole assembly preserves the pose and independent labels of repeated solids", runtime, () => {
+  const rotate = (source, expression) => source.replace("import Box,", "import Rot, Box,")
+    .replace("return Compound(children=[build(), left, right, desk])", "return " + expression);
+  const root = inspect("held_twins.py", "solid", {}, {}, s => rotate(s, "Rot(0,90,0) * Compound(children=[build(), left, right, desk])"));
+  const children = inspect("held_twins.py", "solid", {}, {}, s => rotate(s, "Compound(children=[Rot(0,90,0) * c for c in [build(), left, right, desk]])"));
+  assert.equal(children.ready, false);
+  assert.equal(find(children, "rests on desk")?.status, "fail");
+  assert.deepEqual(root.purpose.loads, children.purpose.loads);
+  assert.deepEqual(root.purpose.blocked, children.purpose.blocked);
+  assert.deepEqual(root.purpose.requirements.filter(q => q.requirement.startsWith("holds")).map(q => q.status), ["pass", "pass"]);
+});
+
 test("pieces that fill one place in use() are refused, and a surface they share is taped once", runtime, () => {
   const [fine, , sheet, over] = verdicts("project_brackets.py", [[{}, null], [{ apart: 39.7 }, null], [{ sheet: true }, null], [{ apart: 30, sheet: true }, null],
     [{ apart: 2 }, ["Left bracket and Right bracket are apart", /same space in use\(\), about [0-9.]+ mm deep/]], [{ apart: 2 }, ["tape on wall, sustained", /over 1680 mm\^2/]],
