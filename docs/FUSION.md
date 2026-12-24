@@ -116,7 +116,7 @@ after it lands and the acceptance check below passes.
 
 ## Check a Fusion install end to end
 
-PRD §8.9's acceptance check, run on a Mac with Fusion before the pin moves:
+End-to-end acceptance check, run on a Mac with Fusion before the pin moves:
 
 1. Start a "make something that fits" pass for a dimensioned bracket.
 2. `fusion_mcp_export` returns STL, F3D and parameters.

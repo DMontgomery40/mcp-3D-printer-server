@@ -1,7 +1,7 @@
 # Camera stream tools
 
-Contract version: **mcp-3d-printer-server 1.2.26 and newer.** The three tools follow
-Counterpart PRD §8.6.1. Older published versions expose only `camera_snapshot`; discover tools before use.
+Contract version: **mcp-3d-printer-server 1.2.26 and newer.** These three tools implement
+Counterpart's printer camera contract. Older published versions expose only `camera_snapshot`; discover tools before use.
 
 Goal: one camera connection per printer, only while someone is watching; frames held in memory;
 callers get a frame only when the picture changed. Nothing is open when nobody is looking.
