@@ -378,6 +378,12 @@ test("curved, regular, repeated and crowded 3MF bodies are told apart in use()",
   all.slice(designs.length).forEach((r, i) => refused(r, wrong[i][2]));
 });
 
+test("the mesh error of a curved body is not taken for a body shown twice, and hides none", runtime, () => {
+  const [right, twice] = purposes([{}, { wrong: "chip twice" }].map((p) => ["project_shapes.py", { design: "vase", ...p }]));
+  assert.equal(right.ready, true, right.said + JSON.stringify(right.purpose.blocked));
+  refused(twice, /shows 1 more body|does not show Vase as printed/);
+});
+
 /** Checks many 3MF designs in one process: [[parameters, null when it is ready, or [requirement, says] that fails], ...]. */
 function verdicts(fixture, cases) {
   return purposes(cases.map(([p]) => [fixture, p])).map((r, i) => {
@@ -407,9 +413,28 @@ test("a thin pad fused into a large base cannot be counted again against that ba
     [{...p, case:"fused_and_pad"}, ["use is the built part", /Stand|more body/]]]);
 });
 
+test("a body shown twice is refused beside any larger overlap of build()'s own parts, apart from it or against it", runtime, () => {
+  const twice = ["use is the built part", /does not show Stand as printed|shows 1 more body/], p = { layers: "build", dot: true }, cases = [];
+  for (const levels of ["1.5 4 6.5", "1.5 2.2 6"])        // the layers overlap over the pad, 1.8 mm away from it or from its top up
+    cases.push([{ ...p, levels, case: "split" }, null], [{ ...p, levels, case: "split_twice" }, twice]);
+  verdicts("project_stand.py", [...cases, [{ ...p, cut: 5, case: "recut" }, null], [{ ...p, cut: 5, case: "recut_and_bar" }, twice]]);
+});
+
 test("an independent upper support cannot lend tape to the bracket below the load", runtime, () => {
   const alone = ["tape on wall, sustained (Left bracket)", /over 1600 mm\^2/];
   verdicts("project_brackets.py", [[{above:1}, alone], [{above:0.35}, alone], [{above:0.01}, alone]]);
+});
+
+test("a collar that holds a drill by its sides carries it alone: a piece over the drill or against it lends no tape", runtime, () => {
+  const alone = ["tape on wall, sustained (Left bracket)", /peak tension 4[45][0-9.]* kPa.* over 1600 mm\^2/], collar = "one";
+  const all = verdicts("project_brackets.py", [[{ collar, above: 1 }, alone], [{ collar, above: 0.35 }, alone], [{ collar, above: 0.01 }, alone], [{ collar, above: 0.35, air: 0.3 }, alone],
+    [{ collar, above: 0.1, lip: true }, alone], [{ collar, side: true }, alone], [{ collar: "two" }, null]]);
+  for (const r of all.slice(1, 3)) assert.deepEqual(r.purpose.loads, all[0].purpose.loads, r.said);      // however near the piece above comes
+  assert.match(find(all.at(-1), "tape on wall, sustained").says, /over 3200 mm\^2/, "two collars share it");
+});
+
+test("a drill that hangs under a bracket weighs on that bracket, not on a loose ring round the drill alone", runtime, () => {
+  verdicts("project_brackets.py", [[{ collar: "hung", above: 0.1 }, ["tape on wall, sustained", /peak tension 4[45][0-9.]* kPa.* over 1600 mm\^2/]]]);
 });
 
 test("rotating the whole assembly preserves the pose and independent labels of repeated solids", runtime, () => {

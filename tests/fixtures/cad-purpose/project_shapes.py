@@ -24,6 +24,11 @@ def design():
         ball = Pos(10, 5, 40) * Sphere(9)
         used = [mirror(b, Plane.YZ) for b in (body, ball)] if wrong == "mirror" else [body, Pos(0, 0.1 if wrong else 0, 0) * ball]
         return [("Knob", [body, ball])], at(POSE, used)
+    if kind == "vase":                          # a loft in three layers that overlap, a chip let into the lowest; use() fuses two and two
+        body = loft([Ellipse(30, 20), Pos(0, 0, 25) * RectangleRounded(30, 30, 8), Pos(0, 0, 50) * Circle(12)])
+        low, middle, high = (body & (Pos(0, 0, z) * Box(200, 200, 20)) for z in (8, 24, 40))
+        chip = Pos(3, 2, 8) * Box(4, 4, 0.4)
+        return [("Vase", [low - chip, chip, middle, high])], at(POSE, [low, middle + high] + ([chip] if wrong else []))
     if kind == "signs":
         used = sign(0) + sign(30)
         if wrong:

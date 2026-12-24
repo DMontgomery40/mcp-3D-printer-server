@@ -1,9 +1,10 @@
 """A two-material 3MF stand: a rigid base with a thin grip pad flush in its underside (one object, printed as one
 piece) and a stop printed on its own beside it. use() turns the base on the desk and sets the stop and a tin on it.
 P picks how the stand is built and shown: dot (a 1.4 mm round pad for the wide one), layers (build() adds the base as
-two layers, or use() shows it so), cut (how thick the layers are cut: over 4 mm they overlap), fused (use() fuses the stand's parts first) and case (what is wrong with use())."""
+layers, or use() shows it so), levels (the middle height of each layer), cut (how thick they are: two over 4 mm overlap),
+fused (use() fuses the stand's parts first) and case (what is wrong with use())."""
 from build123d import Box, Compound, Cylinder, Location, Pos
-P = {"case": "parts", "dot": False, "layers": "", "cut": 4.0, "fused": False}
+P = {"case": "parts", "dot": False, "layers": "", "levels": "2 6", "cut": 4.0, "fused": False}
 PURPOSE = {
     "for": "a two-material stand that keeps a tin of screws at hand on a desk",
     "modelled_on": "a weighted desk caddy with a rubber foot",
@@ -18,13 +19,15 @@ def pad():
     return Pos(*SHIFT, 0.1) * (DOT if P["dot"] else WIDE)
 def base():
     return Pos(0, 0, 4) * Box(100, 80, 8) - pad()
+def slab(low, high):
+    return base() & (Pos(0, 0, (low + high) / 2) * Box(200, 200, high - low))
 def layers():
-    return [base() & (Pos(0, 0, z) * Box(200, 200, P["cut"])) for z in (2, 6)]
+    return [slab(float(z) - P["cut"] / 2, float(z) + P["cut"] / 2) for z in P["levels"].split()]
 def stop():
     return Pos(0, 0, 6) * Box(10, 60, 12)
 def build():
     project = project_3mf()
-    for name, part in zip(("Lower", "Upper"), layers()) if P["layers"] == "build" else [("Base", base())]:
+    for name, part in [(f"Layer {k}", s) for k, s in enumerate(layers(), 1)] if P["layers"] == "build" else [("Base", base())]:
         project.add_part(part, name=name, filament=1, object="Stand")
     project.add_part(pad(), name="Grip pad", filament=2, object="Stand")
     project.add_part(Pos(80, 0, 0) * stop(), name="Stop", filament=1)
@@ -45,10 +48,15 @@ def use():
         parts.append(pad())
     if case == "fused_and_pad":
         parts = [base() + pad(), pad()]
+    if case in ("split", "split_twice"):                        # of three layers, the pad fused into the lowest, the others into one
+        low, *rest = layers()
+        parts = [low + pad(), rest[0] + rest[1]] + ([pad()] if case == "split_twice" else [])
+    if case in ("recut", "recut_and_bar"):                      # cut in two elsewhere than build() does, and a bar where its layers overlap
+        parts = [slab(0, 4), slab(4, 8), pad()] + ([slab(3.5, 4.5) & Box(1, 200, 200)] if case == "recut_and_bar" else [])
     if case == "pad_on_top":
         parts.append(Pos(0, 0, 8) * pad())
     if case == "pad_buried":                                    # inside the base, where build()'s layers overlap
-        parts.append(Pos(20, 0, 3.9) * pad())
+        parts.append(Pos(-10, 0, 3.9) * pad())
     if P["fused"]:
         parts = [parts[0].fuse(*parts[1:])]
     if case != "no_stop":

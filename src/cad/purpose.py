@@ -557,8 +557,8 @@ def _hangs(pieces, held, standing, one=()):
     lies on, is held in or is joined to face to face (glue and screws are the designer's), and by a held body (a bought
     pin, a jar under its lid) only where that bears it: what merely leans on the load it helps to hold hangs in the air.
     A structure is what such contacts tie together. Two pieces that each stand on a mount and only lie side by side are
-    two, and so are the pieces under a held body and one that only touches its side: neither lends the other its tape
-    or its footprint. The pairs in one print as one piece."""
+    two, and so are the pieces that hold a body up and one that only touches it, at its side or from above: neither lends
+    the other its tape or its footprint. The pairs in one print as one piece."""
     n, bodies = len(pieces), pieces + held
     touching = [set() for _ in bodies]
     for i in range(n):
@@ -580,12 +580,22 @@ def _hangs(pieces, held, standing, one=()):
                 'grips' if _grips(p) and _grips(_lies(bodies[j], bodies[i], PATCH_MM)) else None
         return bears[i, j]
     joined = lambda i, j: (min(i, j), max(i, j)) in one or lies(max(i, j), min(i, j)) is not None
-    carried, todo = set(standing), list(standing)
-    while todo:
-        i = todo.pop()
-        for j in touching[i] - carried:
-            if j >= n or (how(i, j) if i >= n else joined(i, j)):
-                carried.add(j); todo.append(j)
+
+    def flanks(i, j):
+        """Whether body i has a face to body j anywhere but on top of it."""
+        p = lies(j, i)
+        return p is not None and p['areas'][p['normals'][:, 2] < 0.5].sum() >= FACE_MM2
+
+    def reached(without=None):
+        """What the mounts carry, from the pieces standing on them outwards; as if one body were not there."""
+        some, todo = set(standing), list(standing)
+        while todo:
+            i = todo.pop()
+            for j in touching[i] - some - {without}:
+                if j >= n or (how(i, j) if i >= n else joined(i, j)):
+                    some.add(j); todo.append(j)
+        return some
+    carried = reached()
     tied, joints, beside = [set() for _ in bodies], [], []
     for i in range(n):
         for j in sorted(k for k in touching[i] if i < k < n and joined(i, k)):
@@ -602,7 +612,10 @@ def _hangs(pieces, held, standing, one=()):
         anchored.update(neighbours)
         todo.extend(neighbours)
     for j in range(n, len(bodies)):
-        under = [i for i in touching[j] if how(i, j) == 'rests'] or touching[j]
+        # What holds it up is what it rests on, else what grips it, else what has it by a side. A piece above it holds it
+        # only where nothing else does, and one that hangs on the body itself holds nothing.
+        able = touching[j] & reached(j) or touching[j]
+        under = [i for i in able if how(i, j) == 'rests'] or [i for i in able if how(i, j) == 'grips'] or [i for i in able if flanks(i, j)] or able
         carried_by_load = {i for i in touching[j] if i not in anchored and how(j, i)}
         for i in set(under) | carried_by_load or {min(range(n), key=lambda i: float(bodies[j]['solid'].distance_to(bodies[i]['solid'])))}:
             tied[i].add(j); tied[j].add(i)          # one that floats, which is reported, weighs on the piece it is nearest to
@@ -709,12 +722,28 @@ def _same_solid(a, b, mirror=False):
     where it was, along the surfaces of those b is made of, each of them once."""
     if abs(a['volume'] - b['volume']) > _slack(b['volume']) or abs(a['area'] - b['area']) > 1e-5 * b['area'] or np.abs(a['moments'] - b['moments']).max() > 1e-5 * b['moments'][-1]:
         return False
+    failed = []
     for turn in _turns(a, b, mirror):
+        if any(np.abs(turn - other).max() < 1e-5 for other in failed):      # the corners of a regular shape give one turn many times
+            continue
+        failed.append(turn)
         lay = lambda points: (points - a['com']) @ turn.T + b['com']
         pairs = [(lay(a['points']), b), ((b['points'] - b['com']) @ turn + a['com'], a)] + ([(lay(a['inner']), b['made_of'])] if a['inner'] is not None else [])
         if all(_on_surface(q[::len(q) // 12 + 1], c) for q, c in pairs) and all(_on_surface(q, c) for q, c in pairs) and _once(a, b, turn):
             return True
     return False
+
+
+def _deep(rest):
+    """Points inside what one closed mesh has beyond another, wherever that is about EXACT_MM thick or more: the corners of
+    what is left where it meets itself moved to the corners of a cube that wide. Each place answers for itself: held to
+    its whole volume and surface, a dot is lost beside a large body's skin of mesh error, or beside another overlap."""
+    left = rest
+    for corner in np.ndindex(2, 2, 2):
+        if left.volume() <= EXACT_MM3:
+            return np.zeros((0, 3))
+        left = left ^ rest.translate((np.array(corner) - 0.5) * EXACT_MM)
+    return np.asarray(left.to_mesh64().vert_properties)[:, :3] if left.volume() > EXACT_MM3 else np.zeros((0, 3))
 
 
 def _once(a, b, turn):
@@ -732,11 +761,16 @@ def _once(a, b, turn):
     move = np.column_stack([turn, b['com'] - turn @ a['com']])
     shown, free = [x['closed'].transform(move) for x in bodies], [x['closed'] for x in parts]
     join = lambda some: mf.Manifold.batch_boolean(list(some), mf.OpType.Add)
-    within = lambda x, y: (x - y).volume() <= 0.01 * x.surface_area()
+    within = lambda x, y: (x - y).volume() <= 0.01 * x.surface_area()       # but for a skin of the meshes' error
 
-    # A fused base can contain a tiny pad that is also shown separately. Test the regions with two or
-    # more layers locally, so neither the base's whole surface nor overlap elsewhere can hide that pad.
+    def over(rest, some, others):
+        """Whether some of a's bodies fill a place in the rest more often than others, of b, do. The meshes say where to
+        look; the exact solids decide, for two meshes of one curved face may stand further apart than a layer is thick."""
+        times = lambda x, q: sum(y['solid'].is_inside(tuple(q)) for y in x)
+        return any(times(some, (q - b['com']) @ turn + a['com']) > times(others, q) for q in _deep(rest))
+
     def layers(solids):
+        """The regions two or more of the solids fill, three or more, and so on."""
         levels = []
         for solid in solids:
             for i, covered in enumerate(levels):
@@ -749,9 +783,9 @@ def _once(a, b, turn):
                 levels.append(solid)
         return levels[1:]
 
-    extra = layers(shown)
+    # A fused base can contain a tiny pad that is also shown separately: no place may be filled more often than b's parts fill it.
     available = layers(free)
-    if len(extra) > len(available) or any(not within(x, y) for x, y in zip(extra, available)):
+    if any(over(x - available[k] if k < len(available) else x, bodies, parts) for k, x in enumerate(layers(shown))):
         return False
     left = []
     for x in shown:
@@ -775,7 +809,8 @@ def _once(a, b, turn):
         return True
     whole = join(cuts)                          # what is left has to fill whole parts, once
     mine = [y for y in free if within(y, whole)]
-    return bool(mine) and within(whole, join(mine)) and sum(x.volume() for x in cuts) - whole.volume() <= 0.01 * whole.surface_area()
+    lying = [x for x, y in zip(bodies, shown) if any(y is z for z in cuts)]
+    return bool(mine) and within(whole, join(mine)) and not any(over(x, lying, [b]) for x in layers(cuts))
 
 
 def _pieces(step, project):
