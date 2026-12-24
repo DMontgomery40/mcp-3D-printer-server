@@ -397,5 +397,18 @@ def ultra_thin_stop_rotated_45():
     })
 
 
+@case
+def pin_square_guide():
+    # A 4 mm diameter round pin (r=2.0) inside a 4.6 mm square guide of length 10 mm: corners sit at 2.3*sqrt(2)=3.25 mm
+    # while flat walls sit at 2.3 mm (<= r + WALL_MM). Must still measure full 10 mm engagement.
+    pin = rod(0.0, 20.0, 2.0)
+    guide = block(0.0, 10.0, -8.0, 8.0, -8.0, 8.0) - block(-1.0, 11.0, -2.3, 2.3, -2.3, 2.3)
+    return check({'Pin': pin, 'Guide': guide}, {
+        'movers': {'pin': ['Pin']},
+        'path': [{'pin': [0, 0, 0]}, {'pin': [-5.0, 0, 0]}],
+        'engagement': [{'pin': 'Pin', 'in': 'Guide', 'least_mm': 9.5}],
+    })
+
+
 if __name__ == '__main__':
     print(json.dumps({name: CASES[name]() for name in sys.argv[1:] or CASES}, allow_nan=False))

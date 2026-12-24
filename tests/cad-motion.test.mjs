@@ -24,7 +24,7 @@ const runtime = {
 const groups = [
   ["insertion", "insertion_blocked", "thin_vane", "swallowed", "coarse_sphere", "rail_wraps", "rail_open", "roles", "bounded", "declarations"],
   ["jaw_opens", "jaw_opens_aimed", "jaw_stops_short", "jaw_too_far", "pin_too_short", "spring_goes_solid", "spring_loose", "spring_forces", "spring_unseated", "spring_rubs", "spring_hits_spring"],
-  ["sliding_fit_is_no_stop", "bearing", "bearing_undeclared", "press_allowed", "press_too_deep", "bar_through_bearing", "ball_joint", "hinge", "lofted", "cones", "pin_disengaged", "pin_stepped", "thin_stop", "pin_narrow_overreport", "ultra_thin_stop", "pin_multi_land_overreport", "ultra_thin_stop_rotated_45"],
+  ["sliding_fit_is_no_stop", "bearing", "bearing_undeclared", "press_allowed", "press_too_deep", "bar_through_bearing", "ball_joint", "hinge", "lofted", "cones", "pin_disengaged", "pin_stepped", "thin_stop", "pin_narrow_overreport", "ultra_thin_stop", "pin_multi_land_overreport", "ultra_thin_stop_rotated_45", "pin_square_guide"],
 ];
 let running;
 const results = async (name) => {
@@ -282,4 +282,11 @@ test("two 0.08 mm tabs and travel direction rotated 45 degrees still register as
   assert.equal(row(r, "stops at the end").status, "pass");
   assert.ok(Math.abs(r.record.stops[0].past_mm - 0.02) <= 0.015, JSON.stringify(r.record.stops[0]));
   assert.ok(r.record.stops[0].area_mm2 >= 60 && r.record.stops[0].area_mm2 <= 68, JSON.stringify(r.record.stops[0]));
+});
+
+test("a 4 mm round pin inside a 4.6 mm square guide still measures 10 mm engagement", runtime, async () => {
+  const r = await results("pin_square_guide");
+  assert.equal(r.record.status, "pass", JSON.stringify(r.rows));
+  assert.equal(row(r, "Pin engaged").status, "pass");
+  assert.ok(Math.abs(r.record.engagement[0].least_mm - 10.0) <= 0.1, JSON.stringify(r.record.engagement[0]));
 });

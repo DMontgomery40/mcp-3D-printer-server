@@ -368,6 +368,31 @@ ${body}
   assert.equal(splitHalves.final, false);
   assert.equal(splitHalves.design_checks, undefined, "splitting tray into two halves with a 0.32 mm gap must omit design_checks evidence");
   assert.ok(splitHalves.purpose.requirements.some(q => q.requirement === "printable part meshes" && q.status === "fail" && /connected solid|model\.step/i.test(q.says)), JSON.stringify(splitHalves.purpose.requirements));
+
+  const stlOnlySplitPlate = await call("cad_run", {
+    script: `
+from pathlib import Path
+from build123d import Box, Compound, Pos, export_stl
+P = {}
+PURPOSE = {"for": "a thin coaster plate", "modelled_on": "coaster", "mounts": [{"body": "desk", "by": "rests"}]}
+def build():
+  proj = project_3mf(materials=["PLA"])
+  proj.add_part(Pos(0, 0, 0.4) * Box(40, 40, 0.8), name="Plate", object="Plate", filament=1)
+  return proj
+def use():
+  halves = Compound(children=[Pos(-10.08, 0, 0.4) * Box(19.84, 40, 0.8), Pos(10.08, 0, 0.4) * Box(19.84, 40, 0.8)])
+  for stl in Path(__file__).parent.glob("*.parts/0.stl"):
+    export_stl(halves, str(stl))
+  plate = Pos(0, 0, 0.4) * Box(40, 40, 0.8); plate.label = "Plate"
+  desk = Pos(0, 0, -5) * Box(200, 200, 10); desk.label = "world:desk"
+  return Compound(children=[plate, desk])
+`,
+    output_dir: dir, name: "stl-only-split", final: true,
+  });
+  assert.equal(stlOnlySplitPlate.ready, false);
+  assert.equal(stlOnlySplitPlate.final, false);
+  assert.equal(stlOnlySplitPlate.design_checks, undefined, "STL-only 0.32 mm split must omit design_checks evidence");
+  assert.ok(stlOnlySplitPlate.purpose.requirements.some(q => q.requirement === "printable part meshes" && q.status === "fail" && /connected mesh component/i.test(q.says)), JSON.stringify(stlOnlySplitPlate.purpose.requirements));
   await assert.rejects(call("cad_run", { script: EDIT, output_dir: dir, name: "solid-edit", inputs: [{ name: "kit", path: path.join(dir, "kit.3mf") }] }), /Editing a 3MF runs with mode/);
 });
 

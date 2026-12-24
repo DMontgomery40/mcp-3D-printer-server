@@ -454,7 +454,7 @@ class _Pair:
             return True
         if ma.points.shape[0] != mb.points.shape[0]:
             return False
-        if not np.allclose(ma.points[:, :3], mb.points[:, :3], atol=1e-6):
+        if not np.allclose(ma.points[:, :3], mb.points[:, :3], rtol=0.0, atol=1e-9):
             return False
 
         def active_rotations(m):
@@ -482,14 +482,14 @@ class _Pair:
         if not ra:
             return True
         for (ua, aa), (ub, ab) in zip(ra, rb):
-            if not (np.allclose(ua, ub, atol=1e-6) and np.allclose(aa, ab, atol=1e-6)):
+            if not (np.allclose(ua, ub, rtol=0.0, atol=1e-9) and np.allclose(aa, ab, rtol=0.0, atol=1e-9)):
                 return False
         diff_about = ma.about - mb.about
         if len(ra) == 1:
             u = ra[0][0]
             perp = diff_about - float(diff_about @ u) * u
-            return float(np.linalg.norm(perp)) < 1e-6
-        return bool(np.allclose(diff_about, 0.0, atol=1e-6))
+            return float(np.linalg.norm(perp)) < 1e-9
+        return bool(np.allclose(diff_about, 0.0, rtol=0.0, atol=1e-9))
 
     def still(self):
         """Whether the two stay rigidly fixed to each other just as use() shows them throughout the path."""
@@ -902,16 +902,16 @@ def _engaged(pair, pin, spec, frame):
         return _held(walls, d)
 
     def _breakpoints_for_pose(lay):
-        """Exact axial breakpoints along the pin axis from bore and pin vertices, plus the bore's axial span."""
+        """Exact axial breakpoints along the pin axis from bore and pin vertices, plus the bore's axial span.
+        Never filter bore vertices by radial distance: square/polygonal guide corners lie further from the axis
+        than the flat walls that hold the pin."""
         inv_lay = np.linalg.inv(lay)
         q_b = bore.verts @ inv_lay[:3, :3].T + inv_lay[:3, 3] - at
         s_b = q_b @ u
-        rad_b = np.linalg.norm(q_b - np.outer(s_b, u), axis=1)
-        near_b = s_b[rad_b <= r + WALL_MM + 0.5]
-        if not len(near_b):
+        if not len(s_b):
             return [], None
-        b_lo, b_hi = float(near_b.min()) - 0.05, float(near_b.max()) + 0.05
-        keep_b = near_b[(near_b >= min_lo - 1e-3) & (near_b <= max_hi + 1e-3)]
+        b_lo, b_hi = float(s_b.min()) - 0.05, float(s_b.max()) + 0.05
+        keep_b = s_b[(s_b >= min_lo - 1e-3) & (s_b <= max_hi + 1e-3)]
         raw = [v for pair_end in intervals for v in pair_end]
         if len(keep_b):
             raw.extend(keep_b.tolist())

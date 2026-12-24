@@ -1526,12 +1526,18 @@ def _verify_project_part_stls(base, parts_step=None, built=None):
                 solids = _solids(parts_step[idx])
                 if not solids:
                     return {}, f'{fname} ({label}) has no solid in parts.step'
+                expected_solids = _solids(solids[0].fuse(*solids[1:])) if len(solids) > 1 else solids
+                stl_comps = mm.decompose()
+                pos_comps = sum(1 for c in stl_comps if float(c.volume()) > 0)
+                expected_shells = sum(len(s.shells()) for s in expected_solids)
+                if pos_comps != len(expected_solids) or len(stl_comps) != expected_shells:
+                    return {}, f'{fname} ({label}) has {pos_comps} connected mesh component(s) ({len(stl_comps)} shell(s)), expected {len(expected_solids)} solid(s) ({expected_shells} shell(s)) from build()'
                 bb = parts_step[idx].bounding_box()
                 s_bounds = np.array([tuple(bb.min), tuple(bb.max)], float)
                 if float(np.max(np.abs(clean.bounds - s_bounds))) > 0.2:
                     return {}, f'{fname} ({label}) bounds do not match build()'
                 s_vol = sum(float(s.volume) for s in solids)
-                if abs(float(clean.volume) - s_vol) > max(0.5, 0.02 * s_vol):
+                if abs(float(clean.volume) - s_vol) > max(0.2, 0.005 * s_vol):
                     return {}, f'{fname} ({label}) volume does not match build()'
                 src = _exact(solids[0]) if len(solids) == 1 else {'solid': parts_step[idx], 'points': np.concatenate([_exact(s)['points'] for s in solids])}
                 # Check vertices at EXACT_MM against the B-rep, face centres within curved chord tolerance (0.3 mm),

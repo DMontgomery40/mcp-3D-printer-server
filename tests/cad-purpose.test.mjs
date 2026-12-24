@@ -1385,6 +1385,10 @@ def use():
     const spin1440 = inspect(mkScript("spin1440", '{"s": {"bodies": ["Inlay"], "axes": [[0, 0, 1]], "about": [0, 0, 0]}}', '[{"s": [0, 0, 0, 0]}, {"s": [0, 0, 0, 1440]}]'));
     assert.equal(spin1440.ready, false);
     assert.equal(find(spin1440, "motion move: printed pieces stay whole")?.status, "fail", JSON.stringify(spin1440.purpose.requirements));
+    // Large angle paths differing by 0.017 deg (1800 vs 1800.017) must NOT pass via relative tolerance rtol=1e-5.
+    const drift1800 = inspect(mkScript("drift1800", '{"a": {"bodies": ["Base"], "axes": [[0, 0, 1]], "about": [0, 0, 0]}, "b": {"bodies": ["Inlay"], "axes": [[0, 0, 1]], "about": [0, 0, 0]}}', '[{"a": [0, 0, 0, 0], "b": [0, 0, 0, 0]}, {"a": [0, 0, 0, 1800], "b": [0, 0, 0, 1800.017]}]'));
+    assert.equal(drift1800.ready, false);
+    assert.equal(find(drift1800, "motion move: printed pieces stay whole")?.status, "fail", JSON.stringify(drift1800.purpose.requirements));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -1464,6 +1468,36 @@ export_step(Compound(children=[halves]), ${JSON.stringify(path.join(runDir, "par
     assert.equal(splitTray.ready, false);
     assert.equal(splitTray._part_stls_verified, false);
     assert.match(find(splitTray, "printable part meshes")?.says ?? "", /connected solid|model\.step/i);
+
+    // 5. Keep BOTH STEP files intact for a thin 40x40x0.8 mm plate while replacing ONLY 0.stl with two watertight halves separated by 0.32 mm.
+    const thinPlatePath = path.join(dir, "thin_plate.py");
+    fs.writeFileSync(thinPlatePath, `
+from build123d import Box, Compound, Pos
+P = {}
+PURPOSE = {
+  "for": "a thin desk coaster plate",
+  "modelled_on": "coaster",
+  "mounts": [{"body": "desk", "by": "rests"}]
+}
+def build():
+  proj = project_3mf(materials=["PLA"])
+  proj.add_part(Pos(0, 0, 0.4) * Box(40, 40, 0.8), name="Plate", object="Plate", filament=1)
+  return proj
+def use():
+  plate = Pos(0, 0, 0.4) * Box(40, 40, 0.8); plate.label = "Plate"
+  desk = Pos(0, 0, -5) * Box(200, 200, 10); desk.label = "world:desk"
+  return Compound(children=[plate, desk])
+`);
+    const stlOnlySplit = inspect(thinPlatePath, "solid", {}, {}, undefined, (runDir) => {
+      const code = `from build123d import Box, Compound, Pos, export_stl
+halves = Compound(children=[Pos(-10.08, 0, 0.4) * Box(19.84, 40, 0.8), Pos(10.08, 0, 0.4) * Box(19.84, 40, 0.8)])
+export_stl(halves, ${JSON.stringify(path.join(runDir, "part.parts", "0.stl"))})`;
+      const r = spawnSync(python, ["-I", "-B", "-c", code], { encoding: "utf8", timeout: 60000 });
+      assert.equal(r.status, 0, r.stderr);
+    });
+    assert.equal(stlOnlySplit.ready, false);
+    assert.equal(stlOnlySplit._part_stls_verified, false);
+    assert.match(find(stlOnlySplit, "printable part meshes")?.says ?? "", /connected mesh component/i);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
