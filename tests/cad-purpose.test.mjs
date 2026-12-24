@@ -345,10 +345,54 @@ test("purpose distinguishes explicitly declared material from default PLA densit
     const gradedTpu = runPy('PURPOSE = {"for": "protective camera case", "modelled_on": "silicone bumper", "material": "TPU 95A"}\n');
     assert.equal(gradedTpu.compiled.material, "tpu 95a");
     assert.equal(gradedTpu.compiled.material_declared, true);
-    assert.equal(gradedTpu.compiled.density, 1.21);
+    assert.equal(gradedTpu.compiled.density, 1.22);
     assert.equal(gradedTpu.inspected.material, "tpu 95a");
     assert.equal(gradedTpu.inspected.material_declared, true);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("purpose resolves graded TPU Shore densities across whitespace and hyphen spellings", () => {
+  const cadDir = fileURLToPath(new URL("../src/cad/", import.meta.url));
+  const cases = [
+    ["TPU", 1.21],
+    ["TPU 75A", 1.17],
+    ["TPU75A", 1.17],
+    ["TPU-75A", 1.17],
+    ["TPU 85A", 1.18],
+    ["TPU85A", 1.18],
+    ["Bambu TPU 85A", 1.18],
+    ["TPU 90A", 1.24],
+    ["TPU-90A", 1.24],
+    ["TPU90A", 1.24],
+    ["TPU 95A", 1.22],
+    ["TPU 95A HF", 1.22],
+    ["TPU-95A-HF", 1.22],
+    ["TPU95A", 1.22],
+    ["TPU for AMS", 1.26],
+    ["TPU-for-AMS", 1.26],
+    ["TPU AMS", 1.26],
+    ["TPU 68D", 1.26],
+    ["TPU68D", 1.26],
+    ["Bambu TPU for AMS", 1.26],
+  ];
+  const code = [
+    "import json, sys, types",
+    "sys.modules.setdefault('numpy', types.ModuleType('numpy'))",
+    "sys.path.insert(0, sys.argv[1])",
+    "import purpose",
+    "cases = json.loads(sys.argv[2])",
+    "out = []",
+    "for mat, expected in cases:",
+    "    c = purpose.compile_purpose({'for': 'protective pouch', 'modelled_on': 'silicone pouch', 'material': mat})",
+    "    out.append({'input': mat, 'material': c['material'], 'material_declared': c['material_declared'], 'density': c['density'], 'expected': expected})",
+    "print(json.dumps(out))",
+  ].join("\n");
+  const r = spawnSync("python3", ["-I", "-B", "-c", code, cadDir, JSON.stringify(cases)], { encoding: "utf8", timeout: 15000 });
+  assert.equal(r.status, 0, r.stderr);
+  for (const row of JSON.parse(r.stdout)) {
+    assert.equal(row.material_declared, true, row.input);
+    assert.equal(row.density, row.expected, `${row.input}: got ${row.density}, expected ${row.expected}`);
   }
 });

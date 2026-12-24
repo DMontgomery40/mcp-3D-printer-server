@@ -219,3 +219,25 @@ test("design guidance explicitly allows H3C mixed AMS-3H and external TPU285 mul
   const slicing = slicingGuidance("bambustudio", { supports: true, orient: true });
   assert.match(slicing, /H3C.*AMS-3H.*external TPU285/i);
 });
+
+test("design guidance covers H3C AMS-3H 1.75 mm TPU routing, sparesOnHand library selection, and TDS TPU Shore physics", () => {
+  // H3C AMS-3H handles 1.75 mm TPU (85A/90A/95A and TPU for AMS); only TPU285 is 2.85 mm external.
+  for (const text of [FDM_MULTICOLOR, FDM_FLEXURES, slicingGuidance("bambustudio", { supports: true, orient: true })]) {
+    assert.match(text, /1\.75 mm TPU.*AMS-3H/i);
+    assert.match(text, /TPU285.*2\.85 mm TPU/i);
+  }
+  // Filament Library (sparesOnHand) guidance in FDM_CORE and FDM_MULTICOLOR.
+  for (const text of [FDM_CORE, FDM_MULTICOLOR]) {
+    assert.match(text, /sparesOnHand/);
+    assert.match(text, /printer\.loaded/);
+    assert.match(text, /spare spool to load/i);
+  }
+  // Published Bambu Lab TDS elastomer properties and multi-shore vs TPU-to-rigid bonding.
+  assert.match(FDM_FLEXURES, /Bambu TPU 85A.*1\.18 g\/cm³.*12\.0 MPa.*>700%/);
+  assert.match(FDM_FLEXURES, /Bambu TPU 90A.*1\.24 g\/cm³.*12\.5 MPa.*>650%/);
+  assert.match(FDM_FLEXURES, /Bambu TPU 95A HF.*1\.22 g\/cm³.*9\.8 MPa.*27\.3 MPa.*123\.2 kJ\/m²/);
+  assert.match(FDM_FLEXURES, /Bambu TPU for AMS.*Shore 68D.*1\.26 g\/cm³.*22\.4 MPa.*124\.3 kJ\/m²/);
+  assert.match(FDM_FLEXURES, /thermally fuse directly across printed interfaces/i);
+  assert.match(FDM_FLEXURES, /TPU to PLA\/PETG\/ABS\/ASA.*mechanical interlocks/i);
+  assert.match(FDM_FLEXURES, /70 °C \/ 8 h/);
+});
