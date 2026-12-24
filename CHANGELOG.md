@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.2.106] – 2026-12-24
+
+- Add optional `match` input (`material`, `finish`, `vendor`, `opacity`, `basePreset`) and `matchedMaterial` / `matchedPreset` outputs to `counterpart_filament_presets` (`matchFilamentPreset`, `parseFilamentPresetMatch`) across Bambu Studio, OrcaSlicer, PrusaSlicer, and Slic3r catalogs so slicer-aware filament preset matching for spool label scanning lives in the MCP rather than the client app.
+- Validation ran `tests/filament-presets.test.mjs` (unit + real Bambu Studio stdio MCP end-to-end tests) and `npm test`; no physical print was started.
+
 ## [1.2.105] – 2026-12-24
 
 - Add Phase 3 CAD physics and verification engine to `cad_run`: linear static displacement solver (`src/cad/structural.py`) with print-to-use binding and mesh/B-rep verification (`src/cad/structural_binding.py`), sampled motion/clearance/stop/spring kinematics (`src/cad/motion.py`), and deterministic revision-bound `design_checks` evidence (`src/cad/design-checks.ts`, `stl_sha256`, `three_mf_sha256`, `parameters_sha256`) with deterministic 3MF ZIP timestamps.

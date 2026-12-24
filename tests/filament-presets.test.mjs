@@ -152,6 +152,10 @@ test("MCP counterpart_filament_presets and slice_stl custom_filaments slice clea
   await client.connect(transport);
   t.after(() => client.close().catch(() => {}));
 
+  const listed = await client.listTools();
+  const presetTool = listed.tools.find(tool => tool.name === "counterpart_filament_presets");
+  assert.ok(presetTool?.inputSchema?.properties?.match, "counterpart_filament_presets must advertise match");
+
   const presetsReply = await client.callTool({
     name: "counterpart_filament_presets",
     arguments: { bambu_model: "p1s", material: "PETG", query: "Translucent" },
@@ -159,6 +163,20 @@ test("MCP counterpart_filament_presets and slice_stl custom_filaments slice clea
   assert.ok(!presetsReply.isError);
   const structured = presetsReply.structuredContent;
   assert.ok(structured?.presets?.length >= 1);
+
+  const matchReply = await client.callTool({
+    name: "counterpart_filament_presets",
+    arguments: { bambu_model: "p1s", match: { material: "PLA", finish: "Silk", vendor: "Inland" } },
+  });
+  assert.ok(!matchReply.isError);
+  assert.equal(matchReply.structuredContent?.matchedMaterial, "PLA");
+  assert.match(matchReply.structuredContent?.matchedPreset?.displayName ?? "", /silk/i);
+
+  const badMatch = await client.callTool({
+    name: "counterpart_filament_presets",
+    arguments: { bambu_model: "p1s", match: { material: "", extra: true } },
+  }).catch(err => ({ isError: true, error: err }));
+  assert.ok(badMatch.isError, "invalid match must fail");
 
   const stlPath = path.join(scratch, "cube.stl");
   writeCubeStl(stlPath, 12);
@@ -240,4 +258,49 @@ test("PrusaSlicer custom filament compiler rejects INI injection and basePreset 
     () => compileCustomFilamentProfile({ ...baseSpec, basePreset: "escaped" }, opts),
     /outside the configured filament preset directory/i
   );
+});
+
+test("matchFilamentPreset and parseFilamentPresetMatch handle variants, fibers, opacity, hardness, and invalid input", async () => {
+  const { matchFilamentPreset, parseFilamentPresetMatch, FILAMENT_PRESETS_OUTPUT_SCHEMA } = await import("../dist/slicer/filament-presets.js");
+  const presets = [
+    { id: "Generic PLA @BBL H3C", displayName: "Generic PLA", vendor: "Generic", material: "PLA", source: "system", defaultOpacity: "opaque", settings: { nozzleTemp: 220 } },
+    { id: "Generic PLA Silk @BBL H3C", displayName: "Generic PLA Silk", vendor: "Generic", material: "PLA", source: "system", defaultOpacity: "opaque", settings: { nozzleTemp: 230 } },
+    { id: "Bambu PLA Wood @BBL H3C", displayName: "Bambu PLA Wood", vendor: "Bambu Lab", material: "PLA", source: "system", defaultOpacity: "opaque", settings: { nozzleTemp: 220 } },
+    { id: "Bambu PLA-CF @BBL H3C", displayName: "Bambu PLA-CF", vendor: "Bambu Lab", material: "PLA-CF", source: "system", defaultOpacity: "opaque", settings: { nozzleTemp: 230 } },
+    { id: "Bambu PETG Translucent @BBL H3C", displayName: "Bambu PETG Translucent", vendor: "Bambu Lab", material: "PETG", source: "system", defaultOpacity: "translucent", settings: { nozzleTemp: 255 } },
+    { id: "Bambu PETG HF @BBL H3C", displayName: "Bambu PETG HF", vendor: "Bambu Lab", material: "PETG", source: "system", defaultOpacity: "opaque", settings: { nozzleTemp: 245 } },
+    { id: "Bambu TPU 85A @BBL H3C", displayName: "Bambu TPU 85A", vendor: "Bambu Lab", material: "TPU", source: "system", defaultOpacity: "opaque", settings: { nozzleTemp: 225 } },
+    { id: "Bambu TPU 95A HF @BBL H3C", displayName: "Bambu TPU 95A HF", vendor: "Bambu Lab", material: "TPU", source: "system", defaultOpacity: "opaque", settings: { nozzleTemp: 240 } },
+  ];
+
+  const silk = matchFilamentPreset(presets, { material: "PLA", finish: "Silk", vendor: "Inland" });
+  assert.equal(silk.matchedMaterial, "PLA");
+  assert.equal(silk.matchedPreset?.id, "Generic PLA Silk @BBL H3C");
+
+  const cf = matchFilamentPreset(presets, { material: "Carbon Fiber PLA" });
+  assert.equal(cf.matchedMaterial, "PLA-CF");
+  assert.equal(cf.matchedPreset?.id, "Bambu PLA-CF @BBL H3C");
+
+  assert.deepEqual(matchFilamentPreset(presets, { material: "Carbon Fiber" }), {});
+
+  const clearPetg = matchFilamentPreset(presets, { material: "PETG", opacity: "clear" });
+  assert.equal(clearPetg.matchedMaterial, "PETG");
+  assert.equal(clearPetg.matchedPreset?.id, "Bambu PETG Translucent @BBL H3C");
+
+  const plainPetg = matchFilamentPreset(presets, { material: "PETG" });
+  assert.equal(plainPetg.matchedMaterial, "PETG");
+  assert.equal(plainPetg.matchedPreset, undefined);
+
+  const tpu = matchFilamentPreset(presets, { material: "TPU", finish: "95A High Flow" });
+  assert.equal(tpu.matchedMaterial, "TPU");
+  assert.equal(tpu.matchedPreset?.id, "Bambu TPU 95A HF @BBL H3C");
+
+  assert.deepEqual(parseFilamentPresetMatch({ material: " PLA ", finish: " Silk ", opacity: "opaque" }), { material: "PLA", finish: "Silk", opacity: "opaque" });
+  assert.throws(() => parseFilamentPresetMatch({ material: "" }), /non-empty/);
+  assert.throws(() => parseFilamentPresetMatch({ material: "PLA", extra: true }), /Unknown match property/);
+  assert.throws(() => parseFilamentPresetMatch({ material: "PLA\nBAD" }), /control characters/);
+  assert.throws(() => parseFilamentPresetMatch({ material: "PLA", opacity: "frosted" }), /opacity/);
+
+  assert.ok(FILAMENT_PRESETS_OUTPUT_SCHEMA.properties.matchedMaterial);
+  assert.ok(FILAMENT_PRESETS_OUTPUT_SCHEMA.properties.matchedPreset);
 });
