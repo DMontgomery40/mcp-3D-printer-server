@@ -1207,6 +1207,8 @@ function matchTokens(text: string): string[] {
   return normalized ? normalized.split(" ") : [];
 }
 
+const KNOWN_POLYMER_TOKEN = /^(?:PPA|PPS|PETG|PLA|ABS|ASA|TPU|PVA|BVOH|HIPS|PP|POM|PET|PA(?:6|12|HT)?|PC|NYLON)$/;
+
 /**
  * Resolve a spool label's material, finish, vendor, opacity, and optional basePreset hint
  * against the installed slicer preset catalog.
@@ -1217,10 +1219,15 @@ export function matchFilamentPreset(
 ): { matchedMaterial?: string; matchedPreset?: FilamentPresetSummary } {
   const tokens = matchTokens([match.material, match.finish].filter(Boolean).join(" "));
   const reinforcement = tokens.find(t => t === "CF" || t === "GF");
-  const polymer = tokens.find(t => t && t !== "CF" && t !== "GF");
+  const knownPolymer = tokens.find(t => KNOWN_POLYMER_TOKEN.test(t));
+  const polymer = knownPolymer ?? tokens.find(t => t && t !== "CF" && t !== "GF");
   if (!polymer || !/[A-Z]/.test(polymer)) return {};
   const basePolymer = polymer === "NYLON" ? "PA" : polymer;
-  const matchedMaterial = reinforcement ? `${basePolymer}-${reinforcement}` : match.material.trim();
+  const matchedMaterial = reinforcement
+    ? `${basePolymer}-${reinforcement}`
+    : knownPolymer
+      ? basePolymer
+      : match.material.trim();
   const family = presetPolymerFamily(matchedMaterial);
   const variants = new Set(tokens.filter(t => t !== polymer));
   const hardness = tokens.find(t => /^\d{2,3}[AD]$/.test(t));
