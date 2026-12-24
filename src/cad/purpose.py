@@ -619,7 +619,33 @@ def _hangs(pieces, held, standing, one=()):
             return alone if len(alone) == 1 else list(actual)
         possible = patches(TOUCH_MM)
         if actual and holds(possible):
-            return list(possible)
+            # A rigid load tipping onto lower, horizontal shelves contacts the upper hull
+            # at the projected centre of mass. A third shelf on the other side of the
+            # pivot, or below the supporting plane, has no share. Only resolve this when
+            # the same flat underside is above the contacts, within the measured gap.
+            from scipy.optimize import linprog
+            points, owners = [], []
+            bottom = bodies[j]['mesh'].bounds[0, 2]
+            for i in possible:
+                p = lies(j, i)
+                up = p['normals'][:, 2] < -0.5
+                if not np.all(p['normals'][up, 2] < -0.999999):
+                    break
+                corners = np.unique(p['tri'][up].reshape(-1, 3), axis=0)
+                if np.any(np.abs(corners[:, 2] - bottom) > TOUCH_MM + 1e-6):
+                    break
+                points.extend(corners)
+                owners.extend([i] * len(corners))
+            else:
+                q = np.asarray(points) - bodies[j]['com']
+                # Vertical reactions sum to one and have zero net moment about the
+                # load. Maximize the supported height. Only coplanar sites may carry.
+                fit = linprog(-q[:, 2], A_eq=np.vstack([np.ones(len(q)), q[:, :2].T]),
+                              b_eq=[1, 0, 0], method='highs', options={'maxiter': 500})
+                if fit.success:
+                    contacts = {i for i, slack in zip(owners, fit.lower.marginals) if slack <= 1e-6}
+                    if holds({i: possible[i] for i in contacts}):
+                        return sorted(contacts)
         if not any(how(i, j) == 'grips' for i in able):
             unsupported.add(j)
         return []
@@ -717,7 +743,7 @@ def _exact(solid, bodies=()):
         out['corners'] = np.unique(np.concatenate([corners] + [w['corners'] for w in within]).round(5), axis=0)
         out['inner'] = np.concatenate([w['points'] for w in within])
         out['made_of'] = {'solid': Compound(list(bodies))}
-        out['bodies'] = within
+        out['bodies'] = [{'solid': b} for b in bodies]
     return out
 
 
@@ -836,26 +862,9 @@ def _once(a, b, turn):
     bodies, parts = a.get('bodies', []), b.get('bodies') or [b]
     if not bodies:
         return True
-    # A complete insert shown separately has to be where the printed insert is. A moved
-    # recess can leave both rims on other parts' layer planes, even though its wall has moved.
-    # A recut with no corresponding whole part still goes through the coverage checks below.
-    if len(parts) > 1:
-        for body in bodies:
-            like = [part for part in parts if _matching_properties(body, part)]
-            if not like:
-                continue
-            centre = turn @ (body['com'] - a['com']) + b['com']
-            def seated(part):
-                if np.linalg.norm(centre - part['com']) > EXACT_MM:
-                    return False
-                # Check in this assembly pose, not a fresh alignment of the insert alone.
-                return _on_surface((body['points'] - a['com']) @ turn.T + b['com'], part) and \
-                    _on_surface((part['points'] - b['com']) @ turn + a['com'], body)
-            if not any(seated(part) for part in like) and any(_same_solid(body, part, np.linalg.det(turn) < 0) for part in like):
-                return False
     apart = sum(float(x['solid'].volume) for x in bodies) <= a['volume'] + _slack(a['volume'])      # but for what that slack may hide
     if any(_closed(x) is None for x in bodies):
-        return apart and all(_overlap(x['solid'], y['solid'])[0] <= EXACT_MM3 for k, x in enumerate(bodies) for y in bodies[:k])
+        return len(set(b.get('filaments', []))) <= 1 and apart and all(_overlap(x['solid'], y['solid'])[0] <= EXACT_MM3 for k, x in enumerate(bodies) for y in bodies[:k])
     move = np.column_stack([turn, b['com'] - turn @ a['com']])
     lay = lambda x: {'closed': _closed(x).transform(move), 'holds': lambda q: x['solid'].is_inside(tuple((q - b['com']) @ turn + a['com']))}
     stay = lambda x: {'closed': _closed(x), 'holds': lambda q: x['solid'].is_inside(tuple(q))}
@@ -889,6 +898,21 @@ def _once(a, b, turn):
         return levels[1:]
 
     shown, whole = [lay(x) for x in bodies], [{'holds': lambda q: b['solid'].is_inside(tuple(q))}]
+    # A split of one material may be recut anywhere inside that material. A body
+    # crossing a material boundary must be made of complete printed parts. Rim
+    # samples alone miss a moved insert flush with two existing layer planes.
+    channels = b.get('filaments', [])
+    if len(set(channels)) > 1:
+        if any(_closed(x) is None for x in parts):
+            return False
+        printed = [stay(x) for x in parts]
+        stock = [[y for y, number in zip(printed, channels) if number == channel] for channel in sorted(set(channels))]
+        for x in shown:
+            if any(within([x], group) for group in stock):
+                continue
+            entire = [y for y in printed if within([y], [x])]
+            if not entire or not within([x], entire):
+                return False
     shared = layers(shown)
     if apart and not any(over(x, shown, whole) for x in shared):
         return True
@@ -935,10 +959,11 @@ def _pieces(step, project):
     for obj, body in zip(objects, step.children):
         solids = _solids(body)
         solids = list(solids[0].fuse(*solids[1:]).solids()) if len(solids) > 1 else solids
-        members = [(p['name'], s) for p in obj['parts'] for s in _solids(parts[p['stl']])]
+        members = [(p['name'], s, p['filament']) for p in obj['parts'] for s in _solids(parts[p['stl']])]
         for solid in solids:
             mine = members if len(solids) == 1 else [m for m in members if _overlap(m[1], solid)[0] > 0.5 * m[1].volume]
-            pieces.append({**_exact(solid, [m[1] for m in mine]), 'object': obj['name'], 'parts': mine, 'most': max(float(solid.volume), sum(float(s.volume) for _, s in mine))})
+            pieces.append({**_exact(solid, [m[1] for m in mine]), 'object': obj['name'],
+                           'filaments': [m[2] for m in mine], 'parts': [m[:2] for m in mine], 'most': max(float(solid.volume), sum(float(m[1].volume) for m in mine))})
     return pieces
 
 

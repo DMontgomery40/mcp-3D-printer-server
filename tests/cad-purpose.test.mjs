@@ -469,6 +469,20 @@ test("a taped plate above the loaded bracket's own lends it no tape, however nea
     assert.match(find(inspect("project_brackets.py", "solid", {}, { plate: 0 }, edit), "tape on wall, sustained (Left bracket)").says, /peak tension 4[45][0-9.]* kPa.* over 1600 mm\^2/);
 });
 
+test("a third shelf on the far side of a tipping load never lends tape", runtime, () => {
+  const add = source => source.replace('"mass_g": 800', '"mass_g": 1200')
+    .replace('    return project', '    project.add_part(Pos(0,0,0) * bracket(), name="Remote bracket", filament=1, plate=2)\n    return project')
+    .replace('    return Compound(children=[left, right, drill, wall])',
+      '    return Compound(children=[bracket(), Pos(44,0,-0.4)*bracket(), Pos(-44,0,-0.4)*bracket(), drill, wall])');
+  for (const drill_x of [-12, 12]) {
+    const r = inspect("project_brackets.py", "solid", {}, { wide:130, drill_x }, add);
+    assert.equal(r.ready, false, JSON.stringify(r.purpose.blocked));
+    const two = r.purpose.requirements.find(q => /tape on wall, sustained/.test(q.requirement) && /3200 mm\^2/.test(q.says));
+    assert.equal(two?.status, "fail", JSON.stringify(r.purpose.requirements));
+    assert.ok(!r.purpose.requirements.some(q => /tape on wall, sustained/.test(q.requirement) && /4800 mm\^2/.test(q.says)));
+  }
+});
+
 test("a load tipping away from a lower shelf cannot borrow its tape", runtime, () => {
   const samples = [-28, -31, -32, -40].map(drill_x => ["project_brackets.py", { wide:100, low:0.4, drill_x }]);
   for (const [i, r] of purposes(samples).entries()) {
