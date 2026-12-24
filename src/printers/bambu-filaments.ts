@@ -10,9 +10,9 @@
  * the slicer's BBL/filament profiles, preferring the model-and-nozzle preset.
  */
 import fs from "node:fs";
-import { h3cTrayIndex, h3cTrayLabel, isH3cExternal } from "../ams-rack.js";
+import { h3cTrayLabel, isH3cExternal } from "../ams-rack.js";
 import { activeFeed, usesAms3h } from "../counterpart/active-filament.js";
-import { reportedAt, trayIdNumber, trayPresent } from "../counterpart/tray-presence.js";
+import { amsTrayRows, reportedAt, trayIdNumber, trayPresent } from "../counterpart/tray-presence.js";
 import { isDualNozzleModel, normalizeModel } from "../safety/limits.js";
 import path from "node:path";
 import { detectProfilesRoot } from "../slicer/profile-flatten.js";
@@ -510,20 +510,9 @@ export function normalizePrinterFilamentInventory(
   // Monitor support includes locations and identities, with no slicing recommendation.
   const profiles = rack ? {index:buildFilamentProfileIndex([]), names:resolved.names} : resolved;
 
-  const amsArray = Array.isArray(rawAms?.ams) ? rawAms.ams : [];
-  for (const amsUnit of amsArray) {
-    const amsId = trayIdNumber(amsUnit?.id);
-    if (amsId === undefined || !Array.isArray(amsUnit?.tray)) continue;
-    for (const tray of amsUnit.tray) {
-      const trayId = trayIdNumber(tray?.id);
-      if (trayId === undefined) continue;
-      // AMS HT has one tray. Both automatic resolution and manual selection use its unit ID.
-      const slot = rack ? h3cTrayIndex(amsId, trayId) : amsId >= 128 && amsId < 254 ? amsId : amsId * 4 + trayId;
-      if (slot === undefined) continue;
-      const present = trayPresent(rawAms, amsId, trayId);
-      const state = present === false ? 0 : parseIntegerOrNull(tray?.state) ?? 0;
-      trays.push(trayEntry(tray, { amsId, trayId, slot, state, serial, present, ams:rawAms }, profiles, bambuModel, nozzleDiameter));
-    }
+  for (const { amsId, trayId, slot, tray, present } of amsTrayRows(rawAms, rack)) {
+    const state = present === false ? 0 : parseIntegerOrNull(tray?.state) ?? 0;
+    trays.push(trayEntry(tray, { amsId, trayId, slot, state, serial, present, ams:rawAms }, profiles, bambuModel, nozzleDiameter));
   }
 
   const loadedTrays = trays.filter((tray) => tray.loaded);

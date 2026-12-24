@@ -162,6 +162,22 @@ test("Bambu filament inventory reports both external spools of a dual-nozzle pri
   assert.deepEqual(inventory.slots.map(slot => slot.label), ["A1", "Right external"], "255 feeds the right nozzle");
 });
 
+test("one HT feeder cannot borrow a name from an invalid local tray or recommend a duplicate", async t => {
+  const zero = {id:"0",state:11,tray_type:"PLA",tray_info_idx:"GFL99",tray_color:"000000FF"};
+  const other = {id:"1",state:11,tray_type:"PETG",tray_info_idx:"GFG01",tray_id_name:"G01-P1",tray_color:"F9C1BD80",tag_uid:"10203040"};
+  const colourCodes = [{fila_id:"GFG01",color_code:"P1",fila_color:["#F9C1BD80"],fila_color_name:{en:"Translucent Pink"}}];
+  for (const [tray,wanted] of [[[other, zero],"PLA"], [[{...other,id:"0"},zero],null]]) {
+    const ams = {tray_now:"129",ams:[{id:"129",tray}]};
+    const status = {connected:true,model:"P1S",status:"IDLE",ams,raw:{ams}};
+    const {inventory} = await inventoryFixture(t,{status,colourCodes,binary:"Bambu Studio/bambu-studio.exe",profiles:"Bambu Studio/resources/profiles"});
+    assert.deepEqual(inventory.trays.map(row=>[row.slot,row.spool_name]),[[129,wanted]]);
+    if (!wanted) {
+      assert.equal(inventory.trays[0].loaded,false);
+      assert.equal(inventory.recommended,null);
+    }
+  }
+});
+
 test("dual inventory and proposals use the active extruder, never the parked nozzle", async t => {
   const tray = id => ({id, state:11, tray_type:"PLA", tray_info_idx:"GFL99", tray_color:"000000FF"});
   for (const [info,current,both] of [

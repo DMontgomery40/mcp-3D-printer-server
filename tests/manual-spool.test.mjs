@@ -11,6 +11,7 @@ import { trackedMkdtempSync } from "./support/temp.mjs";
 import { buildAmsSlotPayload, buildAmsSlotRequest } from "../dist/ams-slot.js";
 import { hasSpoolTag } from "../dist/counterpart/tray-presence.js";
 import { beginSpoolDeclaration, manualSpoolName, observeSpoolReport, stampSpoolReport } from "../dist/counterpart/manual-spool.js";
+import { inventorySpool, NO_COLOUR_NAMES, spoolIdentity } from "../dist/counterpart/spool-identity.js";
 import { activeSpool } from "../dist/counterpart/active-filament.js";
 import { BambuImplementation } from "../dist/printers/bambu.js";
 
@@ -50,6 +51,20 @@ async function named() {
   assert.equal(result.spool_name_saved, true, result.spool_name_note);
   return serial;
 }
+test("conflicting rows cannot display or erase the one confirmed manual name", async () => {
+  const serial = await named();
+  const conflicting = tray({...NEW, tag_uid:"0102030405060708"});
+  for (const units of [
+    [{id:0,tray:[conflicting,tray()]}],
+    [{id:"0",tray:[conflicting]},{id:0,tray:[tray()]}],
+  ]) {
+    const obs = {serial,ams:{ams:units},unit:0,local:2,slot:2};
+    assert.equal(spoolIdentity(conflicting,obs,NO_COLOUR_NAMES),undefined);
+    assert.equal(nameOf(serial),NAME);
+    assert.equal(inventorySpool(conflicting,obs),undefined);
+  }
+});
+
 test("only one explicitly addressed tray can confirm or change a manual name", () => {
   const zero = request({tray_id:0}), tray0 = {id:"0", ...NEW};
   const report = (trays, id="0") => ({ams:{tray_exist_bits:"1", ams:[{id, tray:trays}]}});
