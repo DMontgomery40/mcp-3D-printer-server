@@ -15,7 +15,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { flattenForCli, detectProfilesRoot, resolveBblMachineProfile } from "./profile-flatten.js";
+import { flattenForCli, detectProfilesRoot, resolveBblMachineProfile, resolveFilamentColoursForBundle, stripMismatchedFlushVolumes } from "./profile-flatten.js";
 import { mergeProcessKeys } from "./print-quality.js";
 import { bambuCliExitCode } from "./cli-exit-codes.js";
 
@@ -41,7 +41,7 @@ export interface BambuSliceOptions {
   skipObjects?: string;        // --skip-objects "3,5,10": skip specific objects
   loadFilaments?: string;      // "f1.json;f2.json": positional filament profiles
   loadFilamentIds?: string;    // --load-filament-ids "1,2,3,1": filament-to-object mapping
-  filamentColours?: string[];  // positional #RRGGBB per loaded filament slot
+  filamentColours?: (string | undefined)[];  // positional #RRGGBB per loaded filament slot (undefined inherits project/default)
   bedType?: string;            // textured_plate, cool_plate, engineering_plate, hot_plate
   nozzleType?: string;         // installed hotend material written into the machine preset
   enableTimelapse?: boolean;   // --enable-timelapse
@@ -64,6 +64,8 @@ export interface BambuSettingsBundle {
   filamentPaths: string[];
   /** Positional slot colours declared by the input 3MF project. */
   filamentColours?: string[];
+  /** True when a single profile was expanded to cover every slot of a multi-slot 3MF. */
+  expandedFromSingle?: boolean;
   /** Saved per-plate tower coordinates must survive default process loading. */
   projectTowerPosition?: { wipe_tower_x?: unknown; wipe_tower_y?: unknown };
   /** Identity provenance before the process is merged into a generated file. */
@@ -386,7 +388,7 @@ export class BambuCliProfilePreparer {
     const projectTowerPosition = Object.fromEntries(["wipe_tower_x", "wipe_tower_y"]
       .filter((key) => data[key] !== undefined).map((key) => [key, data[key]]));
     if (bundle.filamentPaths.length === 1) {
-      return { ...bundle, filamentPaths: Array(count).fill(bundle.filamentPaths[0]), filamentColours: colours, projectTowerPosition };
+      return { ...bundle, filamentPaths: Array(count).fill(bundle.filamentPaths[0]), filamentColours: colours, expandedFromSingle: count > 1, projectTowerPosition };
     }
     if (bundle.filamentPaths.length !== count) {
       throw new Error(
@@ -464,7 +466,7 @@ export class BambuCliProfilePreparer {
       userProfileRoots: configuredBambuProfileDirs(),
       tempDir: this.tempDir,
       bedType: resolveBambuCliBedType(options.bedType),
-      filamentColours: options.filamentColours ?? bundle.filamentColours,
+      filamentColours: resolveFilamentColoursForBundle(options.filamentColours, bundle.filamentColours, filaments.length, bundle.expandedFromSingle),
       projectTowerPosition: bundle.projectTowerPosition,
       sourceProfiles: {
         machine: isBundledFile(machinePath) ? undefined : machine,
@@ -558,13 +560,16 @@ export class BambuCliProfilePreparer {
     const isolate = (filePath: string, label: string): string => {
       const profile = this.readJsonFile(filePath);
       const foreign = machineKeys.filter((key) => Object.prototype.hasOwnProperty.call(profile, key));
-      if (foreign.length === 0) return filePath;
       const isolated = { ...profile };
       for (const key of foreign) delete isolated[key];
-      console.error(
-        `Ignoring ${foreign.length} machine setting(s) in ${label} profile ${filePath} ` +
-        `(the selected machine preset owns them): ${foreign.slice(0, 8).join(", ")}${foreign.length > 8 ? ", ..." : ""}`
-      );
+      const flushStripped = label === "process" && stripMismatchedFlushVolumes(isolated, bundle.filamentPaths.length);
+      if (foreign.length === 0 && !flushStripped) return filePath;
+      if (foreign.length > 0) {
+        console.error(
+          `Ignoring ${foreign.length} machine setting(s) in ${label} profile ${filePath} ` +
+          `(the selected machine preset owns them): ${foreign.slice(0, 8).join(", ")}${foreign.length > 8 ? ", ..." : ""}`
+        );
+      }
       return this.writeTempJson(path.basename(filePath, ".json"), `${label}_without_machine`, isolated);
     };
     return {

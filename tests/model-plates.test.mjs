@@ -329,6 +329,38 @@ test("a sliced plate sharing an unread mesh with an unsliced plate keeps its own
   assert.deepEqual(listed.plates.map(plate => plate.filaments_complete), [false, true]);
 });
 
+test("an unread oversized mesh does not stamp object 1's name onto another object's filament", async (t) => {
+  const entries = paintedProject({
+    objects: [
+      { id: 10, name: "FirstCopy", settings: { extruder: "1" }, parts: [{ id: 1, name: "FirstCopy" }] },
+      { id: 11, name: "SecondCopy", settings: { extruder: "2" }, parts: [{ id: 2, name: "SecondCopy" }] },
+    ],
+    plates: [[10, 11]],
+    meshes: {
+      "10/1": Array.from({ length: 40 }, () => '<triangle v1="0" v2="1" v3="2"/>'),
+      "11/2": ['<triangle v1="0" v2="1" v3="2"/>'],
+    },
+  });
+  const listed = await listModelPlates(await write3mf(t, entries), { paintLimits: { meshBytes: 1024, totalBytes: 1024 * 1024 } });
+  assert.equal(listed.plates[0].filaments_complete, false);
+  assert.equal(listed.plates[0].filaments.find(f => f.index === 1)?.name, "FirstCopy");
+  assert.equal(listed.plates[0].filaments.find(f => f.index === 2)?.name, "SecondCopy");
+  assert.equal(listed.plates[0].filaments.find(f => f.index === 3)?.name, undefined);
+});
+
+test("unsliced Bambu Studio 2.9 plate_1.json with empty filament_ids keeps derived plate filaments", async (t) => {
+  const entries = paintedProject({
+    objects: [{ id: 10, name: "Flexy", settings: { extruder: "1" }, parts: [{ id: 1, name: "Flexy" }] }],
+    plates: [[10]],
+    meshes: { "10/1": ['<triangle v1="0" v2="1" v3="2"/>'] },
+    extra: { "Metadata/plate_1.json": JSON.stringify({ filament_ids: [], filament_colors: [], bbox_objects: [{ name: "Flexy" }] }) },
+  });
+  const listed = await listModelPlates(await write3mf(t, entries));
+  assert.equal(listed.plates[0].sliced, false);
+  assert.deepEqual(filamentsOf(listed), [[0, [1]]]);
+  assert.equal(listed.plates[0].filaments[0].name, "Flexy");
+});
+
 // --- Each plate's build items and parts, for drawing a plate from the open 3MF standard (counterpart/1, #645) -----
 
 test("each plate lists its root build items (0-based) and its parts in their own filaments", async () => {

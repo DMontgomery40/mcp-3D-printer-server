@@ -5,8 +5,10 @@
  *
  * How the printer's feeds are known (the judgement, written down):
  * - Feeds are the AMS trays the printer reports (every tray of every AMS unit, loaded or not: a person can load an
- *   empty one). Without an AMS, its external spool holders, one per nozzle (two on a dual-nozzle model). A print
- *   doesn't mix the external spool with AMS trays, so the two are not added. Two external spools feed two colours
+ *   empty one). Without an AMS, its external spool holders, one per nozzle (two on a dual-nozzle model). A standard
+ *   single-nozzle print doesn't mix its external spool with AMS trays, so the two are not added there; dual-nozzle
+ *   models can pair the other nozzle's external spool, and H3C combines AMS-3H trays with external TPU285 dock spools.
+ *   Two external spools feed two colours
  *   only when each colour is on its own nozzle; the slice's nozzle bindings aren't read here, so a dual-nozzle
  *   printer without an AMS is unknown for two colours (flagged, not passed) and too few for three.
  * - Known only from a connected printer's report that carries its AMS block; one that lists no AMS unit in it means
@@ -43,11 +45,12 @@ export function feedFromBambuReport(raw: unknown, connected: boolean, dualNozzle
   const noneExist = block.ams_exist_bits !== undefined && Number.parseInt(String(block.ams_exist_bits), 16) === 0;
   if (!Array.isArray(block.ams) && !noneExist) return { known: false, ams_slots: 0, external, source: "the printer's report doesn't list its AMS units yet" };
   const units = Array.isArray(block.ams) ? block.ams : [];
-  // A unit's own tray list when it reports one; without it, one slot for an AMS HT (ids from 128, as ams-mapping.ts
-  // numbers them) and four for an AMS.
+  // A unit's own tray list when it reports one; without it, nine slots for an AMS-3H (unit 32), one for an AMS HT
+  // (ids from 128, as ams-mapping.ts numbers them), and four for a standard AMS.
   const slots = units.reduce((sum: number, unit) => {
     const u = unit as { id?: unknown; tray?: unknown };
-    return sum + (Array.isArray(u?.tray) ? u.tray.length : Number.parseInt(String(u?.id ?? "0"), 10) >= 128 ? 1 : 4);
+    const id = Number.parseInt(String(u?.id ?? "0"), 10);
+    return sum + (Array.isArray(u?.tray) ? u.tray.length : id === 32 ? 9 : id >= 128 ? 1 : 4);
   }, 0);
   return { known: true, ams_slots: slots, external, source: slots ? `the printer reports ${units.length} AMS unit${units.length === 1 ? "" : "s"}` : "the printer reports no AMS" };
 }

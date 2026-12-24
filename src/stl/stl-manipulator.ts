@@ -1,4 +1,4 @@
-import { normalize3mfMetadata } from "../slicer/3mf-xml.js";
+import { normalize3mfMetadata, sanitizePartialStudio3mf } from "../slicer/3mf-xml.js";
 import * as THREE from 'three';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js';
@@ -1345,8 +1345,10 @@ export class STLManipulator extends EventEmitter {
             options
           );
           bambuOutputDir = fs.mkdtempSync(path.join(this.tempDir, `${operationId}-bambu-output-`));
-          // The transformed copy lives in the run's output directory, which is removed afterwards.
-          const inputPath = cliInput.meshTransformed ? await this.transformMeshForCli(stlFilePath, options, bambuOutputDir) : stlFilePath;
+          // The transformed/sanitized copy lives in the run's output directory, which is removed afterwards.
+          const inputPath = cliInput.meshTransformed
+            ? await this.transformMeshForCli(stlFilePath, options, bambuOutputDir)
+            : is3mf ? await sanitizePartialStudio3mf(stlFilePath, bambuOutputDir) : stlFilePath;
           args = [...buildBambuCliArgs(bundle, bambuOutputDir, exportName, options, cliInput), inputPath];
           bambuExport = {
             producedPath: path.join(bambuOutputDir, exportName),

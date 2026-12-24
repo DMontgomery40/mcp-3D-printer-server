@@ -13,6 +13,7 @@ import fs from "node:fs";
 import { h3cTrayLabel, isH3cExternal } from "../ams-rack.js";
 import { activeFeed, usesAms3h } from "../counterpart/active-filament.js";
 import { amsTrayRows, reportedAt, trayIdNumber, trayPresent } from "../counterpart/tray-presence.js";
+import { normalizeFilamentColour } from "../slicer/filament-presets.js";
 import { isDualNozzleModel, normalizeModel } from "../safety/limits.js";
 import path from "node:path";
 import { detectProfilesRoot } from "../slicer/profile-flatten.js";
@@ -607,11 +608,11 @@ export function counterpartSlots(inventory: PrinterFilamentInventory, external: 
     // Older AMS reports omit the sensor mask. A known material on an occupied tray can still lack a filament ID.
     const identified = ams !== undefined && tray.state !== 0 && Boolean(tray.tray_type);
     if (tray.slot === null || !(present ?? (tray.loaded || identified))) return [];
-    const rgb = !tray.tray_type && /^#?[a-f0-9]{6}00$/i.test(tray.tray_color ?? "") ? null : normalizeRgbColor(tray.tray_color);
+    const colour = !tray.tray_type && /^#?[a-f0-9]{6}00$/i.test(tray.tray_color ?? "") ? null : normalizeFilamentColour(tray.tray_color);
     return [{
       id: String(tray.slot),
       ...(tray.tray_type ? { material: tray.tray_type } : {}),
-      ...(rgb ? { color: `#${rgb.toUpperCase()}` } : {}),
+      ...(colour ? { color: colour } : {}),
       ...(tray.spool_name ? { name: tray.spool_name } : tray.tray_sub_brands ? { name: tray.tray_sub_brands } : {}),
       ...(tray.label ? { label: tray.label } : {}),
       ...(tray.tray_info_idx ? { filamentId: tray.tray_info_idx } : {}),

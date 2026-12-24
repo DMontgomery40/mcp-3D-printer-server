@@ -27,6 +27,7 @@ export const REMOTE_SCOPES: Readonly<Record<string, RemoteScope>> = {
   counterpart_discover_printers: "read",
   counterpart_setup_fields: "read",
   counterpart_propose_filaments: "read",
+  counterpart_filament_presets: "read",
   get_printer_status: "read",
   list_printer_files: "read",
   camera_frame: "read",

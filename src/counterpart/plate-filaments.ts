@@ -55,7 +55,7 @@ export interface PlatePart {
 }
 
 const MAX_TEXT_BYTES = 8 * 1024 * 1024;
-const MAX_MESH_BYTES = 64 * 1024 * 1024;
+const MAX_MESH_BYTES = 128 * 1024 * 1024;
 const MAX_MESH_TOTAL = 256 * 1024 * 1024;
 const MAX_FILAMENT = 64;
 
@@ -398,7 +398,7 @@ export async function plateFilaments(zip: JSZip, settings: string, model: string
         // A sliced plate needs no painting: Studio's plate_N.json names its filaments, whatever another plate shares.
         if (path && unread.has(path) && part.subtype === "normal_part" && !plate.slicedFilamentIds) {
           incomplete.add(plate.number);
-          for (let index = 1; index <= declared; index++) add(index, label);
+          for (let index = 1; index <= declared; index++) add(index);
         }
         for (const state of paint?.states ?? []) if (part.subtype === "normal_part") add(state, label);
         // Paint applies to model parts only. A completely painted part no

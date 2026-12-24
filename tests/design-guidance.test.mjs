@@ -212,3 +212,10 @@ test("the configured design pass lists resolvable prompts and when to call desig
     }
   }
 });
+
+test("design guidance explicitly allows H3C mixed AMS-3H and external TPU285 multi-material 3MF projects", () => {
+  assert.match(FDM_MULTICOLOR, /H3C.*AMS-3H.*external TPU285/i);
+  assert.match(FDM_MULTICOLOR, /multi-part \.3mf|project_3mf\(\)/i);
+  const slicing = slicingGuidance("bambustudio", { supports: true, orient: true });
+  assert.match(slicing, /H3C.*AMS-3H.*external TPU285/i);
+});

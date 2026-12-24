@@ -1,8 +1,10 @@
 /** XML output boundary for 3MF metadata; no printer calls or geometry/G-code changes. */
 import fs from "node:fs/promises";
+import path from "node:path";
 import { randomUUID } from "node:crypto";
+import type JSZip from "jszip";
 import { SaxesParser } from "saxes";
-import { readSafe3mfArchive } from "../safety/archive.js";
+import { inspectSafe3mfEntries, loadSafe3mfArchive, readBoundedPrintFile, readSafe3mfArchive } from "../safety/archive.js";
 
 /** Encode text for a quoted XML attribute, preserving whitespace through XML parsing. */
 export function xmlAttribute(value: string): string {
@@ -49,4 +51,62 @@ export async function normalize3mfMetadata(filePath:string):Promise<void> {
     await fs.writeFile(staged,await zip.generateAsync({type:'nodebuffer',compression:'DEFLATE'}),{flag:'wx',mode:0o600});
     await fs.rename(staged,filePath);
   } finally { await fs.rm(staged,{force:true}).catch(()=>{}); }
+}
+
+const STUDIO_APP_META = /<metadata\s+name="Application"[^>]*>\s*(?:BambuStudio|OrcaSlicer|OrcaStudio)[^<]*<\/metadata>\s*/gi;
+const STUDIO_VER_META = /<metadata\s+name="BambuStudio:3mfVersion"[^>]*>[^<]*<\/metadata>\s*/gi;
+
+/**
+ * Bambu Studio CLI crashes with SIGSEGV (BambuStudio.cpp:2162) when a 3MF declares BambuStudio/OrcaSlicer
+ * Application or BambuStudio:3mfVersion metadata in 3D/3dmodel.model without Metadata/project_settings.config.
+ * Checks the central directory lazily first (zero mesh inflation for normal archives); only when that broken
+ * combination is present, writes a sanitized copy into workDir so the CLI imports it cleanly as a generic 3MF.
+ */
+export async function sanitizePartialStudio3mf(filePath: string, workDir: string): Promise<string> {
+  if (!/\.3mf$/i.test(filePath)) return filePath;
+  let bytes: Buffer;
+  try {
+    bytes = await readBoundedPrintFile(filePath);
+  } catch {
+    return filePath;
+  }
+  let inspected: ReturnType<typeof inspectSafe3mfEntries>;
+  try {
+    inspected = inspectSafe3mfEntries(bytes);
+  } catch {
+    return filePath;
+  }
+  if (inspected.has("Metadata/project_settings.config") || !inspected.has("3D/3dmodel.model")) return filePath;
+  let centralRootSample: string;
+  try {
+    const rawRoot = await inspected.read("3D/3dmodel.model");
+    if (!rawRoot) return filePath;
+    // Metadata sits at the top or bottom of <model>; avoid decoding huge inline-mesh bodies unless metadata matches.
+    centralRootSample = rawRoot.length > 128 * 1024
+      ? rawRoot.subarray(0, 64 * 1024).toString("utf8") + "\n" + rawRoot.subarray(rawRoot.length - 64 * 1024).toString("utf8")
+      : rawRoot.toString("utf8");
+  } catch {
+    return filePath;
+  }
+  if (centralRootSample.replace(STUDIO_APP_META, "").replace(STUDIO_VER_META, "") === centralRootSample) return filePath;
+
+  let zip: JSZip;
+  try {
+    zip = await loadSafe3mfArchive(bytes);
+  } catch {
+    return filePath;
+  }
+  const rootEntry = zip.file("3D/3dmodel.model");
+  if (!rootEntry) return filePath;
+  const original = await rootEntry.async("string");
+  const cleaned = original.replace(STUDIO_APP_META, "").replace(STUDIO_VER_META, "");
+  if (cleaned === original) return filePath;
+  zip.file("3D/3dmodel.model", cleaned, { date: rootEntry.date });
+  for (const name of Object.keys(zip.files)) {
+    if (/^Metadata\/(?:plate_\d+\.json|slice_info\.config)$/.test(name)) zip.remove(name);
+  }
+  await fs.mkdir(workDir, { recursive: true });
+  const outPath = path.join(workDir, `sanitized-${randomUUID()}-${path.basename(filePath)}`);
+  await fs.writeFile(outPath, await zip.generateAsync({ type: "nodebuffer", compression: "STORE" }), { flag: "wx", mode: 0o600 });
+  return outPath;
 }

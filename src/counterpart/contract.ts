@@ -85,6 +85,9 @@ export interface CounterpartCapabilities {
   plateLayout?: boolean;
   /** Maximum separate spool groups on an independent plate, when the printer has a fixed number. */
   plateFilamentLimit?: number;
+  /** counterpart_filament_presets lists installed slicer presets and slice_stl compiles custom_filaments. */
+  filamentPresets?: boolean;
+  customFilaments?: boolean;
 }
 
 export interface PrinterIdentity {
@@ -192,6 +195,8 @@ export const PRINTER_INFO_OUTPUT_SCHEMA = {
         partMeshes: { type: "boolean", description: "counterpart_part_meshes is available." },
         plateLayout: { type: "boolean", description: "counterpart_make_3mf accepts layout plate for separate projects." },
         plateFilamentLimit: { type: "integer", minimum: 1, description: "Maximum separate spool groups on an independent plate." },
+        filamentPresets: { type: "boolean", description: "counterpart_filament_presets reads installed slicer presets and their editable parameters." },
+        customFilaments: { type: "boolean", description: "slice_stl accepts custom_filaments to compile editable filament profiles for the slicer." },
         filaments: { type: "string", enum: ["ams", "single", "none"] },
         pause: { type: "boolean" },
         resume: { type: "boolean" },

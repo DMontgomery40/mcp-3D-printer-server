@@ -9,10 +9,11 @@ export { NO_COLOUR_NAMES, type ColourNames, loadColourNames, bambuTrayLabel, spo
 import { splitSpools, UNAVAILABLE_SPOOLS_OUTPUT, type UnavailableSpool } from "./unavailable-spools.js";
 import { missingProfilesMessage, proposeSingleSpool, SINGLE_INPUT, SINGLE_OUTPUT, type SingleDecision, type SingleSpoolContext } from "./single-spool.js";
 import { COUNTERPART_CONTRACT } from "./contract.js";
+import { normalizeFilamentColour } from "../slicer/filament-presets.js";
 
 /** One loaded spool as a client shows it. `feed` groups the spools that can feed one print together. */
 export type ProposalTray = {
-  slot: number; label: string; name: string; colour: string; material: string; filamentId: string; feed: string;
+  slot: number; label: string; name: string; colour: string; opacity?: "opaque" | "translucent" | "clear"; material: string; filamentId: string; feed: string;
   /** This server can slice with it (a filament profile is resolved for it). */
   sliceable: boolean;
   /** A reason supplied by a hardware check applies even to pre-sliced files. */
@@ -63,8 +64,16 @@ function oklab(hex: string): [number, number, number] | undefined {
     0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s];
 }
 
-/** Perceptual distance between two `#RRGGBB` colours (0 identical, about 1 black to white). Alpha is ignored. */
+function isClearHex(hex: string): boolean {
+  const m = /^#?[0-9a-fA-F]{6}([0-9a-fA-F]{2})$/.exec(hex.trim());
+  return m !== null && m[1]!.toUpperCase() === "00";
+}
+
+/** Perceptual distance between two `#RRGGBB` / `#RRGGBBAA` colours (0 identical, about 1 black to white).
+ * Clear (`alpha == 00`) matches clear closely and is never mistaken for jet black `#000000`. */
 export function colourDistance(a: string, b: string): number {
+  const clearA = isClearHex(a), clearB = isClearHex(b);
+  if (clearA || clearB) return clearA && clearB ? 0 : 0.75;
   const left = oklab(a), right = oklab(b);
   if (!left || !right) return Number.POSITIVE_INFINITY;
   return Math.hypot(left[0] - right[0], left[1] - right[1], left[2] - right[2]);
@@ -185,7 +194,7 @@ export function proposeFilaments(input: SingleSpoolContext & {
     for (const [i, choice] of input.chosen.entries()) {
       const tray = live.find(item => item.slot === choice.slot);
       const filament = input.filaments[i]!;
-      if (!tray || (choice.colour !== undefined && choice.colour.toUpperCase() !== tray.colour.toUpperCase())
+      if (!tray || (choice.colour !== undefined && (normalizeFilamentColour(choice.colour) ?? choice.colour.toUpperCase()) !== (normalizeFilamentColour(tray.colour) ?? tray.colour.toUpperCase()))
           || (choice.material !== undefined && materialOf(choice.material) !== materialOf(tray.material)) || (choice.filamentId !== undefined && choice.filamentId !== tray.filamentId)) {
         problems.push({ code: "spool-changed", index: filament.index, message: "A chosen filament changed. Choose the current spools and try again." });
         continue;
@@ -278,7 +287,8 @@ export const PROPOSE_FILAMENTS_OUTPUT_SCHEMA = {
     single: SINGLE_OUTPUT,
     unavailable: UNAVAILABLE_SPOOLS_OUTPUT,
     trays: { type: "array", items: { type: "object", properties: {
-      slot: { type: "integer" }, label: { type: "string" }, name: { type: "string" }, colour: { type: "string" }, material: { type: "string" },
+      slot: { type: "integer" }, label: { type: "string" }, name: { type: "string" }, colour: { type: "string" },
+      opacity: { type: "string", enum: ["opaque", "translucent", "clear"] }, material: { type: "string" },
       filamentId: { type: "string" }, feed: { type: "string" }, sliceable: { type: "boolean" }, profile: { type: "string" },
     }, required: ["slot", "label", "name", "colour", "material", "filamentId", "feed", "sliceable"] } },
     proposal: { type: "array", items: { type: "object", properties: {

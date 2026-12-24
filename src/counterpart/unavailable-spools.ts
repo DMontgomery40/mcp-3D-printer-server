@@ -4,11 +4,11 @@
  * about hardware: a server that finds a spool's hardware unusable says why in nozzleIssue, in words for a person.
  */
 type LoadedSpool = {
-  slot: number; label: string; name: string; colour: string; material: string; filamentId: string; feed: string;
+  slot: number; label: string; name: string; colour: string; opacity?: "opaque" | "translucent" | "clear"; material: string; filamentId: string; feed: string;
   nozzleIssue?: string;
 };
 /** What the printer reported about a loaded spool. A field it left out stays out: never a guess or an empty string. */
-type ReportedSpool = Pick<LoadedSpool, "slot" | "label" | "feed"> & Partial<Pick<LoadedSpool, "name" | "colour" | "material" | "filamentId">>;
+type ReportedSpool = Pick<LoadedSpool, "slot" | "label" | "feed"> & Partial<Pick<LoadedSpool, "name" | "colour" | "opacity" | "material" | "filamentId">>;
 /** A loaded spool missing its material, colour or filament ID. It can only be listed, never matched or chosen. */
 export type IncompleteSpool = ReportedSpool & { nozzleIssue?: string };
 /** Where a spool is, what is known of it and why it can't be used. Never a profile, a nozzle or anything else that could reach a slice. */
@@ -18,14 +18,15 @@ export const UNAVAILABLE_SPOOLS_OUTPUT = {
   type: "array",
   description: "Loaded spools this request can't use, each with a reason to show. For display only: none can be chosen. name, colour, material and filamentId are there only when the printer reported them. Omitted when every loaded spool is in trays.",
   items: { type: "object", properties: {
-    slot: { type: "integer" }, label: { type: "string" }, name: { type: "string" }, colour: { type: "string" }, material: { type: "string" },
+    slot: { type: "integer" }, label: { type: "string" }, name: { type: "string" }, colour: { type: "string" },
+    opacity: { type: "string", enum: ["opaque", "translucent", "clear"] }, material: { type: "string" },
     filamentId: { type: "string" }, feed: { type: "string" }, reason: { type: "string", minLength: 1 },
   }, required: ["slot", "label", "feed", "reason"] },
 } as const;
 
 function unavailableSpool(spool: ReportedSpool, reason: string): UnavailableSpool {
-  const { slot, label, name, colour, material, filamentId, feed } = spool;
-  return { slot, label, ...(name ? { name } : {}), ...(colour ? { colour } : {}), ...(material ? { material } : {}),
+  const { slot, label, name, colour, opacity, material, filamentId, feed } = spool;
+  return { slot, label, ...(name ? { name } : {}), ...(colour ? { colour } : {}), ...(opacity ? { opacity } : {}), ...(material ? { material } : {}),
     ...(filamentId ? { filamentId } : {}), feed, reason };
 }
 

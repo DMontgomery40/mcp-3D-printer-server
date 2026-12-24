@@ -425,8 +425,8 @@ export async function makeCounterpart3mf(args: Record<string, unknown>, model?: 
 
 const MAX_PLATES = 64;
 const MAX_EDIT_SETTINGS_BYTES = 8 * 1024 * 1024;
-const MAX_EDIT_MODEL_BYTES = 64 * 1024 * 1024;
-const MAX_EDIT_TOTAL_BYTES = 128 * 1024 * 1024;
+const MAX_EDIT_MODEL_BYTES = 128 * 1024 * 1024;
+const MAX_EDIT_TOTAL_BYTES = 256 * 1024 * 1024;
 const IDENTITY_COMPONENT = "1 0 0 0 1 0 0 0 1 0 0 0";
 const IDENTITY_MATRIX = "1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1";
 type ProjectEdit =
@@ -555,7 +555,7 @@ export async function writeCadProject3mf(manifest: unknown, partsDir: string, in
   const { zip } = await readSafe3mfArchive(inputs[alias]);
   if (Object.keys(zip.files).some(name => /^Metadata\/plate_\d+\.gcode$/.test(name))) fail("The base 3MF holds G-code: edit the project file, not a sliced .gcode.3mf.");
   // The base's files the edit rewrites become strings in this process: each is capped as list_3mf_plates caps what it
-  // reads (settings 8 MiB, a model part 64 MiB), and all of them together at 128 MiB.
+  // reads (settings 8 MiB, a model part 128 MiB), and all of them together at 256 MiB.
   const files = new Map<string, string>();
   let textBytes = 0;
   const read = async (name: string) => {

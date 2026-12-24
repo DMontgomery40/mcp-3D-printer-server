@@ -246,7 +246,7 @@ export const CAD_TOOLS = [
         purpose: {
           type: "object",
           description:
-            "Solid mode: what PURPOSE says the part is for (for, modelled_on), the product classes its words put it in, each requirement compiled from it with status pass, fail or not_modelled and what it says (held objects sit on the part, each mount touches its world surface, the exposed face of a held screen turns to the user's eye, tape stress and resting stability under the computed loads), the loads at the mounts (gravity, jolts, a hand's press), and blocked: what keeps it from ready.",
+            "Solid mode: what PURPOSE says the part is for (for, modelled_on), the product classes its words put it in, material and material_declared (true when PURPOSE explicitly set material, false when defaulting to pla for density only), each requirement compiled from it with status pass, fail or not_modelled and what it says (held objects sit on the part, each mount touches its world surface, the exposed face of a held screen turns to the user's eye, tape stress and resting stability under the computed loads), the loads at the mounts (gravity, jolts, a hand's press), and blocked: what keeps it from ready.",
         },
         final_requested: { type: "boolean" },
         role: {
