@@ -123,12 +123,19 @@ def _read_bounded_bytes(target, root, max_bytes=MAX_MANIFEST_BYTES):
 
 
 def _read_project_manifest(base):
-    """Safely read and parse <base>.project.json with symlink and 1 MiB bounds."""
+    """Safely read and parse <base>.project.json with symlink and 1 MiB bounds, rejecting mixed manifests."""
     root = Path(base).parent
     raw = _read_bounded_bytes(Path(str(base) + '.project.json'), root, MAX_MANIFEST_BYTES)
     data = json.loads(raw.decode('utf-8'))
     if not isinstance(data, dict):
         raise ValueError('Project manifest must be a JSON object')
+    has_objects = data.get('objects') is not None
+    has_base = data.get('base') is not None
+    has_edits = data.get('edits') is not None
+    if has_objects and (has_base or has_edits):
+        raise ValueError('Project manifest cannot mix objects with base or edits')
+    if has_edits and not has_base:
+        raise ValueError('Project manifest has edits without a base')
     return data
 BALANCE_MM = 0.05       # a piece's centre of mass is known when every way to lay its materials in it agrees within this
 # The product classes a purpose's words put it in, and what each class requires whatever the designer lists.
@@ -1397,8 +1404,7 @@ def _materials(project):
 
 def _reconcile_parts_with_model(manifest, parts_step, built):
     """Verify parts.step matches the combined model.step (built) B-rep so substituting both parts.step and part STLs
-    cannot pass verification while model.step stays unchanged."""
-    import manifold3d as mf
+    (or splitting a solid by a thin gap) cannot pass verification while model.step stays unchanged."""
     objects = manifest.get('objects')
     if not isinstance(objects, list) or built is None or parts_step is None:
         return None
@@ -1428,25 +1434,30 @@ def _reconcile_parts_with_model(manifest, parts_step, built):
             return f'parts.step bounds for {obj_name} do not match model.step'
         o_vol = sum(float(s.volume) for s in obj_solids)
         p_sum_vol = sum(float(s.volume) for s in part_solids)
-        if p_sum_vol + max(0.5, 0.01 * o_vol) < o_vol:
+        if p_sum_vol + max(1e-2, 1e-4 * o_vol) < o_vol:
             return f'parts.step volume for {obj_name} is smaller than model.step'
-        if len(part_solids) == 1 and len(obj_solids) == 1:
-            ps, os_ = part_solids[0], obj_solids[0]
-            if abs(float(ps.volume) - float(os_.volume)) > max(0.5, 0.01 * float(os_.volume)):
-                return f'parts.step volume for {obj_name} does not match model.step'
-            ex_p, ex_o = _exact(ps), _exact(os_)
-            if not (_same_solid(ex_p, ex_o) and _on_surface(ex_p['points'], ex_o) and _on_surface(ex_o['points'], ex_p)):
+        # Re-fuse parts.step with OCCT (matching how project3mf.py builds model.step) and require exact 1-to-1
+        # connected-solid, volume, and surface equivalence so splitting a solid by a thin gap or substituting geometry fails.
+        p_fused = _solids(part_solids[0].fuse(*part_solids[1:])) if len(part_solids) > 1 else part_solids
+        o_fused = _solids(obj_solids[0].fuse(*obj_solids[1:])) if len(obj_solids) > 1 else obj_solids
+        if len(p_fused) != len(o_fused):
+            return f'parts.step for {obj_name} has {len(p_fused)} connected solid(s), expected {len(o_fused)} from model.step'
+        remaining = [_exact(s) for s in o_fused]
+        for ps in p_fused:
+            ex_p = _exact(ps)
+            pv = float(ex_p['solid'].volume)
+            matched = None
+            for idx_o, ex_o in enumerate(remaining):
+                ov = float(ex_o['solid'].volume)
+                if (abs(pv - ov) <= max(1e-2, 1e-4 * ov)
+                        and _same_solid(ex_p, ex_o)
+                        and _on_surface(ex_p['points'], ex_o)
+                        and _on_surface(ex_o['points'], ex_p)):
+                    matched = idx_o
+                    break
+            if matched is None:
                 return f'parts.step geometry for {obj_name} does not match model.step'
-        else:
-            p_mfs = [_closed({'solid': s}) for s in part_solids]
-            o_mfs = [_closed({'solid': s}) for s in obj_solids]
-            if any(m is None for m in p_mfs) or any(m is None for m in o_mfs):
-                return f'parts.step or model.step solids for {obj_name} are not closed manifolds'
-            p_union = p_mfs[0] if len(p_mfs) == 1 else mf.Manifold.batch_boolean(p_mfs, mf.OpType.Add)
-            o_union = o_mfs[0] if len(o_mfs) == 1 else mf.Manifold.batch_boolean(o_mfs, mf.OpType.Add)
-            diff_vol = float((p_union - o_union).volume()) + float((o_union - p_union).volume())
-            if diff_vol > max(1.0, 0.02 * o_vol):
-                return f'parts.step union for {obj_name} differs from model.step by {diff_vol:.1f} mm^3'
+            remaining.pop(matched)
     return None
 
 

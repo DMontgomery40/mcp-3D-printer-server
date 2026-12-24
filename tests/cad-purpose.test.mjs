@@ -1381,6 +1381,10 @@ def use():
     assert.equal(together.ready, true, JSON.stringify(together.purpose.blocked));
     const rotated = inspect(mkScript("rotated", '{"s": {"bodies": ["Base", "Inlay"], "axes": [[0, 0, 1]], "about": [0, 0, 0]}}', '[{"s": [0, 0, 0, 0]}, {"s": [0, 0, 0, 90]}]'));
     assert.equal(rotated.ready, true, JSON.stringify(rotated.purpose.blocked));
+    // Rotating only the inlay by 1440 degrees must NOT alias to identity at sampled poses.
+    const spin1440 = inspect(mkScript("spin1440", '{"s": {"bodies": ["Inlay"], "axes": [[0, 0, 1]], "about": [0, 0, 0]}}', '[{"s": [0, 0, 0, 0]}, {"s": [0, 0, 0, 1440]}]'));
+    assert.equal(spin1440.ready, false);
+    assert.equal(find(spin1440, "motion move: printed pieces stay whole")?.status, "fail", JSON.stringify(spin1440.purpose.requirements));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -1447,6 +1451,19 @@ export_step(Compound(children=[small]), ${JSON.stringify(path.join(runDir, "part
     assert.equal(substituted.ready, false);
     assert.equal(substituted._part_stls_verified, false);
     assert.match(find(substituted, "printable part meshes")?.says ?? "", /model\.step/i);
+
+    // 4. Replace the 40 mm tray in BOTH parts.step and 0.stl with two disconnected halves separated by a 0.32 mm gap.
+    const splitTray = inspect(scriptPath, "solid", {}, {}, undefined, (runDir) => {
+      const code = `from build123d import Box, Compound, Pos, export_step, export_stl
+halves = Compound(children=[Pos(-10.08, 0, 5) * Box(19.84, 40, 10), Pos(10.08, 0, 5) * Box(19.84, 40, 10)])
+export_stl(halves, ${JSON.stringify(path.join(runDir, "part.parts", "0.stl"))})
+export_step(Compound(children=[halves]), ${JSON.stringify(path.join(runDir, "part.parts", "parts.step"))})`;
+      const r = spawnSync(python, ["-I", "-B", "-c", code], { encoding: "utf8", timeout: 60000 });
+      assert.equal(r.status, 0, r.stderr);
+    });
+    assert.equal(splitTray.ready, false);
+    assert.equal(splitTray._part_stls_verified, false);
+    assert.match(find(splitTray, "printable part meshes")?.says ?? "", /connected solid|model\.step/i);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -1475,6 +1492,15 @@ test("symlinked and >1 MiB sidecar project manifests are refused by purpose.py a
     assert.match(huge.purpose.blocked.join(" "), /exceeds/i);
     assert.equal(huge.purpose.structural.status, "refused");
     assert.match(huge.purpose.structural.refusal.message, /exceeds/i);
+
+    const mixed = inspect(barFile, "solid", {}, { ...couponP, new_project: true }, undefined, (runDir) => {
+      const orig = JSON.parse(fs.readFileSync(path.join(runDir, "part.project.json"), "utf8"));
+      orig.base = "kit";
+      orig.edits = [];
+      fs.writeFileSync(path.join(runDir, "part.project.json"), JSON.stringify(orig));
+    });
+    assert.equal(mixed.ready, false);
+    assert.match(mixed.purpose.blocked.join(" "), /mix objects with base or edits/i);
   } finally {
     fs.rmSync(outside, { recursive: true, force: true });
   }

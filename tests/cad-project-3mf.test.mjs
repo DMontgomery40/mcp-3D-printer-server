@@ -359,6 +359,15 @@ ${body}
   assert.equal(dualSub.final, false);
   assert.equal(dualSub.design_checks, undefined, "substituting both parts.step and 0.stl must omit design_checks evidence");
   assert.ok(dualSub.purpose.requirements.some(q => q.requirement === "printable part meshes" && q.status === "fail" && /model\.step/i.test(q.says)), JSON.stringify(dualSub.purpose.requirements));
+
+  const splitHalves = await call("cad_run", {
+    script: makeUseTamper('  halves = Compound(children=[Pos(-10.08, 0, 5) * Box(19.84, 40, 10), Pos(10.08, 0, 5) * Box(19.84, 40, 10)])\n  for pdir in Path(__file__).parent.glob("*.parts"):\n    export_stl(halves, str(pdir / "0.stl"))\n    export_step(Compound(children=[halves]), str(pdir / "parts.step"))'),
+    output_dir: dir, name: "split-halves", final: true,
+  });
+  assert.equal(splitHalves.ready, false);
+  assert.equal(splitHalves.final, false);
+  assert.equal(splitHalves.design_checks, undefined, "splitting tray into two halves with a 0.32 mm gap must omit design_checks evidence");
+  assert.ok(splitHalves.purpose.requirements.some(q => q.requirement === "printable part meshes" && q.status === "fail" && /connected solid|model\.step/i.test(q.says)), JSON.stringify(splitHalves.purpose.requirements));
   await assert.rejects(call("cad_run", { script: EDIT, output_dir: dir, name: "solid-edit", inputs: [{ name: "kit", path: path.join(dir, "kit.3mf") }] }), /Editing a 3MF runs with mode/);
 });
 
@@ -388,6 +397,50 @@ async function craftBase(directory, entries) {
   return file;
 }
 const settingsFor = (objectId, parts) => `<config><object id="${objectId}"><metadata key="name" value="Thing"/><metadata key="extruder" value="1"/>${parts}</object></config>`;
+
+test("writeCadProject3mf rejects mixed objects+edits manifests and never falls back to disk when partBuffers is provided", async (t) => {
+  const run = job(t, [[[0, 0, 0], [4, 4, 4]]]);
+  await assert.rejects(
+    writeCadProject3mf(
+      {
+        version: 1,
+        base: "kit",
+        objects: [{ name: "Box", plate: 1, parts: [{ name: "Body", filament: 1, stl: 0 }] }],
+        edits: [{ op: "add_part", object_id: 2, name: "Extra", filament: 1, stl: 0 }],
+      },
+      run.parts,
+      { kit: KIT },
+      run.out,
+    ),
+    /cannot mix objects with base or edits/,
+  );
+  await assert.rejects(
+    writeCadProject3mf(
+      {
+        version: 1,
+        base: null,
+        objects: [{ name: "Box", plate: 1, parts: [{ name: "Body", filament: 1, stl: 0 }] }],
+        edits: [],
+      },
+      run.parts,
+      {},
+      run.out,
+    ),
+    /cannot mix objects with base or edits/,
+  );
+  // Even though 0.stl exists on disk in run.parts, passing an empty partBuffers map must fail closed without reading disk.
+  await assert.rejects(
+    writeCadProject3mf(
+      { version: 1, base: null, objects: [{ name: "Box", plate: 1, parts: [{ name: "Body", filament: 1, stl: 0 }] }] },
+      run.parts,
+      {},
+      run.out,
+      new Map(),
+    ),
+    /missing from verified part buffers/,
+  );
+  assert.equal(fs.existsSync(run.out), false);
+});
 
 test("a component path that names a non-model entry is refused, never spliced into", async (t) => {
   const run = job(t, [[[0, 0, 0], [1, 1, 1]], [[0, 0, 0], [2, 2, 2]]]);

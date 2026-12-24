@@ -447,19 +447,54 @@ class _Pair:
         (p, turn), (q, turned) = self.a.move.moves(i, self.a.arm), self.b.move.moves(i, self.b.arm)
         return max(float(np.linalg.norm(x - y)) for x in p for y in q) + turn + turned
 
+    def _same_rigid_move(self):
+        """Exact algebraic equivalence of two rigid movers across every segment (no mod-360° sampling alias)."""
+        ma, mb = self.a.move, self.b.move
+        if ma is mb:
+            return True
+        if ma.points.shape[0] != mb.points.shape[0]:
+            return False
+        if not np.allclose(ma.points[:, :3], mb.points[:, :3], atol=1e-6):
+            return False
+
+        def active_rotations(m):
+            active = []
+            for k, axis in enumerate(m.axes):
+                angles = np.asarray(m.points[:, 3 + k], float)
+                if not np.any(np.abs(angles) > 1e-9):
+                    continue
+                norm = float(np.linalg.norm(axis))
+                if norm <= 1e-12:
+                    continue
+                u = np.asarray(axis, float) / norm
+                # Canonicalize unit axis sign so (-u, -angles) matches (+u, +angles) without mod-360 aliasing.
+                for comp in u:
+                    if abs(comp) > 1e-9:
+                        if comp < 0:
+                            u, angles = -u, -angles
+                        break
+                active.append((u, angles))
+            return active
+
+        ra, rb = active_rotations(ma), active_rotations(mb)
+        if len(ra) != len(rb):
+            return False
+        if not ra:
+            return True
+        for (ua, aa), (ub, ab) in zip(ra, rb):
+            if not (np.allclose(ua, ub, atol=1e-6) and np.allclose(aa, ab, atol=1e-6)):
+                return False
+        diff_about = ma.about - mb.about
+        if len(ra) == 1:
+            u = ra[0][0]
+            perp = diff_about - float(diff_about @ u) * u
+            return float(np.linalg.norm(perp)) < 1e-6
+        return bool(np.allclose(diff_about, 0.0, atol=1e-6))
+
     def still(self):
         """Whether the two stay rigidly fixed to each other just as use() shows them throughout the path."""
-        if self.a.move is self.b.move and self.a.move.rigid:
-            return True
         if self.a.move.rigid and self.b.move.rigid:
-            if all(self.travel(i) < 1e-9 for i in range(self.run.parts)) and np.allclose(self.lay(0, 0), np.eye(4), atol=1e-9):
-                return True
-            # Two rigid bodies driven by matching transforms (including lockstep rotations) have identity relative pose.
-            return all(
-                np.allclose(self.lay(i, t), np.eye(4), atol=1e-6)
-                for i in range(self.run.parts)
-                for t in (0.0, 0.25, 0.5, 0.75, 1.0)
-            )
+            return self._same_rigid_move()
         if not self.b.move.rigid:
             return (all(self.travel(i) < 1e-9 for i in range(self.run.parts))
                     and np.allclose(self.a.move.matrix(0, 0), np.eye(4), atol=1e-9)
@@ -655,43 +690,49 @@ def _stop(pair, spec):
         return {**out, 'status': 'fail'}, (f'{a} and {b} do not move against each other at the {spec["stop"]} of the path', f'Make the {spec["stop"]} of the path run onto the stop')
     along = lambda e: 1 + e / length if end else -e / length
     volume = lambda e: pair.shared(i, along(e)).volume()
-    # Bound the derivative probe and sweep step by the thinner body's extent along the motion direction, and clamp
-    # purely translating stops to the exact 1D AABB overlap interval inside [0, within] so ultra-thin tabs never slip
-    # completely between coarse samples.
+    # Bound the derivative probe and sweep step by the thinner body's true projected extent along the travel direction
+    # (using actual mesh vertices, never world-aligned AABB diagonals) so rotated ultra-thin tabs never slip between samples.
     search_lo, search_hi, thin = 0.0, within, None
     if pair.a.move.rigid and pair.b.move.rigid and within > 0:
         lay0 = pair.lay(i, along(0.0))
         de_probe = min(within, 1.0)
         lay1 = pair.lay(i, along(de_probe))
-        bb_a = np.array(pair.a.solid.transform(lay0[:3]).bounding_box(), float)
-        bb_b = np.array(pair.b.solid.bounding_box(), float)
-        ext_a, ext_b = bb_a[3:] - bb_a[:3], bb_b[3:] - bb_b[:3]
+        verts_a = pair.a.verts @ lay0[:3, :3].T + lay0[:3, 3]
+        verts_b = pair.b.verts
         if np.allclose(lay0[:3, :3], lay1[:3, :3], atol=1e-6):
             vel = (lay1[:3, 3] - lay0[:3, 3]) / de_probe
             speed = float(np.linalg.norm(vel))
             if speed > 1e-9:
                 u_dir = vel / speed
-                thin = min(float(np.abs(u_dir) @ ext_a), float(np.abs(u_dir) @ ext_b))
-                lo_e, hi_e = 0.0, within
+                proj_a, proj_b = verts_a @ u_dir, verts_b @ u_dir
+                a_min, a_max = float(proj_a.min()), float(proj_a.max())
+                b_min, b_max = float(proj_b.min()), float(proj_b.max())
+                thin = min(a_max - a_min, b_max - b_min)
+                lo_e = (b_min - a_max) / speed
+                hi_e = (b_max - a_min) / speed
+                e1 = np.cross(u_dir, np.eye(3)[int(np.argmin(np.abs(u_dir)))])
+                e1 /= np.linalg.norm(e1)
+                e2 = np.cross(u_dir, e1)
                 possible = True
-                for ax in range(3):
-                    vk = float(vel[ax])
-                    if abs(vk) < 1e-9:
-                        if bb_a[ax + 3] < bb_b[ax] - 1e-6 or bb_a[ax] > bb_b[ax + 3] + 1e-6:
-                            possible = False
-                            break
-                    else:
-                        t1 = (bb_b[ax] - bb_a[ax + 3]) / vk
-                        t2 = (bb_b[ax + 3] - bb_a[ax]) / vk
-                        lo_e = max(lo_e, min(t1, t2))
-                        hi_e = min(hi_e, max(t1, t2))
-                if possible and lo_e <= hi_e:
+                for orth in (e1, e2):
+                    pa_o, pb_o = verts_a @ orth, verts_b @ orth
+                    if float(pa_o.max()) < float(pb_o.min()) - 1e-6 or float(pa_o.min()) > float(pb_o.max()) + 1e-6:
+                        possible = False
+                        break
+                if possible and lo_e <= hi_e and hi_e >= 0.0 and lo_e <= within:
                     search_lo, search_hi = max(0.0, lo_e), min(within, hi_e)
                 else:
-                    search_lo, search_hi = within + 1.0, within  # disjoint AABBs throughout [0, within]
+                    search_lo, search_hi = within + 1.0, within  # disjoint projections throughout [0, within]
         else:
-            thin = float(min(ext_a.min(), ext_b.min()))
-    delta = min(SOFT_MM, max(0.005, thin / 4)) if thin is not None and thin > 0 else SOFT_MM
+            def _min_thickness(v):
+                if len(v) < 4:
+                    return float((v.max(axis=0) - v.min(axis=0)).min())
+                centered = v - v.mean(axis=0)
+                _, _, vh = np.linalg.svd(centered, full_matrices=False)
+                proj = centered @ vh.T
+                return float((proj.max(axis=0) - proj.min(axis=0)).min())
+            thin = min(_min_thickness(verts_a), _min_thickness(verts_b))
+    delta = min(SOFT_MM, max(0.002, thin / 4)) if thin is not None and thin > 0 else SOFT_MM
     area = lambda e: (volume(e + delta) - volume(e)) / delta
     low, high, hit_area = 0.0, None, 0.0
     a0 = area(0.0)
@@ -826,38 +867,32 @@ def _engaged(pair, pin, spec, frame):
     ring = _ring(u)
     bore = pair.b if pair.a is pin else pair.a
 
+    pin_bearing_cache = {}
+
     def pin_bearing(s):
         """Whether the pin itself presents bearing material at radius r around axial coordinate s."""
+        key = round(float(s), 4)
+        cached = pin_bearing_cache.get(key)
+        if cached is not None:
+            return cached
         m = at + s * u
         probe_out = r + 0.05
         hits = []
         for dir_v in ring:
             hit = pin.solid.ray_cast(tuple(m + dir_v * probe_out), tuple(m))
             hits.append(bool(hit) and hit[0].distance * probe_out <= 0.12)
-        return _round(hits)
+        result = _round(hits)
+        pin_bearing_cache[key] = result
+        return result
 
-    def sample_slices(target_step, max_slices=200):
-        total = sum(hi - lo for lo, hi in intervals)
-        if total <= 1e-6:
-            return [], 0.0
-        n_total = max(8, min(max_slices, math.ceil(total / target_step)))
-        step = total / n_total
-        # Keep per-segment (lo, hi, coords, bearing_flags) so boundary bisection can pinpoint exact engagement length.
-        segments = []
-        for lo, hi in intervals:
-            seg = hi - lo
-            k = max(1, round(seg / step))
-            w = seg / k
-            coords = (lo + (np.arange(k) + 0.5) * w).tolist()
-            bearing = [pin_bearing(s) for s in coords]
-            segments.append((lo, hi, w, coords, bearing))
-        return segments, step
-
-    segments, step = sample_slices(0.25)
     lengths = [pair.travel(i) for i in range(pair.run.parts)]
     apart = max(1.0, sum(lengths) / 60)
     poses = [(0, 0.0)] + [(i, k / m) for i, d in enumerate(lengths) if d > 1e-9 for m in [math.ceil(d / apart)] for k in range(1, m + 1)]
     start_r = max(r / 2, r - 0.1)
+    needed = spec['least_mm']
+    pin_proj = (pin.verts - at) @ u
+    min_lo, max_hi = intervals[0][0], intervals[-1][1]
+    pin_breaks = pin_proj[(pin_proj >= min_lo - 1e-3) & (pin_proj <= max_hi + 1e-3)]
 
     def engaged_at_s(lay, d, s):
         if not pin_bearing(s):
@@ -866,76 +901,105 @@ def _engaged(pair, pin, spec, frame):
         walls = [h[0].normal for h in (bore.solid.ray_cast(tuple(m + w * start_r), tuple(m + w * (r + WALL_MM))) for w in d) if h]
         return _held(walls, d)
 
-    def measure_coarse(i, t):
-        pair.run.tick()
-        lay = np.linalg.inv(bore.move.matrix(i, t)) @ pin.move.matrix(i, t)
-        d = ring @ lay[:3, :3].T
-        total_len = 0.0
-        for _, _, w, coords, bearing in segments:
-            for s, ok_pin in zip(coords, bearing):
-                if not ok_pin:
-                    continue
-                m = (at + s * u) @ lay[:3, :3].T + lay[:3, 3]
-                walls = [h[0].normal for h in (bore.solid.ray_cast(tuple(m + dir_w * start_r), tuple(m + dir_w * (r + WALL_MM))) for dir_w in d) if h]
-                if _held(walls, d):
-                    total_len += w
-        return total_len
+    def _breakpoints_for_pose(lay):
+        """Exact axial breakpoints along the pin axis from bore and pin vertices, plus the bore's axial span."""
+        inv_lay = np.linalg.inv(lay)
+        q_b = bore.verts @ inv_lay[:3, :3].T + inv_lay[:3, 3] - at
+        s_b = q_b @ u
+        rad_b = np.linalg.norm(q_b - np.outer(s_b, u), axis=1)
+        near_b = s_b[rad_b <= r + WALL_MM + 0.5]
+        if not len(near_b):
+            return [], None
+        b_lo, b_hi = float(near_b.min()) - 0.05, float(near_b.max()) + 0.05
+        keep_b = near_b[(near_b >= min_lo - 1e-3) & (near_b <= max_hi + 1e-3)]
+        raw = [v for pair_end in intervals for v in pair_end]
+        if len(keep_b):
+            raw.extend(keep_b.tolist())
+        if len(pin_breaks):
+            raw.extend(pin_breaks.tolist())
+        raw.sort()
+        clustered = []
+        for v in raw:
+            if not clustered or v - clustered[-1] > 0.005:
+                clustered.append(v)
+        # Keep breakpoint count bounded on densely tessellated curved bores while preserving all interval endpoints.
+        if len(clustered) > 200:
+            total_span = sum(hi - lo for lo, hi in intervals)
+            min_gap = max(0.05, total_span / 160)
+            endpoints = {round(v, 4) for pair_end in intervals for v in pair_end}
+            thinned = []
+            for v in clustered:
+                if not thinned or round(v, 4) in endpoints or v - thinned[-1] >= min_gap:
+                    thinned.append(v)
+            clustered = thinned
+        return clustered, (b_lo, b_hi)
 
     def measure_exact_pose(i, t):
-        """Exact axial engagement at pose (i, t) via dense sampling + bisection at every engagement transition,
-        so coarse stepping can never over-report engagement past needed_mm."""
+        """Exact axial engagement at pose (i, t) using exact geometric axial breakpoints + boundary bisection on every
+        sub-interval, eliminating coarse step-inflation across any number of narrow lands."""
         pair.run.tick()
         lay = np.linalg.inv(bore.move.matrix(i, t)) @ pin.move.matrix(i, t)
         d = ring @ lay[:3, :3].T
+        bps, bore_span = _breakpoints_for_pose(lay)
+        if bore_span is None:
+            return 0.0
+        b_lo, b_hi = bore_span
+        max_sub = min(0.25, max(0.05, needed / 4)) if needed > 0 else 0.25
         total_len = 0.0
-        fine_step = min(0.05, max(0.005, spec['least_mm'] / 4)) if spec['least_mm'] > 0 else 0.05
+
+        def bisect_edge(s_out, s_in):
+            a_s, b_s = s_out, s_in
+            for _ in range(9):
+                mid = (a_s + b_s) / 2
+                if engaged_at_s(lay, d, mid):
+                    b_s = mid
+                else:
+                    a_s = mid
+            return (a_s + b_s) / 2
+
         for lo, hi in intervals:
-            seg = hi - lo
-            if seg <= 1e-6:
+            lo_c, hi_c = max(lo, b_lo), min(hi, b_hi)
+            if hi_c - lo_c <= 1e-6:
                 continue
-            k = max(2, min(400, math.ceil(seg / fine_step)))
-            grid = [lo + seg * idx / k for idx in range(k + 1)]
-            flags = [engaged_at_s(lay, d, s) for s in grid]
-            def bisect(s_out, s_in):
-                a_s, b_s = s_out, s_in
-                for _ in range(9):
-                    mid = (a_s + b_s) / 2
-                    if engaged_at_s(lay, d, mid):
-                        b_s = mid
-                    else:
-                        a_s = mid
-                return (a_s + b_s) / 2
-            idx = 0
-            while idx < len(grid):
-                if not flags[idx]:
-                    idx += 1
+            pts = [lo_c] + [b for b in bps if lo_c + 1e-4 < b < hi_c - 1e-4] + [hi_c]
+            # Subdivide any wide span so curved/angled faces cannot hide engagement inside a long sub-interval.
+            sub_pts = [pts[0]]
+            for a_p, b_p in zip(pts[:-1], pts[1:]):
+                span = b_p - a_p
+                if span > max_sub:
+                    k = math.ceil(span / max_sub)
+                    for step_idx in range(1, k):
+                        sub_pts.append(a_p + span * step_idx / k)
+                sub_pts.append(b_p)
+            for a_s, b_s in zip(sub_pts[:-1], sub_pts[1:]):
+                span = b_s - a_s
+                if span <= 1e-5:
                     continue
-                start_idx = idx
-                while idx + 1 < len(grid) and flags[idx + 1]:
-                    idx += 1
-                end_idx = idx
-                left_s = grid[0] if start_idx == 0 else bisect(grid[start_idx - 1], grid[start_idx])
-                right_s = grid[-1] if end_idx == len(grid) - 1 else bisect(grid[end_idx + 1], grid[end_idx])
-                total_len += max(0.0, right_s - left_s)
-                idx += 1
+                eps = min(1e-3, span / 8)
+                mid = (a_s + b_s) / 2
+                f_l = engaged_at_s(lay, d, a_s + eps)
+                f_m = engaged_at_s(lay, d, mid)
+                f_r = engaged_at_s(lay, d, b_s - eps)
+                if f_l and f_m and f_r:
+                    total_len += span
+                elif not f_l and not f_m and not f_r:
+                    continue
+                else:
+                    # Transition inside [a_s, b_s]: bisect left and/or right half to < 0.001 mm accuracy.
+                    for h_l, h_r, fl, fr in ((a_s + eps, mid, f_l, f_m), (mid, b_s - eps, f_m, f_r)):
+                        if fl and fr:
+                            total_len += (h_r - h_l)
+                        elif fl and not fr:
+                            edge = bisect_edge(h_r, h_l)
+                            total_len += max(0.0, edge - h_l)
+                        elif not fl and fr:
+                            edge = bisect_edge(h_l, h_r)
+                            total_len += max(0.0, h_r - edge)
         return total_len
 
-    needed = spec['least_mm']
-    got = []
-    refined = False
-    for i, t in poses:
-        coarse = measure_coarse(i, t)
-        # Refine whenever coarse sampling sits within 2*step of needed on EITHER side (prevents over-reporting a
-        # narrow 0.14 mm band as 0.25 mm and under-reporting a true pass) or when needed itself is narrower than 2*step.
-        if needed > 0 and ((coarse > 0.0 and coarse <= needed + 2 * step) or needed <= 2 * step):
-            val = measure_exact_pose(i, t)
-            refined = True
-        else:
-            val = coarse
-        got.append((val, i, t))
+    got = [(measure_exact_pose(i, t), i, t) for i, t in poses]
     least, i, t = min(got)
-    if refined:
-        step = min(step, 0.005)
+    step = 0.005
     ok = (least > 0.0 and least >= needed - 1e-4) if needed > 0 else True
     out = {'pin': pin.name, 'in': bore.name, 'least_mm': round(least, 2 if needed < 1 else 1), 'needed_mm': needed, 'most_mm': round(max(got)[0], 2 if needed < 1 else 1), 'at': pair.run.pose(i, t),
            'pin_diameter_mm': round(2 * r, 2), 'accuracy_mm': round(step, 2), 'poses': len(got), 'spacing_mm': round(min(apart, max(lengths)), 2), 'status': 'pass' if ok else 'fail'}

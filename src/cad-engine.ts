@@ -971,6 +971,18 @@ export class CadEngine {
     }
     const manifestBytes = await this.readSafeSidecar(job, [manifestName], 1024 * 1024);
     const parsedManifest = JSON.parse(manifestBytes.toString("utf8"));
+    if (!parsedManifest || typeof parsedManifest !== "object" || Array.isArray(parsedManifest)) {
+      throw new Error("The design's 3MF project manifest is malformed.");
+    }
+    const hasObjects = parsedManifest.objects !== undefined && parsedManifest.objects !== null;
+    const hasBase = parsedManifest.base !== undefined && parsedManifest.base !== null;
+    const hasEdits = parsedManifest.edits !== undefined && parsedManifest.edits !== null;
+    if (hasObjects && (hasBase || hasEdits)) {
+      throw new Error("The design's 3MF project manifest cannot mix objects with base or edits.");
+    }
+    if (hasEdits && !hasBase) {
+      throw new Error("The design's 3MF project manifest has edits without a base.");
+    }
     const partsDirName = `${name}.parts`;
     const partsDir = path.join(job, partsDirName);
     const dir = await fs.lstat(partsDir).catch(() => undefined);
@@ -980,7 +992,7 @@ export class CadEngine {
     const partBuffers = new Map<number, Buffer>();
     const verifiedHashes: Record<string, string> = {};
     const indices = new Set<number>();
-    if (Array.isArray(parsedManifest?.objects)) {
+    if (hasObjects && Array.isArray(parsedManifest.objects)) {
       for (const obj of parsedManifest.objects) {
         if (Array.isArray(obj?.parts)) {
           for (const part of obj.parts) {
@@ -988,7 +1000,7 @@ export class CadEngine {
           }
         }
       }
-    } else if (Array.isArray(parsedManifest?.edits)) {
+    } else if (hasEdits && Array.isArray(parsedManifest.edits)) {
       for (const edit of parsedManifest.edits) {
         if (Number.isInteger(edit?.stl) && edit.stl >= 0) indices.add(edit.stl);
       }

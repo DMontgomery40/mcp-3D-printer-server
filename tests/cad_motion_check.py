@@ -359,5 +359,43 @@ def ultra_thin_stop():
     })
 
 
+@case
+def pin_multi_land_overreport():
+    # Eight 0.4 mm bearing lands (3.2 mm total actual engagement) separated by 0.6 mm grooves against least_mm: 3.4.
+    # Coarse 0.25 mm stepping would over-count +0.1 mm per land -> 4.0 mm and falsely pass; exact breakpoints measure 3.2 mm.
+    pin = rod(0.0, 20.0, 2.0)
+    lands = None
+    for k in range(8):
+        x0 = 1.0 + k * 1.0
+        ring = block(x0, x0 + 0.4, -8, 8, -8, 8) - rod(x0 - 0.5, x0 + 0.9, 2.1)
+        lands = ring if lands is None else lands + ring
+    # Join the 8 bearing collars via an outer backing rail outside the bore so Bore is one solid body.
+    bore = lands + block(0.5, 9.0, 4.0, 8.0, -8, 8)
+    return check({'Pin': pin, 'Bore': bore}, {
+        'movers': {'pin': ['Pin']},
+        'path': [{'pin': [0, 0, 0]}, {'pin': [0.5, 0, 0]}],
+        'engagement': [{'pin': 'Pin', 'in': 'Bore', 'least_mm': 3.4}],
+    })
+
+
+@case
+def ultra_thin_stop_rotated_45():
+    # Same two 0.08 mm tabs (8x8 mm = 64 mm^2) separated by 0.02 mm with within_mm: 5.0, rotated 45 degrees around Z
+    # together with the travel vector so world-aligned AABB projection would inflate thin_extent by sqrt(2) * width.
+    import math
+    from build123d import Rot
+    rot = Rot(0, 0, 45)
+    c = math.cos(math.radians(45))
+    bodies = {
+        'TabA': rot * block(-0.08, 0.0, -4, 4, -4, 4),
+        'TabB': rot * block(0.02, 0.10, -4, 4, -4, 4),
+    }
+    return check(bodies, {
+        'movers': {'a': ['TabA']},
+        'path': [{'a': [-2.0 * c, -2.0 * c, 0]}, {'a': [0.0, 0.0, 0]}],
+        'pairs': [{'between': ['TabA', 'TabB'], 'clear_mm': 0, 'stop': 'end', 'within_mm': 5.0}],
+    })
+
+
 if __name__ == '__main__':
     print(json.dumps({name: CASES[name]() for name in sys.argv[1:] or CASES}, allow_nan=False))

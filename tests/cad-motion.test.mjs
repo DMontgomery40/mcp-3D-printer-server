@@ -24,7 +24,7 @@ const runtime = {
 const groups = [
   ["insertion", "insertion_blocked", "thin_vane", "swallowed", "coarse_sphere", "rail_wraps", "rail_open", "roles", "bounded", "declarations"],
   ["jaw_opens", "jaw_opens_aimed", "jaw_stops_short", "jaw_too_far", "pin_too_short", "spring_goes_solid", "spring_loose", "spring_forces", "spring_unseated", "spring_rubs", "spring_hits_spring"],
-  ["sliding_fit_is_no_stop", "bearing", "bearing_undeclared", "press_allowed", "press_too_deep", "bar_through_bearing", "ball_joint", "hinge", "lofted", "cones", "pin_disengaged", "pin_stepped", "thin_stop", "pin_narrow_overreport", "ultra_thin_stop"],
+  ["sliding_fit_is_no_stop", "bearing", "bearing_undeclared", "press_allowed", "press_too_deep", "bar_through_bearing", "ball_joint", "hinge", "lofted", "cones", "pin_disengaged", "pin_stepped", "thin_stop", "pin_narrow_overreport", "ultra_thin_stop", "pin_multi_land_overreport", "ultra_thin_stop_rotated_45"],
 ];
 let running;
 const results = async (name) => {
@@ -263,6 +263,21 @@ test("coarse axial sampling never over-reports 0.14 mm pin engagement past a 0.2
 
 test("two 0.08 mm tabs separated by 0.02 mm with within_mm=5 still register as a valid stop with accurate area", runtime, async () => {
   const r = await results("ultra_thin_stop");
+  assert.equal(r.record.status, "pass", JSON.stringify(r.rows));
+  assert.equal(row(r, "stops at the end").status, "pass");
+  assert.ok(Math.abs(r.record.stops[0].past_mm - 0.02) <= 0.015, JSON.stringify(r.record.stops[0]));
+  assert.ok(r.record.stops[0].area_mm2 >= 60 && r.record.stops[0].area_mm2 <= 68, JSON.stringify(r.record.stops[0]));
+});
+
+test("eight 0.4 mm bearing lands (3.2 mm actual) do not over-report past a 3.4 mm requirement", runtime, async () => {
+  const r = await results("pin_multi_land_overreport");
+  assert.equal(r.record.status, "fail", JSON.stringify(r.rows));
+  assert.equal(row(r, "Pin engaged").status, "fail");
+  assert.ok(r.record.engagement[0].least_mm >= 3.1 && r.record.engagement[0].least_mm <= 3.25, JSON.stringify(r.record.engagement[0]));
+});
+
+test("two 0.08 mm tabs and travel direction rotated 45 degrees still register as a valid stop with accurate area", runtime, async () => {
+  const r = await results("ultra_thin_stop_rotated_45");
   assert.equal(r.record.status, "pass", JSON.stringify(r.rows));
   assert.equal(row(r, "stops at the end").status, "pass");
   assert.ok(Math.abs(r.record.stops[0].past_mm - 0.02) <= 0.015, JSON.stringify(r.record.stops[0]));
