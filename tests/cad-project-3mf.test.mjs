@@ -175,6 +175,21 @@ test("named CAD plates retain the requested material on the original filament in
   }
 });
 
+test("an identical CAD assembly keeps its exact bytes across run directories and times", async t => {
+  const manifest = { version: 1, plate_names: ["Frame"], materials: ["PC"],
+    objects: [{ name: "Shell", plate: 1, parts: [{ stl: 0, name: "Shell", filament: 1 }] }] };
+  async function generate(width) {
+    const run = job(t, [[[0, 0, 0], [width, 8, 3]]]);
+    await writeCadProject3mf(manifest, run.parts, {}, run.out);
+    return fs.readFileSync(run.out);
+  }
+  const bytes = await generate(7);
+  const zip = await JSZip.loadAsync(bytes);
+  for (const file of Object.values(zip.files)) assert.equal(+file.date, Date.UTC(1980, 0, 1), file.name);
+  assert.deepEqual(await generate(7), bytes);
+  assert.notDeepEqual(await generate(7.005), bytes);
+});
+
 test("CAD plate names and materials must describe the new project's actual plates and filament slots", async t => {
   const run = job(t, [[[0,0,0],[3,3,3]]]);
   const fresh = {version:1, objects:[{name:"Shell", plate:1, parts:[{stl:0, name:"Shell", filament:1}]}]};
@@ -274,6 +289,19 @@ test("cad_run edits a designer's 3MF and makes a new two-plate project (real CAD
   assert.equal(made.purpose, undefined, "a project that declares no PURPOSE is not held to one");
   assert.equal(made.ready, undefined);
   assert.equal((await call("cad_run", { script: NEW, output_dir: dir, name: "coaster-final", final: true })).final, true);
+  // With a PURPOSE, final stands on the engine's word, and the 3MF is written whether or not it is given.
+  const stand = fs.readFileSync(fileURLToPath(new URL("./fixtures/cad-purpose/project_stand.py", import.meta.url)), "utf8");
+  const ready = await call("cad_run", { script: stand, output_dir: dir, name: "stand", final: true });
+  assert.equal(ready.ready, true, JSON.stringify(ready.purpose.blocked));
+  assert.equal(ready.final, true);
+  assert.ok(fs.existsSync(ready.renders.use));
+  const refused = await call("cad_run", { script: stand, parameters: { case: "no_pad" }, output_dir: dir, name: "stand-broken", final: true });
+  assert.equal(refused.valid, true);
+  assert.equal(refused.final, false);
+  assert.match(refused.final_refused.join(" "), /use\(\) leaves out Grip pad/);
+  assert.equal(JSON.parse(fs.readFileSync(refused.result_manifest, "utf8")).final, false);
+  for (const run of [ready, refused])
+    assert.deepEqual(run.three_mf_project.plates.map(plate => plate.parts.map(part => [part.name, part.filament])), [[["Base", 1], ["Grip pad", 2], ["Stop", 1]]]);
   await assert.rejects(call("cad_run", { script: EDIT, output_dir: dir, name: "solid-edit", inputs: [{ name: "kit", path: path.join(dir, "kit.3mf") }] }), /Editing a 3MF runs with mode/);
 });
 

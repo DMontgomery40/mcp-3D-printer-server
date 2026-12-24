@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash as shaHash } from "node:crypto";
 import test from "node:test";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -355,6 +356,19 @@ test("CAD parameter edits retain the prior checkpoint and use separate build and
   assert.match(first.next, /^Read renders\.perspective before the next cad_run/);
   assert.equal(first.printed, "user output is NOT a receipt");
   assert.equal(JSON.parse(await fs.readFile(first.result_manifest, "utf8")).printed, first.printed);
+  const paramsDigest = async run => shaHash("sha256").update(await fs.readFile(run.parameters)).digest("hex");
+  assert.equal(first.parameters_sha256, await paramsDigest(first));
+  assert.equal(second.parameters_sha256, await paramsDigest(second));
+  assert.notEqual(first.parameters_sha256, second.parameters_sha256);
+  assert.equal(first.lineage_id, second.lineage_id);
+  const named = { example: "phone_stand", output_dir: root, name: "trial" };
+  for (const extra of [{ script: "x" }, { script_path: first.script }, { script: "" }])
+    await assert.rejects(engine.run({ ...named, ...extra }), /exactly one/);
+  await assert.rejects(engine.run({ ...named, example: "../phone_stand" }), /exact name/);
+  const trial = await engine.run(named);
+  assert.equal(trial.example, "phone_stand");
+  assert.equal(trial.lineage_id, shaHash("sha256").update(await fs.readFile(trial.script)).digest("hex"));
+  assert.equal(trial.parameters_sha256, await paramsDigest(trial));
 });
 
 test("cad_check_fit waits for the engine like cad_run, and its own timeout ends the wait (scan-to-make #734)", async (t) => {

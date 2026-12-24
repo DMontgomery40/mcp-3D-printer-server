@@ -54,7 +54,7 @@ def inspect(request):
             renders['use'] = use_view(Path(str(base) + '.use.step'), base.parent / (base.name + '.renders'), purpose.get('user'))
         except Exception as e:
             purpose['not_checked'].append(f'the view of the design in use could not be drawn: {type(e).__name__}')
-    found = evidence(assembly)
+    found = evidence(assembly, motions=bool(purpose and purpose.get('motions')), stiffness=bool(purpose and (purpose.get('structural') or {}).get('status') == 'ok'))
     if purpose is not None:
         found['checked'].append('what PURPOSE says it is for, compiled into requirements and evaluated on use(): the held objects, the mounts, the loads at each mount and whether it faces its user (purpose; anything not passing is in purpose.blocked)')
         found['not_checked'] += purpose['not_checked']
@@ -271,14 +271,18 @@ def bodies(step, request, budget_s=20.0):
             'seconds': round(time.monotonic() - started, 3)}
 
 
-def evidence(assembly):
+def evidence(assembly, motions=False, stiffness=False):
     """What this result does and does not establish, so valid geometry is never read as a working part."""
     checked = ['the exported mesh is closed, manifold and consistently wound, and the STEP agrees with it (valid, checks)',
                'bounds, size, volumes and solid count of the exported files']
     not_checked = ['fit to the real object or a mating part (use cad_check_fit per state)',
-                   'strength, stiffness or how it holds under load',
-                   'motion, articulated poses and snap or flex behaviour',
+                   'strength, fatigue and dynamic behaviour' if stiffness else 'strength, stiffness or how it holds under load',
+                   'motion between sampled poses, snap and flex behaviour' if motions else 'motion, articulated poses and snap or flex behaviour',
                    'printing: supports, bridges and bed adhesion are the slicer\'s answer']
+    if motions:
+        checked.append('the requested motions at sampled poses, with measured gaps, stops and spring travel where specified')
+    if stiffness:
+        checked.append('linear static displacement of the identified component under the declared loads and boundary conditions')
     if assembly is None:
         not_checked.append('gaps between separate bodies and contact with the print plate (mesh mode has no solids)')
         return {'checked': checked, 'not_checked': not_checked, 'problems': []}

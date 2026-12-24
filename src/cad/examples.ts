@@ -29,6 +29,7 @@ export const CAD_EXAMPLE_ORDER = [
   "cable_clip", "wall_hook", "drawer_divider", "organizer_tray", "plant_pot", "knurled_knob", "phone_stand",
   "swept_hook", "loft_handle", "shelf_bracket", "broom_grip", "desk_edge_cable_holder", "threaded_jar",
   "desk_clamp_hook", "bag_clip", "hinged_box", "bistable_clicker", "chainmail", "trigger_capo",
+  "spring_grip_mount", "spring_grip_gauge", "axial_bar",
 ];
 
 function parse(name: string, script: string): CadExample {
@@ -46,6 +47,26 @@ function parse(name: string, script: string): CadExample {
   return example;
 }
 
+// One mechanism, separate editable source for each design. Never switch purpose via an override.
+function springGrip(source: string, gauge: boolean): string {
+  const [before, mount, check, after, ...extra] = source.split(/^# variant (?:mount|gauge|end)\n/m);
+  if (extra.length || !before || !mount || !check || !after) throw new Error("Incomplete spring grip example.");
+  const script = before + (gauge ? check : mount) + after;
+  if ((script.match(/^PURPOSE = /gm) ?? []).length !== 1) throw new Error("Missing or ambiguous example purpose.");
+  return gauge ? script
+    .replace(/^"""[^\n]+/, '"""Spring grip fit gauge, liner coupons and footprint')
+    .replace(/^Use for:.*$/m, "Use for: testing case and wallet fit, jaw liners, guide pins and the adhesive footprint before printing the adjustable mount")
+    .replace(/^Concept:.*$/m, "Concept: Print the split gauge in the intended materials. Check the witness marks, clear buttons and screen, free pin travel and full pad contact.") : script;
+}
+
+/** Only explicitly shipped, named examples can be executed. A caller's name is never a file path. */
+export function shippedExample(name: unknown): string {
+  if (typeof name !== "string" || !CAD_EXAMPLE_ORDER.includes(name)) throw new Error("Choose an example by exact name from cad_examples.");
+  const found = cadExamples().find(e => e.name === name);
+  if (!found) throw new Error("This installation is missing the requested example.");
+  return found.script;
+}
+
 let cache: CadExample[] | undefined;
 /** Every example on disk, in cookbook order (unlisted files last, by name). Empty when the folder is missing. */
 export function cadExamples(): CadExample[] {
@@ -53,7 +74,12 @@ export function cadExamples(): CadExample[] {
   let files: string[] = [];
   try { files = fs.readdirSync(DIR).filter((f) => /^[a-z0-9_]+\.py$/.test(f)); } catch { /* no cookbook shipped */ }
   const rank = (n: string) => { const i = CAD_EXAMPLE_ORDER.indexOf(n); return i < 0 ? CAD_EXAMPLE_ORDER.length : i; };
-  cache = files.map((f) => parse(f.slice(0, -3), fs.readFileSync(path.join(DIR, f), "utf8")))
+  cache = files.filter(f => f !== "spring_grip_gauge.py").flatMap(f => {
+    const name = f.slice(0, -3), script = fs.readFileSync(path.join(DIR, f), "utf8");
+    return name === "spring_grip_mount"
+      ? [parse(name, springGrip(script, false)), parse("spring_grip_gauge", springGrip(script, true))]
+      : [parse(name, script)];
+  })
     .sort((a, b) => rank(a.name) - rank(b.name) || a.name.localeCompare(b.name));
   return cache;
 }
@@ -71,7 +97,7 @@ export function cadExamplesTool(args: Record<string, unknown>): Record<string, u
   if (args.name === undefined)
     return {
       examples: all.map(({ name, title, use_for, pattern, modelled_on }) => ({ name, title, use_for, pattern, modelled_on })),
-      usage: "Choose by use_for: the example made for the nearest request, before you choose a mechanism. Call cad_examples with that name to read its concept and script. Adapt the form and pattern to the request and to the product the person means; do not paste an example's sizes onto a different object.",
+      usage: "Choose by use_for. Run a shipped design with cad_run(example, parameters, output_dir, name) or call cad_examples with its name to read its concept and script. Adapt the form and pattern to the request and to the product the person means; do not paste an example's sizes onto a different object.",
     };
   if (typeof args.name !== "string") throw new Error("name must be a string.");
   const found = all.find((e) => e.name === args.name);

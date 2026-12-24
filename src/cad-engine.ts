@@ -6,6 +6,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
+import { designChecks } from "./cad/design-checks.js";
+import { shippedExample } from "./cad/examples.js";
 import { CadRefusal, cadFailure } from "./cad/refusal.js";
 import { writeCadProject3mf } from "./counterpart/make-3mf.js";
 import { listModelPlates } from "./counterpart/model-plates.js";
@@ -493,6 +495,9 @@ export class CadEngine {
       "scan_measure.py",
       "project3mf.py",
       "purpose.py",
+      "motion.py",
+      "structural.py",
+      "structural_binding.py",
       "process.ts",
       "storage.ts",
       "serial.ts",
@@ -572,6 +577,7 @@ export class CadEngine {
     only(args, [
       "script",
       "script_path",
+      "example",
       "parameters",
       "output_dir",
       "name",
@@ -601,15 +607,11 @@ export class CadEngine {
       if (value <= 0) throw new Error("CAD run timed out.");
       return value;
     };
-    if ((args.script === undefined) === (args.script_path === undefined))
-      throw new Error("Supply exactly one of script or script_path.");
-    const source =
-      args.script === undefined
-        ? await fs.readFile(
-            await this.inputFile(args.script_path, ".py"),
-            "utf8",
-          )
-        : args.script;
+    if ([args.script, args.script_path, args.example].filter(value => value !== undefined).length !== 1)
+      throw new Error("Supply exactly one of script, script_path or example.");
+    const source = args.example !== undefined ? shippedExample(args.example)
+      : args.script_path !== undefined ? await fs.readFile(await this.inputFile(args.script_path, ".py"), "utf8")
+      : args.script;
     if (
       typeof source !== "string" ||
       !source.trim() ||
@@ -777,7 +779,8 @@ export class CadEngine {
               )
             ).stdout,
           );
-          await fs.writeFile(parameters, JSON.stringify(effective, null, 2), {
+          const parameterBytes = JSON.stringify(effective, null, 2);
+          await fs.writeFile(parameters, parameterBytes, {
             mode: 0o600,
           });
           const t = performance.now();
@@ -855,6 +858,8 @@ export class CadEngine {
               : {}),
             completed_at: new Date().toISOString(),
             lineage_id: lineage,
+            parameters_sha256: createHash("sha256").update(parameterBytes).digest("hex"),
+            ...(args.example !== undefined ? { example: args.example } : {}),
             result_manifest: resultManifest,
             script,
             parameters,
@@ -874,8 +879,11 @@ export class CadEngine {
               : {}),
             seconds: (performance.now() - t) / 1000,
           };
-          await atomicJson(resultManifest, result);
-          return result;
+          const evidence = role === "design" && checked.valid === true
+            ? await designChecks(checked.purpose, result, signal) : {};
+          const completed = { ...result, ...evidence };
+          await atomicJson(resultManifest, completed);
+          return completed;
         } catch (e) {
           await atomicJson(resultManifest, {
             status: "failed",
