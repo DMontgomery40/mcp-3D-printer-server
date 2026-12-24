@@ -1,5 +1,5 @@
 import { assertNotStatusOnly, statusOnlyModel, statusOnlyModelFromSerial } from "./status-only-models.js";
-import { trayReading, hasSpoolTag } from "../counterpart/tray-presence.js";
+import { trayIdNumber, trayPresent, trayReading, hasSpoolTag } from "../counterpart/tray-presence.js";
 import { PrinterRefusal } from "../refusal.js";
 import { HIDDEN_HMS } from "./hidden-hms.js";
 import type { BambuClient } from "bambu-node";
@@ -440,14 +440,15 @@ function mappedTray(raw: Record<string,any>, index: number): Record<string,any> 
   const unit = index >= 128 ? index : Math.floor(index / 4);
   const slot = index >= 128 ? 0 : index % 4;
   const units = raw.ams?.ams;
-  const ams = Array.isArray(units) ? units.find((value:any) => Number(value?.id) === unit) : undefined;
-  const tray = Array.isArray(ams?.tray) ? ams.tray.find((value:any) => Number(value?.id) === slot) : undefined;
+  const matching = Array.isArray(units) ? units.filter((value:any) => trayIdNumber(value?.id) === unit) : [];
+  const ams = matching.length === 1 ? matching[0] : undefined;
+  const trays = Array.isArray(ams?.tray) ? ams.tray.filter((value:any) => trayIdNumber(value?.id) === slot) : [];
+  const tray = trays.length === 1 ? trays[0] : undefined;
   if (!object(tray)) throw new Error(`AMS mapped slot ${index} is not present in the fresh printer report.`);
-  const bits = index >= 128 ? ams?.tray_exist_bits : raw.ams?.tray_exist_bits;
-  if (bits !== undefined) {
-    let present: boolean;
-    try { present = (BigInt(typeof bits === "string" ? `0x${bits.replace(/^0x/i, "")}` : bits) & (1n << BigInt(index >= 128 ? slot : index))) !== 0n; }
-    catch { throw new Error("AMS slot presence report is malformed."); }
+  const local = index >= 128 && ams.tray_exist_bits !== undefined;
+  if (local || (raw.ams?.tray_exist_bits !== undefined && (index < 16 || (index >= 128 && index <= 135)))) {
+    const present = trayPresent(raw.ams, unit, slot);
+    if (present === undefined) throw new Error("AMS slot presence report is malformed.");
     if (!present) throw new Error(`AMS mapped slot ${index} is reported empty.`);
   }
   if (trayReading(raw.ams, unit, slot, hasSpoolTag(tray)))

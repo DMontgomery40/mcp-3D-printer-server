@@ -165,12 +165,13 @@ test("Bambu filament inventory reports both external spools of a dual-nozzle pri
 test("dual inventory and proposals use the active extruder, never the parked nozzle", async t => {
   const tray = id => ({id, state:11, tray_type:"PLA", tray_info_idx:"GFL99", tray_color:"000000FF"});
   for (const [info,current,both] of [
+    [undefined,null,true],
     [[{id:1,snow:0xfe00}],null,true],
     [[{id:1,snow:0xfe00},{id:0,snow:0}],0,true],
     [[{id:1,snow:0xfe00},{id:0,snow:0xff00}],255,true],
     [[{id:1,snow:0xfe00},{id:0,snow:0xff00}],255,false],
   ]) {
-    const raw = {device:{extruder:{state:0,info}}, ams:{tray_now:"254",ams:[{id:"0",tray:[tray("0")]}]},vir_slot:both ? [tray("254"),tray("255")] : [tray("255")]};
+    const raw = {device:info ? {extruder:{state:0,info}} : {chamber:{state:0}}, ams:{tray_now:"254",ams:[{id:"0",tray:[tray("0")]}]},vir_slot:both ? [tray("254"),tray("255")] : [tray("255")]};
     const opts = {binary:"Bambu Studio/bambu-studio.exe", profiles:"Bambu Studio/resources/profiles", bambuModel:"h2d",
       status:{connected:true,model:"H2D",status:"IDLE",raw},extraFiles:{"Generic PLA @BBL H2D.json":{name:"Generic PLA @BBL H2D",filament_id:"GFL99"}}};
     const {inventory}=await inventoryFixture(t,opts);

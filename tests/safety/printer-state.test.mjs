@@ -192,6 +192,18 @@ test('fresh read fails on disconnect or publish failure, and bounds hung request
   await assert.rejects(safety.readFreshPrinterStatus(hung,'01PTEST',20),/fresh|timed out/i);
 });
 
+test('a placeholder cannot hide an RFID read and the global HT sensor still counts', () => {
+  const tagged = {id:'0', tray_type:'PLA', tag_uid:'0102030405060708'};
+  const zero = req({useAMS:true,amsMapping:[0]});
+  for (const tray of [[{id:'',tray_type:'PLA'},tagged],[{id:null,tray_type:'PLA'},tagged]]) {
+    const report = {tray_read_done_bits:'0',ams:[{id:'0',tray}]};
+    assert.throws(() => check(fresh({ams:report}),zero), /still reading AMS slot 0/);
+    assert.doesNotThrow(() => check(fresh({ams:{...report,tray_read_done_bits:'1'}}),zero));
+  }
+  const ht = {ams:[{id:'128',tray:[tagged]}]}, pick = req({useAMS:true,amsMapping:[128]});
+  assert.throws(() => check(fresh({ams:{...ht,tray_exist_bits:'0'}}),pick), /reported empty/);
+  assert.doesNotThrow(() => check(fresh({ams:{...ht,tray_exist_bits:'10000'}}),pick));
+});
 test('AMS HT slot128 is addressed as unit128 slot0, preserving its material check', () => {
   const reported = {ams:[{id:'128',tray:[{id:'0',tray_type:'PLA'}]}]};
   assert.doesNotThrow(() => check(fresh({ams:reported}),req({useAMS:true,amsMapping:[128]})));
