@@ -667,3 +667,41 @@ test("stripMismatchedFlushVolumes drops template flush matrices sized for anothe
   assert.equal(stripMismatchedFlushVolumes(matching, 2), false);
   assert.deepEqual(matching.flush_volumes_matrix, ["0", "200", "200", "0"]);
 });
+
+test("custom filament colour merging expands single-profile overrides and keeps mixed custom/null colours positionally", async () => {
+  const { mergeCustomFilamentColours } = await import("../../dist/slicer/filament-presets.js");
+  const { resolveFilamentColoursForBundle } = await import("../../dist/slicer/profile-flatten.js");
+
+  // Single custom profile expanded across a 2-slot 3MF project: colour expands from 1 -> 2 and is not dropped.
+  const singleCompiled = mergeCustomFilamentColours(undefined, ["#F9C1BD80"], 1);
+  assert.deepEqual(singleCompiled, ["#F9C1BD80"]);
+  assert.deepEqual(
+    resolveFilamentColoursForBundle(singleCompiled, ["#111111", "#222222"], 2, true),
+    ["#F9C1BD80", "#F9C1BD80"]
+  );
+
+  // Mixed [custom, null] keeps the custom colour at slot 0 and inherits project colour at slot 1.
+  const mixedCompiled = mergeCustomFilamentColours(undefined, ["#F9C1BD80", undefined], 2);
+  assert.deepEqual(mixedCompiled, ["#F9C1BD80", undefined]);
+  assert.deepEqual(
+    resolveFilamentColoursForBundle(mixedCompiled, ["#111111", "#222222"], 2, false),
+    ["#F9C1BD80", "#222222"]
+  );
+
+  // Mixed [null, custom] with no project colours leaves slot 0 undefined (default) and keeps slot 1 custom colour.
+  const mixedNoProject = mergeCustomFilamentColours(undefined, [undefined, "#00BFFF"], 2);
+  assert.deepEqual(
+    resolveFilamentColoursForBundle(mixedNoProject, undefined, 2, false),
+    [undefined, "#00BFFF"]
+  );
+
+  // Explicit single filament_colours expands across 2 custom_filaments slots; mismatched 1-of-2 without single-profile expansion stays mismatched.
+  assert.deepEqual(
+    mergeCustomFilamentColours(["#ABCDEF"], ["#F9C1BD80", undefined], 2),
+    ["#ABCDEF", "#ABCDEF"]
+  );
+  assert.deepEqual(
+    resolveFilamentColoursForBundle(["#ABCDEF"], ["#111111", "#222222"], 2, false),
+    ["#ABCDEF"]
+  );
+});

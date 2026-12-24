@@ -2,9 +2,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import JSZip from "jszip";
+import type JSZip from "jszip";
 import { SaxesParser } from "saxes";
-import { readBoundedPrintFile, readSafe3mfArchive } from "../safety/archive.js";
+import { inspectSafe3mfEntries, loadSafe3mfArchive, readBoundedPrintFile, readSafe3mfArchive } from "../safety/archive.js";
 
 /** Encode text for a quoted XML attribute, preserving whitespace through XML parsing. */
 export function xmlAttribute(value: string): string {
@@ -70,19 +70,17 @@ export async function sanitizePartialStudio3mf(filePath: string, workDir: string
   } catch {
     return filePath;
   }
-  let central: JSZip;
+  let inspected: ReturnType<typeof inspectSafe3mfEntries>;
   try {
-    central = await JSZip.loadAsync(bytes);
+    inspected = inspectSafe3mfEntries(bytes);
   } catch {
     return filePath;
   }
-  if (central.file("Metadata/project_settings.config")) return filePath;
-  const centralRoot = central.file("3D/3dmodel.model");
-  if (!centralRoot) return filePath;
+  if (inspected.has("Metadata/project_settings.config") || !inspected.has("3D/3dmodel.model")) return filePath;
   let centralRootSample: string;
   try {
-    const rawRoot = await centralRoot.async("nodebuffer");
-    if (rawRoot.length > 256 * 1024 * 1024) return filePath;
+    const rawRoot = await inspected.read("3D/3dmodel.model");
+    if (!rawRoot) return filePath;
     // Metadata sits at the top or bottom of <model>; avoid decoding huge inline-mesh bodies unless metadata matches.
     centralRootSample = rawRoot.length > 128 * 1024
       ? rawRoot.subarray(0, 64 * 1024).toString("utf8") + "\n" + rawRoot.subarray(rawRoot.length - 64 * 1024).toString("utf8")
@@ -94,7 +92,7 @@ export async function sanitizePartialStudio3mf(filePath: string, workDir: string
 
   let zip: JSZip;
   try {
-    ({ zip } = await readSafe3mfArchive(filePath));
+    zip = await loadSafe3mfArchive(bytes);
   } catch {
     return filePath;
   }

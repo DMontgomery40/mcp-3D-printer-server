@@ -559,6 +559,27 @@ function assertRange(value: number | undefined | null, label: string, min: numbe
 }
 
 /** Validate CustomFilamentSpec bounds against target printer ceilings (Bambu MACHINE_LIMITS or generic ceilings). */
+/**
+ * Merge explicit caller filament_colours with colours compiled from custom_filaments.
+ * Preserves per-slot custom colours even when mixed with null entries, and expands
+ * a single explicit colour if the custom_filaments array covers multiple slots.
+ */
+export function mergeCustomFilamentColours(
+  explicitColours: (string | undefined)[] | undefined,
+  compiledColours: (string | undefined)[],
+  targetCount: number
+): (string | undefined)[] | undefined {
+  const hasCompiled = compiledColours.some((c): c is string => typeof c === "string");
+  if (!explicitColours || explicitColours.length === 0) {
+    return hasCompiled ? compiledColours : undefined;
+  }
+  const expandedExplicit = explicitColours.length === 1 && targetCount > 1
+    ? Array(targetCount).fill(explicitColours[0])
+    : explicitColours;
+  if (expandedExplicit.length !== targetCount) return expandedExplicit;
+  return expandedExplicit.map((colour, index) => colour ?? compiledColours[index]);
+}
+
 export function validateCustomFilamentSpec(spec: CustomFilamentSpec, model?: string): void {
   if (!spec || typeof spec !== "object" || Array.isArray(spec)) {
     throw new Error("Custom filament must be an object.");
@@ -644,27 +665,77 @@ export function validateCustomFilamentSpec(spec: CustomFilamentSpec, model?: str
   assertRange(s.requiredNozzleHrc, "requiredNozzleHrc", 0, 100, true);
 }
 
+const INI_CONTROL_RE = /[\r\n\u0000-\u001f\u007f]/;
+const INI_KEY_RE = /^[A-Za-z0-9_.-]+$/;
+
+function assertSafeIniScalar(value: string, label: string): string {
+  if (INI_CONTROL_RE.test(value)) {
+    throw new Error(`Custom filament ${label} must not contain newlines or control characters.`);
+  }
+  return value.trim();
+}
+
+function resolvePrusaBasePresetPath(basePreset: string, userFilamentDirs: string[]): string | undefined {
+  const requested = assertSafeIniScalar(basePreset, "basePreset");
+  if (!requested) return undefined;
+  if (requested.includes("/") || requested.includes("\\") || requested.includes("..") || requested.includes("\0")) {
+    throw new Error(`Invalid PrusaSlicer basePreset "${requested}": path traversal is not allowed.`);
+  }
+  for (const dir of userFilamentDirs) {
+    let resolvedDir: string;
+    let items: fs.Dirent[];
+    try {
+      resolvedDir = fs.realpathSync(path.resolve(dir));
+      items = fs.readdirSync(resolvedDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const item of items.sort((a, b) => a.name.localeCompare(b.name))) {
+      if (!item.name.toLowerCase().endsWith(".ini")) continue;
+      const presetId = path.basename(item.name, path.extname(item.name));
+      if (presetId !== requested) continue;
+      let resolvedFile: string;
+      let stat: fs.Stats;
+      try {
+        resolvedFile = fs.realpathSync(path.resolve(resolvedDir, item.name));
+        stat = fs.statSync(resolvedFile);
+      } catch {
+        continue;
+      }
+      const rel = path.relative(resolvedDir, resolvedFile);
+      if (!stat.isFile() || rel.startsWith("..") || path.isAbsolute(rel) || !resolvedFile.startsWith(resolvedDir + path.sep)) {
+        throw new Error(`PrusaSlicer basePreset "${requested}" resolves outside the configured filament preset directory.`);
+      }
+      return resolvedFile;
+    }
+  }
+  return undefined;
+}
+
 async function compilePrusaCustomFilament(
   spec: CustomFilamentSpec,
   options: { tempDir: string; userFilamentDirs: string[] }
 ): Promise<{ filePath: string; baseLeafName: string; colour: string; opacity: FilamentOpacity }> {
-  const opacity: FilamentOpacity = spec.opacity ?? filamentOpacity(spec.colour, `${spec.name} ${spec.basePreset ?? ""}`);
+  const safeName = assertSafeIniScalar(spec.name, "name");
+  const safeMaterial = assertSafeIniScalar(spec.material, "material");
+  const safeVendor = spec.vendor !== undefined ? assertSafeIniScalar(spec.vendor, "vendor") : undefined;
+  const safeBasePreset = spec.basePreset !== undefined ? assertSafeIniScalar(spec.basePreset, "basePreset") : undefined;
+
+  const opacity: FilamentOpacity = spec.opacity ?? filamentOpacity(spec.colour, `${safeName} ${safeBasePreset ?? ""}`);
   const colour = colourWithOpacity(spec.colour, opacity);
   const values: Record<string, string> = {};
 
-  if (spec.basePreset?.trim()) {
-    for (const dir of options.userFilamentDirs) {
-      const candidate = path.join(dir, `${spec.basePreset.trim()}.ini`);
-      if (fs.existsSync(candidate)) {
-        try {
-          const parsed = parseLooseSlicerConfig(fs.readFileSync(candidate, "utf8"));
-          for (const [k, v] of Object.entries(parsed)) {
-            if (typeof v === "string") values[k] = v;
-            else if (Array.isArray(v) && typeof v[0] === "string") values[k] = v[0];
-          }
-        } catch { /* ignore */ }
-        break;
-      }
+  if (safeBasePreset) {
+    const candidate = resolvePrusaBasePresetPath(safeBasePreset, options.userFilamentDirs);
+    if (candidate) {
+      try {
+        const parsed = parseLooseSlicerConfig(fs.readFileSync(candidate, "utf8"));
+        for (const [k, v] of Object.entries(parsed)) {
+          if (!INI_KEY_RE.test(k)) continue;
+          const raw = typeof v === "string" ? v : Array.isArray(v) && typeof v[0] === "string" ? v[0] : undefined;
+          if (raw !== undefined && !INI_CONTROL_RE.test(raw)) values[k] = raw;
+        }
+      } catch { /* ignore */ }
     }
   }
 
@@ -673,12 +744,12 @@ async function compilePrusaCustomFilament(
     if (val === undefined) return;
     if (val === null) { values[key] = "nil"; return; }
     if (typeof val === "boolean") { values[key] = val ? "1" : "0"; return; }
-    values[key] = String(val);
+    values[key] = assertSafeIniScalar(String(val), key);
   };
 
-  values.filament_type = spec.material.trim();
+  values.filament_type = safeMaterial;
   values.filament_colour = colour.slice(0, 7);
-  if (spec.vendor?.trim()) values.filament_vendor = spec.vendor.trim();
+  if (safeVendor) values.filament_vendor = safeVendor;
   setVal("first_layer_temperature", s.nozzleTempInitial ?? s.nozzleTemp);
   setVal("temperature", s.nozzleTemp ?? s.nozzleTempInitial);
   setVal("first_layer_bed_temperature", s.bedTempTexturedInitial ?? s.bedTempSmoothInitial ?? s.bedTempTextured ?? s.bedTempSmooth);
@@ -702,7 +773,11 @@ async function compilePrusaCustomFilament(
 
   const ini = Object.entries(values)
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([k, v]) => `${k} = ${v}`)
+    .map(([k, v]) => {
+      if (!INI_KEY_RE.test(k)) throw new Error(`Invalid PrusaSlicer INI key "${k}".`);
+      if (INI_CONTROL_RE.test(v)) throw new Error(`Invalid PrusaSlicer INI value for "${k}": newlines and control characters are not allowed.`);
+      return `${k} = ${v}`;
+    })
     .join("\n") + "\n";
 
   await fs.promises.mkdir(options.tempDir, { recursive: true });

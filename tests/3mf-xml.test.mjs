@@ -76,3 +76,32 @@ test('sanitizePartialStudio3mf also sanitizes partial Studio 3MFs with >16 MiB i
  const xml=await sanitized.file('3D/3dmodel.model').async('string');
  assert.doesNotMatch(xml.slice(0,2048),/BambuStudio/);
 });
+
+test('sanitizePartialStudio3mf enforces archive.ts bounds before inflating 3D/3dmodel.model',async(t)=>{
+ const {inspectSafe3mfEntries}=await import('../dist/safety/archive.js');
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'3mf-sanitize-bomb-'));
+ t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+ const zip=new JSZip();
+ zip.file('[Content_Types].xml','<Types/>');
+ zip.file('3D/3dmodel.model','<model><metadata name="Application">BambuStudio-02.09.02.65</metadata><resources>'+'A'.repeat(65536)+'</resources><build/></model>');
+ const buf=Buffer.from(await zip.generateAsync({type:'nodebuffer',compression:'DEFLATE'}));
+ // Tamper the central+local uncompressed size of 3D/3dmodel.model to claim 10 bytes while payload inflates to 65 KiB (zip-bomb style).
+ const nameBuf=Buffer.from('3D/3dmodel.model');
+ const localOff=buf.indexOf(nameBuf);
+ assert.ok(localOff>30);
+ const localHeader=localOff-30;
+ buf.writeUInt32LE(10,localHeader+22);
+ const cdOff=buf.indexOf(nameBuf,localOff+nameBuf.length);
+ assert.ok(cdOff>46);
+ const cdHeader=cdOff-46;
+ buf.writeUInt32LE(10,cdHeader+24);
+ const bombPath=path.join(dir,'bomb.3mf');
+ await fs.writeFile(bombPath,buf);
+ // Direct archive inspector rejects before unbounded inflation.
+ const inspected=inspectSafe3mfEntries(buf);
+ await assert.rejects(()=>inspected.read('3D/3dmodel.model'),/exceeds its declared size|mismatch/i);
+ // sanitizePartialStudio3mf fails closed cleanly without inflating unboundedly or creating output.
+ const outDir=path.join(dir,'out');
+ assert.equal(await sanitizePartialStudio3mf(bombPath,outDir),bombPath);
+ assert.equal(await fs.stat(outDir).catch(()=>null),null);
+});

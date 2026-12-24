@@ -15,7 +15,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { flattenForCli, detectProfilesRoot, resolveBblMachineProfile, stripMismatchedFlushVolumes } from "./profile-flatten.js";
+import { flattenForCli, detectProfilesRoot, resolveBblMachineProfile, resolveFilamentColoursForBundle, stripMismatchedFlushVolumes } from "./profile-flatten.js";
 import { mergeProcessKeys } from "./print-quality.js";
 import { bambuCliExitCode } from "./cli-exit-codes.js";
 
@@ -41,7 +41,7 @@ export interface BambuSliceOptions {
   skipObjects?: string;        // --skip-objects "3,5,10": skip specific objects
   loadFilaments?: string;      // "f1.json;f2.json": positional filament profiles
   loadFilamentIds?: string;    // --load-filament-ids "1,2,3,1": filament-to-object mapping
-  filamentColours?: string[];  // positional #RRGGBB per loaded filament slot
+  filamentColours?: (string | undefined)[];  // positional #RRGGBB per loaded filament slot (undefined inherits project/default)
   bedType?: string;            // textured_plate, cool_plate, engineering_plate, hot_plate
   nozzleType?: string;         // installed hotend material written into the machine preset
   enableTimelapse?: boolean;   // --enable-timelapse
@@ -64,6 +64,8 @@ export interface BambuSettingsBundle {
   filamentPaths: string[];
   /** Positional slot colours declared by the input 3MF project. */
   filamentColours?: string[];
+  /** True when a single profile was expanded to cover every slot of a multi-slot 3MF. */
+  expandedFromSingle?: boolean;
   /** Saved per-plate tower coordinates must survive default process loading. */
   projectTowerPosition?: { wipe_tower_x?: unknown; wipe_tower_y?: unknown };
   /** Identity provenance before the process is merged into a generated file. */
@@ -386,7 +388,7 @@ export class BambuCliProfilePreparer {
     const projectTowerPosition = Object.fromEntries(["wipe_tower_x", "wipe_tower_y"]
       .filter((key) => data[key] !== undefined).map((key) => [key, data[key]]));
     if (bundle.filamentPaths.length === 1) {
-      return { ...bundle, filamentPaths: Array(count).fill(bundle.filamentPaths[0]), filamentColours: colours, projectTowerPosition };
+      return { ...bundle, filamentPaths: Array(count).fill(bundle.filamentPaths[0]), filamentColours: colours, expandedFromSingle: count > 1, projectTowerPosition };
     }
     if (bundle.filamentPaths.length !== count) {
       throw new Error(
@@ -464,7 +466,7 @@ export class BambuCliProfilePreparer {
       userProfileRoots: configuredBambuProfileDirs(),
       tempDir: this.tempDir,
       bedType: resolveBambuCliBedType(options.bedType),
-      filamentColours: options.filamentColours ?? bundle.filamentColours,
+      filamentColours: resolveFilamentColoursForBundle(options.filamentColours, bundle.filamentColours, filaments.length, bundle.expandedFromSingle),
       projectTowerPosition: bundle.projectTowerPosition,
       sourceProfiles: {
         machine: isBundledFile(machinePath) ? undefined : machine,

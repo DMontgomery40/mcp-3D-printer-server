@@ -43,6 +43,10 @@ import { feedFromBambuReport, UNKNOWN_FEED, type PrinterFeed } from "../slicer/f
 import { statusOnlyPrinterName } from "../safety/status-only-models.js";
 import { SERIAL_MODELS } from "../safety/printer-state.js";
 import { modelFromSerial } from "./discovery.js";
+import { h3cExternalTray, isH3cExternal } from "../ams-rack.js";
+import { decodeToolRack } from "../printers/tool-rack.js";
+import { modelSpelling } from "../safety/limits.js";
+import { nozzleTypeAndFlow } from "../safety/printer-state.js";
 import { bambuDesignContext, configuredHeaterLimits, genericDesignContext, type DesignContext } from "./design-context.js";
 import { genericCeilings } from "../safety/gcode-thermal.js";
 import {
@@ -283,18 +287,37 @@ export class CounterpartService {
   private async bambuDesignContext(target: PrinterTarget, configuredOnly: boolean): Promise<DesignContext> {
     const [serial, token] = target.apiKey.split(":");
     const statusOnly = statusOnlyPrinterName(serial, target.bambuModel);
+    const isH3c = statusOnly === "H3C";
     // counterpart_printer_info's model, so a client can compare the two.
     const model = statusOnly ?? (target.bambuModel || modelFromSerial(serial) || undefined);
     const configured = bambuDesignContext(model);
-    // A status-only printer has no printable limits or feeds here: name it and stop.
-    if (statusOnly || configuredOnly || !target.host || !serial || !token) return configured;
+    // Non-H3C status-only printers (e.g. P3C) have no design feed path here: name them and stop.
+    // H3C stays read-only for design context (print/control remain blocked everywhere else).
+    if ((statusOnly && !isH3c) || configuredOnly || !target.host || !serial || !token) return configured;
     try {
       const status = await bounded(this.bambu(target).getSafetyStatus(target.host, serial, token));
-      const seen = checkedSpoolModel(status, model);
       const receivedAt = status?.observation?.receivedAt;
       const now = Date.now();
       if (status?.connected === false || status?.observation?.source !== "mqtt" || !Number.isSafeInteger(receivedAt) ||
           receivedAt > now || now - receivedAt > DESIGN_FRESH_MS) return configured;
+      if (isH3c) {
+        const reported = typeof status?.model === "string" ? modelSpelling(status.model) : undefined;
+        if (reported && reported !== "h3c" && statusOnlyPrinterName(serial, status.model) !== "H3C") return configured;
+        const raw = status.raw ?? {};
+        const profiles = bambuFilamentProfiles(this.bambuProfileSource());
+        const { trays } = normalizePrinterFilamentInventory(status, profiles, "h3c", undefined, serial);
+        const rack = decodeToolRack(raw, "h3c")?.nozzles ?? [];
+        const tpuSlots = new Set(rack.flatMap(nozzle => {
+          if (nozzle.present !== true || nozzle.addrId === undefined) return [];
+          if (nozzleTypeAndFlow(nozzle.type).flow !== "tpu285") return [];
+          const ext = h3cExternalTray(nozzle.addrId);
+          return ext !== undefined ? [ext] : [];
+        }));
+        const ext = externalSpools(status, profiles, "h3c", undefined, serial);
+        trays.push(...(rack.length > 0 ? ext.filter(t => t.slot !== null && isH3cExternal(t.slot) && tpuSlots.has(t.slot)) : ext));
+        return bambuDesignContext("H3C", { raw, receivedAt, trays });
+      }
+      const seen = checkedSpoolModel(status, model);
       const profiles = bambuFilamentProfiles(this.bambuProfileSource());
       const { trays } = normalizePrinterFilamentInventory(status, profiles, seen, undefined, serial);
       trays.push(...externalSpools(status, profiles, seen, undefined, serial));

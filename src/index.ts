@@ -33,6 +33,7 @@ import { BLENDER_SETUP_OUTPUT_SCHEMA, BlenderAddonSetup, FUSION_ADDIN_REPOSITORY
 import { resolveFilamentProfile } from "./slicer/filament-profiles.js";
 import {
   compileCustomFilamentProfile,
+  mergeCustomFilamentColours,
   CUSTOM_FILAMENT_SPEC_SCHEMA,
   discoverFilamentPresets,
   FILAMENT_PRESETS_OUTPUT_SCHEMA,
@@ -1328,8 +1329,9 @@ class ThreeDPrinterMCPServer {
       filamentProfile = joined;
       if (options) {
         options.loadFilaments = joined;
-        if (!options.filamentColours && compiledColours.every((c): c is string => typeof c === "string")) {
-          options.filamentColours = compiledColours;
+        const mergedColours = mergeCustomFilamentColours(options.filamentColours, compiledColours, resolvedPaths.length);
+        if (mergedColours) {
+          options.filamentColours = mergedColours;
         }
       }
     }

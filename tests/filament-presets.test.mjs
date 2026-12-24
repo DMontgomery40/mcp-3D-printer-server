@@ -200,3 +200,44 @@ test("MCP counterpart_filament_presets and slice_stl custom_filaments slice clea
   const roundTrip = extractFilamentSettings(settings);
   assert.equal(roundTrip.nozzleTemp, 248);
 });
+
+test("PrusaSlicer custom filament compiler rejects INI injection and basePreset path traversal", async t => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "mcp3d-prusa-sec-"));
+  t.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+  const presetDir = path.join(scratch, "filament");
+  const outsideDir = path.join(scratch, "outside");
+  fs.mkdirSync(presetDir, { recursive: true });
+  fs.mkdirSync(outsideDir, { recursive: true });
+  fs.writeFileSync(path.join(outsideDir, "secret.ini"), "temperature = 310\nstart_filament_gcode = M104 S310\n", "utf8");
+  fs.symlinkSync(path.join(outsideDir, "secret.ini"), path.join(presetDir, "escaped.ini"));
+
+  const baseSpec = {
+    name: "Safe PETG",
+    material: "PETG",
+    colour: "#336699",
+    settings: { nozzleTemp: 240 },
+  };
+  const opts = { slicerType: "prusaslicer", tempDir: path.join(scratch, "out"), userFilamentDirs: [presetDir] };
+
+  // Finding 2: INI injection via newlines / control chars in material, vendor, name
+  for (const bad of [
+    { ...baseSpec, material: "PLA\nstart_filament_gcode = M104 S350" },
+    { ...baseSpec, material: "PLA\rtemperature = 350" },
+    { ...baseSpec, vendor: "Brand\nbed_temperature = 140" },
+    { ...baseSpec, name: "Bad\x00Name" },
+  ]) {
+    await assert.rejects(() => compileCustomFilamentProfile(bad, opts), /newlines or control characters/i);
+  }
+
+  // Finding 3: basePreset traversal via ../ or path separators or symlink escaping presetDir
+  for (const badPreset of ["../outside/secret", "outside/secret", "..\\outside\\secret"]) {
+    await assert.rejects(
+      () => compileCustomFilamentProfile({ ...baseSpec, basePreset: badPreset }, opts),
+      /path traversal is not allowed/i
+    );
+  }
+  await assert.rejects(
+    () => compileCustomFilamentProfile({ ...baseSpec, basePreset: "escaped" }, opts),
+    /outside the configured filament preset directory/i
+  );
+});
