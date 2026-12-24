@@ -2,8 +2,7 @@ import { AMS_3H, h3cRackSlot, h3cTrayLabel, isH3cExternal } from "../ams-rack.js
 import { activeExtruder, activeRackTray, unsigned32 } from "../printers/extruders.js";
 import { isDualNozzleModel, modelSpelling, normalizeModel } from "../safety/limits.js";
 import { bambuTrayLabel, NO_COLOUR_NAMES, spoolIdentity, type ColourNames, type SpoolIdentity } from "./spool-identity.js";
-import { trayIdNumber, trayPresent, trayReading } from "./tray-presence.js";
-import { hasSpoolTag } from "./manual-spool.js";
+import { hasSpoolTag, trayIdNumber, trayPresent, trayReading } from "./tray-presence.js";
 
 type Report = Record<string, any>;
 export type ActiveFilament = { slot: string; label?: string; material?: string; color?: string } & Partial<SpoolIdentity>;
@@ -19,13 +18,13 @@ export function usesAms3h(raw: Report, model: string | undefined): boolean {
 }
 
 /** Numeric slot for printer operations, Studio label for display. Never borrow a neighbouring tray. */
-export function activeSpool(raw: Report, model: string, serial?: string, names: ColourNames = NO_COLOUR_NAMES): ActiveFilament | undefined {
+export function activeFeed(raw: Report, model = "") {
   const ams = raw.ams, rack = usesAms3h(raw, model);
   const dual = normalizeModel(model) ? isDualNozzleModel(model) : (Array.isArray(raw.device?.extruder?.info) && raw.device.extruder.info.length > 1);
   const active = activeExtruder(raw), snow = unsigned32(active?.snow);
   // A V2 update can contain only the parked extruder. The old tray_now may refer to its spool.
   if ((dual || rack) && raw.device?.extruder !== undefined && !active) return;
-  if (active && (snow === undefined || snow === 0xffff)) return;
+  if (active && (snow === 0xffff || (snow === undefined && (dual || active.snow !== undefined)))) return;
   let unit: number, local: number, slot: number, external: boolean;
   if (rack) {
     const index = activeRackTray(raw);
@@ -49,6 +48,14 @@ export function activeSpool(raw: Report, model: string, serial?: string, names: 
     if (!external && !(unit <= 3 && local <= 3) && !(unit >= 128 && unit <= 135)) return;
     slot = external && !dual ? 254 : unit >= 128 ? unit : unit * 4 + local;
   }
+  return {slot, unit, local, external, dual, rack};
+}
+
+export function activeSpool(raw: Report, model: string, serial?: string, names: ColourNames = NO_COLOUR_NAMES): ActiveFilament | undefined {
+  const location = activeFeed(raw, model);
+  if (!location) return;
+  const {slot, unit, external, dual, rack} = location, ams = raw.ams;
+  let {local} = location;
   let tray: Report | undefined;
   if (external) {
     const virtual = Array.isArray(raw.vir_slot) ? raw.vir_slot : [];

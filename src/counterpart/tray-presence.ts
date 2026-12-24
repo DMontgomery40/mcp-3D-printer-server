@@ -33,6 +33,11 @@ export function trayPresent(ams: any, unit: number | null, tray: number | null):
   return mask === undefined ? undefined : (mask & (1n << BigInt(bit))) !== 0n;
 }
 
+/** Positive evidence of an RFID spool. Untagged spools report no tag, or one that is all zeros. */
+export function hasSpoolTag(tray: Record<string, any> | undefined): boolean {
+  return [tray?.tag_uid, tray?.tray_uuid].some(tag => typeof tag === "string" && /^[0-9a-f]*[1-9a-f][0-9a-f]*$/i.test(tag.trim()));
+}
+
 /** During a read the printer can still report the previous spool. */
 export function trayReading(ams: any, unit: number, tray: number, tagged: boolean): boolean {
   const bit = unit === 32 && tray <= 8 ? 28 + tray

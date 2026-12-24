@@ -3154,7 +3154,7 @@ class ThreeDPrinterMCPServer {
               && !inventory.slots.some(slot => slot.material?.trim())
               ? await resolveFilamentProfile(single.preferredMaterial, defaultFilamentProfileContext())
               : undefined;
-            const proposal = proposeFilaments({ trays, incomplete, single: args?.single, ...(inventory.verifiedModel ? { printerModel: inventory.verifiedModel } : {}), currentSlot: inventory.current_source === "external" ? 254 : inventory.current_slot ?? undefined,
+            const proposal = proposeFilaments({ trays, incomplete, single: args?.single, ...(inventory.verifiedModel ? { printerModel: inventory.verifiedModel } : {}), currentSlot: inventory.current_slot ?? (inventory.current_source === "external" ? 254 : undefined),
               ...(!bambu ? {fixedFeeds: inventory.slots, preferredProfile} : {}), filaments: Array.isArray(args?.filaments) ? args.filaments : [],
               ...(Array.isArray(args?.painted) ? { painted: args.painted } : {}), ...(Array.isArray(args?.chosen) ? { chosen: args.chosen } : {}),
               sliced: args?.sliced === true, // Colour words ("White") come from Bambu Studio's colour table whatever the printer.

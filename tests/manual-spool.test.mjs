@@ -9,7 +9,8 @@ import path from "node:path";
 import { test } from "node:test";
 import { trackedMkdtempSync } from "./support/temp.mjs";
 import { buildAmsSlotPayload, buildAmsSlotRequest } from "../dist/ams-slot.js";
-import { hasSpoolTag, manualSpoolName, observeSpoolReport, stampSpoolReport } from "../dist/counterpart/manual-spool.js";
+import { hasSpoolTag } from "../dist/counterpart/tray-presence.js";
+import { manualSpoolName, observeSpoolReport, stampSpoolReport } from "../dist/counterpart/manual-spool.js";
 import { activeSpool } from "../dist/counterpart/active-filament.js";
 import { BambuImplementation } from "../dist/printers/bambu.js";
 
@@ -102,7 +103,7 @@ test("another server process reads the name after a restart, and forgets it for 
 test("any change to what the slot reports forgets the name for good", async () => {
   const { nozzle_temp_max: _max, ...noMax } = NEW;
   const original = await named();
-  for (const part of [noMax, {remain: 87}]) {
+  for (const part of [noMax, {remain: 87}, {}, {state: 11}]) {
     const update = {ams:{...amsReport(part), tray_now:"2"}};
     observeSpoolReport(original, update);
     assert.equal(activeSpool(update, "P1S", original)?.name, undefined);
@@ -111,14 +112,14 @@ test("any change to what the slot reports forgets the name for good", async () =
   const changes = {
     product: { ...NEW, tray_info_idx: "GFL99" }, type: { ...NEW, tray_type: "PETG" }, colour: { ...NEW, tray_color: "808081FF" },
     alpha: { ...NEW, tray_color: "80808080" }, "dropped alpha": { ...NEW, tray_color: "808080" }, temperature: { ...NEW, nozzle_temp_max: "240" },
-    emptied: {}, "RFID tag": { ...NEW, tag_uid: "5A3B00C100000100" }, "tray UUID": { ...NEW, tray_uuid: "0".repeat(31) + "1" },
+    cleared: {tray_info_idx:""}, "RFID tag": { ...NEW, tag_uid: "5A3B00C100000100" }, "tray UUID": { ...NEW, tray_uuid: "0".repeat(31) + "1" },
   };
   for (const [change, fields] of Object.entries(changes)) {
     const serial = await named();
     assert.equal(nameOf(serial, fields), undefined, change);
     assert.equal(nameOf(serial), undefined, `${change}: the old name must not return with the old settings`);
   }
-  for (const [change, ...seen] of [["removed", tray(), false], ["no tray", undefined, undefined]]) {
+  for (const [change, ...seen] of [["empty report", tray({}), undefined], ["removed", tray(), false], ["no tray", undefined, undefined]]) {
     const serial = await named();
     assert.equal(manualSpoolName(serial, 2, ...seen), undefined, change);
     assert.equal(nameOf(serial), undefined, change);

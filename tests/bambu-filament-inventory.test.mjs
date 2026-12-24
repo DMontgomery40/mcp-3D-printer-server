@@ -162,6 +162,30 @@ test("Bambu filament inventory reports both external spools of a dual-nozzle pri
   assert.deepEqual(inventory.slots.map(slot => slot.label), ["A1", "Right external"], "255 feeds the right nozzle");
 });
 
+test("dual inventory and proposals use the active extruder, never the parked nozzle", async t => {
+  const tray = id => ({id, state:11, tray_type:"PLA", tray_info_idx:"GFL99", tray_color:"000000FF"});
+  for (const [info,current,both] of [
+    [[{id:1,snow:0xfe00}],null,true],
+    [[{id:1,snow:0xfe00},{id:0,snow:0}],0,true],
+    [[{id:1,snow:0xfe00},{id:0,snow:0xff00}],255,true],
+    [[{id:1,snow:0xfe00},{id:0,snow:0xff00}],255,false],
+  ]) {
+    const raw = {device:{extruder:{state:0,info}}, ams:{tray_now:"254",ams:[{id:"0",tray:[tray("0")]}]},vir_slot:both ? [tray("254"),tray("255")] : [tray("255")]};
+    const opts = {binary:"Bambu Studio/bambu-studio.exe", profiles:"Bambu Studio/resources/profiles", bambuModel:"h2d",
+      status:{connected:true,model:"H2D",status:"IDLE",raw},extraFiles:{"Generic PLA @BBL H2D.json":{name:"Generic PLA @BBL H2D",filament_id:"GFL99"}}};
+    const {inventory}=await inventoryFixture(t,opts);
+    assert.equal(inventory.current_slot,current);
+    const {inventory:proposal}=await inventoryFixture(t,{...opts,tool:"counterpart_propose_filaments",args:{filaments:[],single:{}}});
+    if (current === 255 && both) {
+      assert.equal(proposal.problems[0].code, "choose-external", "both external holders still need a choice");
+      assert.equal(proposal.single.selectedSlot, undefined);
+      continue;
+    }
+    assert.equal(proposal.single.reason === "current", current !== null, proposal.single.note);
+    assert.equal(proposal.single.selectedSlot,current ?? 0,proposal.single.note);
+  }
+});
+
 test("an RFID reread keeps the tray visible without recommending the previous spool", async t => {
   const ams={tray_now:"0", tray_reading_bits:"1", tray_exist_bits:"1", ams:[{id:"0",tray:[
     {id:"0", state:11, tray_info_idx:"GFL99", tray_type:"PLA", tray_color:"000000FF", tag_uid:"0123456789AB"}

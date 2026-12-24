@@ -11,8 +11,7 @@
  */
 import fs from "node:fs";
 import { h3cTrayIndex, h3cTrayLabel, isH3cExternal } from "../ams-rack.js";
-import { activeRackTray } from "./extruders.js";
-import { usesAms3h } from "../counterpart/active-filament.js";
+import { activeFeed, usesAms3h } from "../counterpart/active-filament.js";
 import { trayIdNumber, trayPresent } from "../counterpart/tray-presence.js";
 import { isDualNozzleModel, normalizeModel } from "../safety/limits.js";
 import path from "node:path";
@@ -504,7 +503,8 @@ export function normalizePrinterFilamentInventory(
   const rawAms = status?.raw?.ams || status?.ams || {};
   const raw = status?.raw ?? status ?? {};
   const rack = usesAms3h(raw, status?.model ?? bambuModel);
-  const trayNow = rack ? activeRackTray(raw) ?? null : parseIntegerOrNull(rawAms?.tray_now);
+  const active = activeFeed({ ...(raw), ams: rawAms }, status?.model ?? bambuModel);
+  const trayNow = active?.slot ?? null;
   const trays: PrinterFilamentTray[] = [];
   const resolved = resolvedProfiles(source);
   // Monitor support includes locations and identities, with no slicing recommendation.
@@ -542,9 +542,8 @@ export function normalizePrinterFilamentInventory(
   ));
   const emptySlots = trays.filter((tray) => !tray.loaded).length;
   const resolvedProfileSlots = loadedTrays.filter((tray) => tray.resolved_profile_path).length;
-  const rackExternal = rack && trayNow !== null && isH3cExternal(trayNow);
-  const currentSlot = trayNow !== null && ((trayNow >= 0 && trayNow < 254) || rackExternal) ? trayNow : null;
-  const currentSource = rackExternal || trayNow === 254 ? "external" : currentSlot !== null ? "ams" : null;
+  const currentSlot = active?.external && !active.dual && !active.rack ? null : trayNow;
+  const currentSource = !active ? null : active.external ? "external" : "ams";
 
   return {
     current_slot: currentSlot,

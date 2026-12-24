@@ -155,6 +155,9 @@ test('manual non-RFID spool declaration is allowed but reported material contrad
   assert.doesNotThrow(() => check(fresh({ams:{ams:[{id:'0',tray:[{id:'0'}]}]}}),req({useAMS:true,amsMapping:[0]})));
   assert.throws(() => check(fresh({vt_tray:{id:'254',tray_type:'PETG'}})), /material/i);
   assert.throws(() => check(fresh(),req({materials:[]})), /material/i);
+  const reread = structuredClone(ams);
+  reread.ams[0].tray[0].tag_uid = '0102030405060708';
+  assert.throws(() => check(fresh({ams:{...reread,tray_reading_bits:'0',tray_read_done_bits:'0'}}),req({useAMS:true,amsMapping:[0]})), /still reading AMS slot 0/);
   assert.throws(() => check(fresh({ams:{...ams,tray_reading_bits:'1'}}),req({useAMS:true,amsMapping:[0]})), /still reading AMS slot 0/);
   assert.doesNotThrow(() => check(fresh({ams:{...ams,tray_reading_bits:'2'}}),req({useAMS:true,amsMapping:[0]})));
   assert.throws(() => check(fresh({ams:{...ams,tray_exist_bits:'2'}}),req({useAMS:true,amsMapping:[0]})), /empty|present|slot/i);
