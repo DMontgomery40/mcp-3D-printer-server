@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.103] – 2026-12-24
+
+- Add verified Bambu Lab Technical Data Sheet elastomer and TPU guidance to `fdm_flexures` (TPU 85A, TPU 90A, TPU 95A HF, and Shore 68D TPU for AMS densities, tensile and impact properties, multi-shore polyurethane thermal fusion vs. mechanical interlocks against rigid polymers, overhang/bridging rules, and drying).
+- Clarify H3C toolchanger TPU routing across `fdm_multicolor`, `fdm_flexures`, and `fdm_slicing` so 1.75 mm TPU (both TPU for AMS and soft 85A/90A/95A) is treated as directly feedable across the 9-dock AMS-3H rack for multi-shore printing while TPU285 (`HT**`) docks remain dedicated to 2.85 mm external TPU spools.
+- Update `fdm_design` (`FDM_CORE`) and `fdm_multicolor` to direct designs to select the right filament from either `printer.loaded` or the Filament Library (`sparesOnHand`) and note which spare spool to load when it is not currently loaded.
+- Expand `src/cad/purpose.py` density resolution to recognize exact TPU Shore grades (`TPU 75A`, `TPU 85A`, `TPU 90A`, `TPU 95A` / `TPU 95A HF`, `TPU for AMS` / `TPU 68D`) across whitespace and hyphen spellings while preserving `material_declared`.
+- Validation uses offline unit and stdio MCP regressions covering `cad-purpose`, `design-guidance`, and `counterpart-design-context`; no physical print was run.
+
 ## [1.2.102] – 2026-12-24
 
 - Add `counterpart_filament_presets` to list installed Bambu Studio, OrcaSlicer, and PrusaSlicer system and user filament presets with flattened, editable temperature, flow, volumetric speed, cooling, retraction, drying, and opacity defaults, and advertise `capabilities.filamentPresets` and `capabilities.customFilaments` in `counterpart_printer_info`.

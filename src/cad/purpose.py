@@ -16,7 +16,47 @@ import numpy as np
 
 KINDS = ('tape', 'rests', 'screw', 'clamp', 'hook', 'other')
 G = 9.81
-DENSITY = {'pla': 1.24, 'petg': 1.27, 'abs': 1.04, 'asa': 1.07, 'tpu': 1.21, 'pc': 1.20, 'pa': 1.14, 'nylon': 1.14}
+DENSITY = {
+    'pla': 1.24,
+    'petg': 1.27,
+    'abs': 1.04,
+    'asa': 1.07,
+    'tpu': 1.21,
+    'tpu 75a': 1.17,
+    'tpu75a': 1.17,
+    'tpu 85a': 1.18,
+    'tpu85a': 1.18,
+    'tpu 90a': 1.19,
+    'tpu90a': 1.19,
+    'tpu 95a': 1.22,
+    'tpu 95a hf': 1.22,
+    'tpu95a': 1.22,
+    'tpu95ahf': 1.22,
+    'tpu for ams': 1.26,
+    'tpu ams': 1.26,
+    'tpu 68d': 1.26,
+    'tpu68d': 1.26,
+    'pc': 1.20,
+    'pa': 1.14,
+    'nylon': 1.14,
+}
+
+
+def _material_density(material):
+    """Resolve filament density (g/cm^3), normalizing whitespace/hyphens and matching exact TPU Shore grades."""
+    norm = re.sub(r'[\s\-_]+', ' ', material.strip().lower()).strip()
+    if norm in DENSITY:
+        return DENSITY[norm]
+    compact = norm.replace(' ', '')
+    if compact in DENSITY:
+        return DENSITY[compact]
+    if 'tpu' in norm:
+        for key in ('tpu for ams', 'tpu ams', 'tpu 68d', 'tpu68d', 'tpu 95a hf', 'tpu 95a', 'tpu95a', 'tpu 90a', 'tpu90a', 'tpu 85a', 'tpu85a', 'tpu 75a', 'tpu75a'):
+            if key in norm or key.replace(' ', '') in compact:
+                return DENSITY[key]
+        return DENSITY['tpu']
+    first = norm.split()[0] if norm else ''
+    return DENSITY.get(first, DENSITY['pla'])
 # The product classes a purpose's words put it in, and what each class requires whatever the designer lists.
 HOLDER = re.compile(r'\b(holders?|hooks?|hangers?|stands?|docks?|mounts?|racks?|shel(f|ves)|brackets?|cradles?|caddy|caddies|organi[sz]ers?|holsters?)\b', re.I)
 VEHICLE = re.compile(r'\b(cars?|trucks?|vans?|dash|dashboard|vents?|windshield|windscreen|vehicles?|bikes?|bicycles?|handlebars?|scooters?|motorcycles?|strollers?|boats?)\b', re.I)
@@ -117,7 +157,7 @@ def compile_purpose(p):
                user=list(map(float, user)) if good_point else None, faces=faces if isinstance(faces, dict) else None,
                within_deg=within,
                reach_mm=p.get('reach_mm'), jolt_g=jolt, press_n=press,
-               density=DENSITY.get(material, DENSITY.get(material.split()[0], DENSITY['pla'])), material=material, material_declared=material_declared,
+               density=_material_density(material), material=material, material_declared=material_declared,
                environment='vehicle' if 'vehicle' in classes else 'indoor')
     return out
 
