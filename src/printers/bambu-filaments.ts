@@ -19,7 +19,7 @@ import path from "node:path";
 import { detectProfilesRoot } from "../slicer/profile-flatten.js";
 import type { FilamentSlot } from "../counterpart/contract.js";
 import { bambuTrayLabel, loadColourNames, type ColourNames } from "../counterpart/filaments.js";
-import { spoolIdentity } from "../counterpart/spool-identity.js";
+import { inventorySpool, spoolIdentity } from "../counterpart/spool-identity.js";
 
 export const FILAMENT_MODEL_CODES: Record<string, string> = {
   p1s: "P1S",
@@ -449,6 +449,9 @@ function trayEntry(
   bambuModel?: string,
   nozzleDiameter?: string
 ): PrinterFilamentTray {
+  const observation = {serial:ids.serial, ams:ids.ams, unit:ids.amsId, local:ids.trayId, slot:ids.slot, external:ids.external};
+  const identity = spoolIdentity(tray, observation, profiles.names);
+  tray = inventorySpool(tray, observation);
   const trayInfoIdx = typeof tray?.tray_info_idx === "string" ? tray.tray_info_idx : null;
   const profileResolution = trayInfoIdx
     ? resolveFilamentProfileCandidates(trayInfoIdx, profiles.index, bambuModel, nozzleDiameter)
@@ -459,7 +462,6 @@ function trayEntry(
     profileResolution.resolution === "generic" ? "low" :
     "none";
   const trayType = typeof tray?.tray_type === "string" ? tray.tray_type : null;
-  const identity = spoolIdentity(tray, {serial:ids.serial, ams:ids.ams, unit:ids.amsId, local:ids.trayId, slot:ids.slot, external:ids.external}, profiles.names);
   const traySubBrands = typeof tray?.tray_sub_brands === "string" ? tray.tray_sub_brands : null;
   const trayColor = typeof tray?.tray_color === "string" ? tray.tray_color : null;
   const displayParts = [

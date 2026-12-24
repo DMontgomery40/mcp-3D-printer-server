@@ -162,6 +162,23 @@ test("Bambu filament inventory reports both external spools of a dual-nozzle pri
   assert.deepEqual(inventory.slots.map(slot => slot.label), ["A1", "Right external"], "255 feeds the right nozzle");
 });
 
+test("an RFID reread keeps the tray visible without recommending the previous spool", async t => {
+  const ams={tray_now:"0", tray_reading_bits:"1", tray_exist_bits:"1", ams:[{id:"0",tray:[
+    {id:"0", state:11, tray_info_idx:"GFL99", tray_type:"PLA", tray_color:"000000FF", tag_uid:"0123456789AB"}
+  ]}]};
+  const opts={binary:"Bambu Studio/bambu-studio.exe",profiles:"Bambu Studio/resources/profiles",
+    status:{connected:true,model:"P1S",status:"IDLE",ams,raw:{ams}}};
+  const {inventory}=await inventoryFixture(t,opts);
+  assert.equal(inventory.recommended,null);
+  assert.equal(inventory.trays[0].loaded,false);
+  assert.equal(inventory.trays[0].tray_color,null);
+  const {inventory:proposal}=await inventoryFixture(t,{...opts,tool:"counterpart_propose_filaments",args:{filaments:[],single:{slot:0}}});
+  assert.deepEqual(proposal.trays,[]);
+  assert.equal(proposal.unavailable?.[0]?.label, "A1");
+  assert.equal(proposal.unavailable[0].colour,undefined);
+  assert.equal(proposal.unavailable[0].name,undefined);
+});
+
 test("counterpart_propose_filaments: Bambu spools with Studio's colour names, the AMS and the external spool as separate feeds", async t => {
   const status = {
     connected: true, model: "P1S", status: "IDLE",
@@ -179,7 +196,7 @@ test("counterpart_propose_filaments: Bambu spools with Studio's colour names, th
     [[0, "A1", "Black PLA", "ams"], [1, "A2", "Sunflower Yellow PLA", "ams"], [254, "External", "PLA", "external"]]);
   assert.ok(proposal.trays.every(tray => tray.sliceable && tray.profile), "each spool carries the profile slice_stl takes");
   assert.deepEqual(proposal.proposal.map(row => [row.slot, row.verdict]), [[0, "same-colour"], [1, "closest"]]);
-  assert.equal(proposal.proposal[1].note, "White is loaded on External, but one print feeds from one source. Closest here: A2 Sunflower Yellow PLA.");
+  assert.equal(proposal.proposal[1].note, "PLA is loaded on External, but one print feeds from one source. Closest here: A2 Sunflower Yellow PLA.");
   assert.deepEqual(proposal.mapping, [{ index: 1, slot: 0 }, { index: 2, slot: 1 }]);
 });
 

@@ -101,10 +101,17 @@ test("another server process reads the name after a restart, and forgets it for 
 
 test("any change to what the slot reports forgets the name for good", async () => {
   const { nozzle_temp_max: _max, ...noMax } = NEW;
+  const original = await named();
+  for (const part of [noMax, {remain: 87}]) {
+    const update = {ams:{...amsReport(part), tray_now:"2"}};
+    observeSpoolReport(original, update);
+    assert.equal(activeSpool(update, "P1S", original)?.name, undefined);
+    assert.equal(nameOf(original), NAME, "an inconclusive update hides the name only for that report");
+  }
   const changes = {
     product: { ...NEW, tray_info_idx: "GFL99" }, type: { ...NEW, tray_type: "PETG" }, colour: { ...NEW, tray_color: "808081FF" },
     alpha: { ...NEW, tray_color: "80808080" }, "dropped alpha": { ...NEW, tray_color: "808080" }, temperature: { ...NEW, nozzle_temp_max: "240" },
-    "missing field": noMax, emptied: {}, "RFID tag": { ...NEW, tag_uid: "5A3B00C100000100" }, "tray UUID": { ...NEW, tray_uuid: "0".repeat(31) + "1" },
+    emptied: {}, "RFID tag": { ...NEW, tag_uid: "5A3B00C100000100" }, "tray UUID": { ...NEW, tray_uuid: "0".repeat(31) + "1" },
   };
   for (const [change, fields] of Object.entries(changes)) {
     const serial = await named();

@@ -78,6 +78,12 @@ export type SpoolObservation = {
 export type SpoolIdentity = { name: string; nameSource: "manual" | "rfid" };
 type Tray = Record<string, any>;
 
+/** A tray being read can still carry every detail of the old spool, including its profile. */
+export function inventorySpool(tray: Tray | undefined, {ams, unit, local, external}: SpoolObservation): Tray | undefined {
+  if (external || !trayReading(ams, unit, local, hasSpoolTag(tray))) return tray;
+  return undefined;
+}
+
 /** Report only the identity associated with this physical spool. Never resolve a manual spool by colour. */
 export function spoolIdentity(tray: Tray | undefined, observation: SpoolObservation, names: ColourNames): SpoolIdentity | undefined {
   const { serial, ams, unit, local, slot, external } = observation;

@@ -155,6 +155,8 @@ test('manual non-RFID spool declaration is allowed but reported material contrad
   assert.doesNotThrow(() => check(fresh({ams:{ams:[{id:'0',tray:[{id:'0'}]}]}}),req({useAMS:true,amsMapping:[0]})));
   assert.throws(() => check(fresh({vt_tray:{id:'254',tray_type:'PETG'}})), /material/i);
   assert.throws(() => check(fresh(),req({materials:[]})), /material/i);
+  assert.throws(() => check(fresh({ams:{...ams,tray_reading_bits:'1'}}),req({useAMS:true,amsMapping:[0]})), /still reading AMS slot 0/);
+  assert.doesNotThrow(() => check(fresh({ams:{...ams,tray_reading_bits:'2'}}),req({useAMS:true,amsMapping:[0]})));
   assert.throws(() => check(fresh({ams:{...ams,tray_exist_bits:'2'}}),req({useAMS:true,amsMapping:[0]})), /empty|present|slot/i);
 });
 test('reported spool temperature ranges constrain results and malformed ranges reject', () => {

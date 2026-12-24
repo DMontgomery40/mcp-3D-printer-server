@@ -119,6 +119,11 @@ export function manualSpoolName(serial: string | undefined, slot: number, tray: 
   if (!record) return undefined;
   const { spool } = record;
   if (spool && tray && present !== false && !hasSpoolTag(tray) && IDENTITY_FIELDS.every(field => sameField(tray, field, spool.identity))) return spool.name;
+  // A delta can contain only a remaining percentage, or part of the identity. Withhold the name until
+  // complete evidence returns. Only contradictory values, clear, or confirmed removal invalidate it.
+  if (spool && tray && present !== false && !hasSpoolTag(tray)
+      && Object.keys(tray).some(key => key !== "id" && key !== "state")
+      && IDENTITY_FIELDS.every(field => tray[field[0]] === undefined || sameField(tray, field, spool.identity))) return;
   // While a declaration is under way the slot still reports its old filament. Only an empty slot ends it early.
   if ((spool || present === false) && !predates(tray && seenAt.get(tray), record)) forget(record);
   return undefined;

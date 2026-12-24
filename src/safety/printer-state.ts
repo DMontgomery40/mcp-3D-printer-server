@@ -1,4 +1,5 @@
 import { assertNotStatusOnly, statusOnlyModel, statusOnlyModelFromSerial } from "./status-only-models.js";
+import { trayReading } from "../counterpart/tray-presence.js";
 import { PrinterRefusal } from "../refusal.js";
 import { HIDDEN_HMS } from "./hidden-hms.js";
 import type { BambuClient } from "bambu-node";
@@ -449,6 +450,8 @@ function mappedTray(raw: Record<string,any>, index: number): Record<string,any> 
     catch { throw new Error("AMS slot presence report is malformed."); }
     if (!present) throw new Error(`AMS mapped slot ${index} is reported empty.`);
   }
+  if (raw.ams?.tray_reading_bits !== undefined && trayReading(raw.ams, unit, slot, false))
+    throw new Error(`The printer is still reading AMS slot ${index}. Refresh its filament before printing.`);
   return tray;
 }
 

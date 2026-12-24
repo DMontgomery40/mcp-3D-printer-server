@@ -52,5 +52,10 @@ test("a missing, duplicate, vacant or still-reading tray cannot show a previous 
   const dual={device:{extruder:{state:0,info:[{id:0,snow:0xff00},{id:1,snow:0xfe00}]}},
     vir_slot:[{id:"254",tray_type:"TPU",tray_color:"00FF00FF"}],vt_tray:tagged};
   assert.deepEqual(activeSpool(dual,"h2d"),{slot:"255"});
+  const partial={ams:{tray_now:"254"},vir_slot:[{...tagged,id:"254"}]};
+  for (const extruder of [{state:0,info:[{id:1,snow:0xfe00}]}, {info:[{id:0,snow:0xfe00}]},
+      {state:0,info:[{id:0,snow:0xfe00},{id:0,snow:0xff00}]}]) {
+    assert.equal(activeSpool({...partial,device:{extruder}},"h2d",undefined,names),undefined);
+  }
   assert.deepEqual(activeSpool({ams:{tray_now:"254"},vt_tray:{tray_type:"",tray_color:"FFFFFF00"}},"p1s"),{slot:"ext"});
 });
