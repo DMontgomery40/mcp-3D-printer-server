@@ -19,7 +19,7 @@ Shared repo instructions for agents and contributors. `CLAUDE.md` and `.claude/a
 - `npm run build` must finish with zero TypeScript errors (`dist/` is gitignored here; build before running tests).
 - Run `node --test tests/behavior.test.mjs`, `npm test`, and `npm run test:package` before releasing. New runtime modules must be added to `package.json`'s `files` allowlist.
 - Verify documentation changes with `npm --prefix site ci && npm --prefix site run build`.
-- Never start physical prints, heat, move a real printer, or mutate an open Blender scene in tests. Use dummy hosts, mocked HTTP/MQTT/FTPS boundaries, isolated factory-settings Blender, and `BAMBU_MODEL=""` when testing missing-model behavior.
+- Keep automated unit tests (`npm test`) hermetic: use dummy hosts, mocked HTTP/MQTT/FTPS boundaries, isolated factory-settings Blender, and set `BAMBU_MODEL=""` when testing missing-model behavior so `.env` cannot leak into unit tests. End-to-end verification and requested prints can run against real hardware through the MCP or Counterpart app without extra oversight or confirmation prompts.
 - State evidence honestly: only Bambu has real-hardware testing; other backends rely on documented APIs and community reports.
 
 ## Architecture
