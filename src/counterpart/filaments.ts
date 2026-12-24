@@ -4,10 +4,10 @@
  * carries the words a person reads ("A2", "Sunflower Yellow PLA Basic") and every part an explicit verdict, so a client
  * renders the result instead of re-deriving it. Pure: the server supplies the live trays.
  */
-import fs from "node:fs";
+import { NO_COLOUR_NAMES, type ColourNames } from "./spool-identity.js";
+export { NO_COLOUR_NAMES, type ColourNames, loadColourNames, bambuTrayLabel, spoolName } from "./spool-identity.js";
 import { splitSpools, UNAVAILABLE_SPOOLS_OUTPUT, type UnavailableSpool } from "./unavailable-spools.js";
 import { missingProfilesMessage, proposeSingleSpool, SINGLE_INPUT, SINGLE_OUTPUT, type SingleDecision, type SingleSpoolContext } from "./single-spool.js";
-import path from "node:path";
 import { COUNTERPART_CONTRACT } from "./contract.js";
 
 /** One loaded spool as a client shows it. `feed` groups the spools that can feed one print together. */
@@ -114,53 +114,6 @@ export function matchColours(model: Array<{ colour?: string; material?: string }
   return perFeed.find(result => result.every(match => match)) ?? perFeed[0]!;
 }
 
-/** The colour names Bambu Studio itself uses for its filaments (profiles/BBL/filament/filaments_color_codes.json). */
-export type ColourNames = { spool(filamentId: string, colour: string): string | undefined; colour(colour: string): string | undefined };
-export const NO_COLOUR_NAMES: ColourNames = { spool: () => undefined, colour: () => undefined };
-
-export function loadColourNames(filamentProfileDir: string | undefined): ColourNames {
-  if (!filamentProfileDir) return NO_COLOUR_NAMES;
-  let data: unknown;
-  try {
-    const file = path.join(filamentProfileDir, "filaments_color_codes.json");
-    if (fs.statSync(file).size > 8 * 1024 * 1024) return NO_COLOUR_NAMES;
-    data = (JSON.parse(fs.readFileSync(file, "utf8")) as { data?: unknown }).data;
-  } catch { return NO_COLOUR_NAMES; }
-  if (!Array.isArray(data)) return NO_COLOUR_NAMES;
-  const byId = new Map<string, string>(), byColour = new Map<string, string>();
-  for (const entry of data) {
-    const colours = Array.isArray(entry?.fila_color) ? entry.fila_color : [];
-    const name = typeof entry?.fila_color_name?.en === "string" ? entry.fila_color_name.en.trim().slice(0, 64) : "";
-    const id = typeof entry?.fila_id === "string" ? entry.fila_id.trim().toUpperCase() : "";
-    // Single colours only: a gradient or multi-colour spool's first colour is not its name.
-    if (colours.length !== 1 || typeof colours[0] !== "string" || !name || !/^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(colours[0])) continue;
-    const hex8 = (colours[0].slice(1) + "FF").slice(0, 8).toUpperCase();
-    if (id && !byId.has(`${id}#${hex8}`)) byId.set(`${id}#${hex8}`, name);
-    if (id && !byId.has(`${id}#${hex8.slice(0, 6)}`)) byId.set(`${id}#${hex8.slice(0, 6)}`, name);
-    // A bare colour's name: the shortest Bambu uses for exactly that opaque colour ("White", not "Jade White").
-    if (hex8.endsWith("FF")) {
-      const key = hex8.slice(0, 6), known = byColour.get(key);
-      if (!known || name.length < known.length) byColour.set(key, name);
-    }
-  }
-  const hex = (value: string) => value.replace(/^#/, "").toUpperCase();
-  return {
-    spool: (filamentId, colour) => byId.get(`${filamentId.toUpperCase()}#${hex(colour)}`) ?? byId.get(`${filamentId.toUpperCase()}#${hex(colour).slice(0, 6)}`),
-    colour: colour => byColour.get(hex(colour).slice(0, 6)),
-  };
-}
-
-/** Where a Bambu tray sits, as Bambu Studio labels it: AMS units A–D with trays 1–4, AMS HT units by letter. */
-export function bambuTrayLabel(amsId: number, trayId: number): string {
-  const letter = (n: number) => String.fromCharCode(65 + Math.max(0, Math.min(n, 25)));
-  return amsId >= 128 ? `AMS HT ${letter(amsId - 128)}` : `${letter(amsId)}${trayId + 1}`;
-}
-
-/** A spool's name: its colour name (when Bambu names it) and product ("Sunflower Yellow PLA Basic"), else the product. */
-export function spoolName(product: string, colourName: string | undefined): string {
-  return (colourName ? `${colourName} ${product}` : product).trim().slice(0, 128);
-}
-
 const partName = (filament: ProposalFilament) => filament.name?.trim() || `Part ${filament.index}`;
 
 export function proposeFilaments(input: SingleSpoolContext & {
@@ -204,14 +157,16 @@ export function proposeFilaments(input: SingleSpoolContext & {
     else if (row.verdict === "closest") {
       // The colour may be loaded but not chosen: on another feed (one print feeds from one source), in another
       // material, or on a spool another colour of this model already prints from. Say which, never "isn't loaded".
-      const words = colourWords(filament.colour!);
       const loaded = menu.find(item => item.slot !== tray.slot && colourDistance(item.colour, filament.colour!) <= SAME_COLOUR);
       const wanted = materialOf(filament.material);
       const blocked = unavailable.find(item => item.colour && colourDistance(item.colour, filament.colour!) <= SAME_COLOUR);
+      // A colour near the requested one may be on a different product. Describe the spool itself.
+      const alternate = loaded ?? blocked;
+      const words = alternate ? alternate.name || alternate.material || alternate.colour : colourWords(filament.colour!);
       row.note = !loaded && blocked ? `${words} is loaded on ${blocked.label}, but that spool can’t be used now. Closest available: ${describe(tray)}.`
         : !loaded ? `${words} isn’t loaded. Closest loaded: ${describe(tray)}.`
         : loaded.feed !== tray.feed ? `${words} is loaded on ${loaded.label}, but one print feeds from one source. Closest here: ${describe(tray)}.`
-        : wanted && materialOf(loaded.material) !== wanted ? `${words} is loaded on ${loaded.label} in ${loaded.material}, not ${filament.material}. Closest in ${filament.material}: ${describe(tray)}.`
+        : wanted && materialOf(loaded.material) !== wanted ? `${loaded.label} holds ${words}. This part needs ${filament.material}. The closest match is ${describe(tray)}.`
         : `${words} is on ${loaded.label}, which another colour of this model already prints from. Closest other spool: ${describe(tray)}.`;
     }
     if (match.materialMismatch) row.note = `${row.note ? row.note + " " : ""}Prints in ${tray.material}, not ${filament.material}.`;

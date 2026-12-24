@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.101] – 2026-12-24
+
+- Show the active spool’s Studio location and, when confirmed, its RFID catalogue name or the name entered with `set_ams_slot`. Match product and opacity, keep manual names off the printer, and discard them on observed spool changes.
+- Use AMS-3H locations and tray IDs for H3C progress and inventory. H3C support in this server remains read-only.
+- Keep plate names and filament materials in generated 3MF projects.
+- Use a compatible fill pattern when slicing at 100% density.
+
 ## [1.2.100] – 2026-12-23
 
 - Update Axios to 1.23.0 to address [GHSA-26pv-57r2-4g6r](https://github.com/advisories/GHSA-26pv-57r2-4g6r).

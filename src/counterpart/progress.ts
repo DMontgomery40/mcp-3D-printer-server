@@ -5,7 +5,9 @@
  * against a running instance (see CHANGELOG evidence notes).
  */
 import { hmsCode, isHiddenNotice, mqttSignatureRequired } from "../safety/printer-state.js";
-import { activeExtruder, packedTemperature, unsigned32 } from "../printers/extruders.js";
+import { activeSpool } from "./active-filament.js";
+import type { ColourNames } from "./spool-identity.js";
+import { activeExtruder, packedTemperature } from "../printers/extruders.js";
 import {
   type CounterpartJob,
   type CounterpartProblem,
@@ -415,6 +417,7 @@ export function mapBambu(raw: any, observedAt: string, options: {
   connected: boolean;
   model?: string;
   serial?: string;
+  names?: ColourNames;
   connectionMode?: string;
   platform?: NodeJS.Platform;
   messageFor?: (kind: "hms" | "error", code: string) => string | undefined;
@@ -459,17 +462,7 @@ export function mapBambu(raw: any, observedAt: string, options: {
   // (Bambu Studio DevExtruderSystem.cpp ParseV2_0); older reports use nozzle_temper and tray_now.
   const active = activeExtruder(raw);
   const nozzle = packedTemperature(active?.temp) ?? heaterReading(raw.nozzle_temper, raw.nozzle_target_temper);
-  let activeFilament: CounterpartProgress["activeFilament"];
-  const dualNozzle = Array.isArray(raw.device?.extruder?.info) && raw.device.extruder.info.length > 1;
-  if (active) {
-    const snow = unsigned32(active.snow);
-    if (snow !== undefined && snow !== 0xffff) activeFilament = bambuSpool(raw, snow >>> 8, snow & 0xff, dualNozzle);
-  } else {
-    const trayNow = finiteNumber(raw.ams?.tray_now);
-    if (trayNow === 254) activeFilament = bambuSpool(raw, 254, 0, dualNozzle);
-    else if (trayNow !== undefined && trayNow >= 0x80 && trayNow <= 0x87) activeFilament = bambuSpool(raw, trayNow, trayNow & 3, dualNozzle);
-    else if (trayNow !== undefined && trayNow !== 255) activeFilament = bambuSpool(raw, Math.floor(trayNow / 4), trayNow % 4, dualNozzle);
-  }
+  const activeFilament = activeSpool(raw, model, options.serial, options.names);
   return progressResult(observedAt, state, {
     job: job(state, {
       // subtask_name is the project name; a raw G-code print reports only its file path.
@@ -490,29 +483,4 @@ export function mapBambu(raw: any, observedAt: string, options: {
     problems,
     printAdvisory: bambuPrintAdvisory(raw, options),
   });
-}
-
-/**
- * The spool feeding the nozzle. External spools are 254/255: "ext" on a single
- * nozzle, "254" (left) or "255" (right) from vir_slot on dual-nozzle printers.
- * AMS-HT units are ids 0x80-0x87 with one tray; other AMS slots are ams_id*4+tray.
- */
-function bambuSpool(raw: any, amsId: number, trayIndex: number, dualNozzle: boolean): CounterpartProgress["activeFilament"] {
-  if (amsId === 254 || amsId === 255) {
-    if (!dualNozzle) return bambuTray(raw.vt_tray ?? (Array.isArray(raw.vir_slot) ? raw.vir_slot[0] : undefined), "ext");
-    const virtual = Array.isArray(raw.vir_slot) ? raw.vir_slot.find((entry: any) => finiteNumber(entry?.id) === amsId) : undefined;
-    return bambuTray(virtual, String(amsId));
-  }
-  const unit = Array.isArray(raw.ams?.ams) ? raw.ams.ams.find((entry: any) => finiteNumber(entry?.id) === amsId) : undefined;
-  const trays: any[] = Array.isArray(unit?.tray) ? unit.tray : [];
-  if (amsId >= 0x80 && amsId <= 0x87) {
-    const tray = trays.find((entry) => finiteNumber(entry?.id) === (trayIndex & 3)) ?? (trays.length === 1 ? trays[0] : undefined);
-    return bambuTray(tray, String(amsId));
-  }
-  return bambuTray(trays.find((entry) => finiteNumber(entry?.id) === trayIndex), String(amsId * 4 + trayIndex));
-}
-
-function bambuTray(tray: any, slot: string): CounterpartProgress["activeFilament"] {
-  const colour = typeof tray?.tray_color === "string" && /^[0-9a-f]{6}/i.test(tray.tray_color) ? `#${tray.tray_color.slice(0, 6).toUpperCase()}` : undefined;
-  return { slot, material: nonEmptyText(tray?.tray_type), color: colour };
 }

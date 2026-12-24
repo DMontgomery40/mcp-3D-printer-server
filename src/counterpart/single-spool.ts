@@ -1,4 +1,4 @@
-import { trayIdNumber } from "./tray-presence.js";
+import { amsTraySlot, reportedAt, trayIdNumber } from "./tray-presence.js";
 /** One unsliced model with one material. The full identity of a choice travels back in
  * chosen[0]. A slot by itself is useful for a new request, never proof of a prior spool. */
 import { isDualNozzleModel, normalizeModel } from "../safety/limits.js";
@@ -188,7 +188,7 @@ export function checkedSpoolModel(status: {model?: string; raw?: any; ams?: any}
   // Check before filtering empty trays. A second, empty entry at the same
   // address also makes the subsequent fresh print-time lookup ambiguous.
   if (Array.isArray(external)) {
-    const ids = external.map(slot => Number(slot?.id)).filter(id => id === 254 || id === 255);
+    const ids = external.map(slot => trayIdNumber(slot?.id)).filter(id => id === 254 || id === 255);
     if (new Set(ids).size !== ids.length)
       throw new Error("The printer reported an ambiguous external spool. Check the loaded spools before choosing.");
   }
@@ -198,13 +198,9 @@ export function checkedSpoolModel(status: {model?: string; raw?: any; ams?: any}
     for (const tray of unit.tray) {
       // A presence sensor can promote a tray even when its state is zero. Validate the raw address first.
       if (!tray?.tray_info_idx && !tray?.tray_type) continue;
-      const unitId = Number(unit.id), trayId = Number(tray.id);
-      // Four ordinary units each own four slots (0–15). A single-tray
-      // AMS-HT uses its own unit id as the mapping value.
-      if (trayIdNumber(unit.id) === undefined || trayIdNumber(tray.id) === undefined || trayId > 3 ||
-          units.some(other => other !== unit && Number(other?.id) === unitId) ||
-          unit.tray.some((other: any) => other !== tray && Number(other?.id) === trayId) ||
-          !(unitId <= 3 || (unitId >= 128 && unitId < 254 && trayId === 0))) {
+      const unitId = trayIdNumber(unit.id), trayId = trayIdNumber(tray.id);
+      if (unitId === undefined || trayId === undefined || amsTraySlot(unitId, trayId, false) === undefined ||
+          !reportedAt(units, unitId) || !reportedAt(unit.tray, trayId)) {
         throw new Error("The printer reported an ambiguous AMS slot. Check the loaded spools before choosing.");
       }
     }

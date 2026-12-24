@@ -130,12 +130,14 @@ from build123d import Box, Cylinder, Pos
 P = {"size": 20.0, "inlay": 1.0}
 
 def build():
-    project = project_3mf()
+    project = project_3mf(plate_names=["Coaster", "Cube"], materials=["PC", "PC", "TPU"])
     project.add_part(Pos(0, 0, 1.5) * Box(P["size"], P["size"], 3), name="Tile", filament=1, object="Coaster")
     project.add_part(Pos(0, 0, 3 + P["inlay"] / 2) * Cylinder(4, P["inlay"]), name="Dot", filament=2, object="Coaster")
     project.add_part(Pos(30, 0, 5) * Box(10, 10, 10), name="Cube", filament=3, plate=2)
     return project
 ```
+
+For a new project, `plate_names` and `materials` are optional. If supplied, use one single-line name per plate (up to 200 characters) and one material per filament index (up to 64 characters), both in numeric order starting at 1. The material names describe the design. The print dialog still chooses the actual spools and profiles.
 
 Parts that share `object=` are one object (an assembly, one part per filament, printed as one piece); a part without it is its own object. Each plate's objects keep their relative positions, centred on that plate with their lowest point on the bed, and plates are laid out as Bambu Studio lays them out for the configured printer's bed (256 mm without one). A one-plate project is written exactly as `counterpart_make_3mf` writes one. In solid mode every part is a build123d shape and the STEP holds one body per object, its parts fused, so the body checks measure objects against each other and an inlay is not reported as fused into its own tile. Objects on different plates are checked where `build()` drew them, so draw them apart. With trimesh parts use `mode: "mesh"`.
 

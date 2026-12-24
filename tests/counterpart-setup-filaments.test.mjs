@@ -113,7 +113,7 @@ test("a loaded spool this request can't use is listed with a reason, never offer
     const answer = propose(spool);
     assert.deepEqual(answer.trays.map(item => item.slot), [0, 1]);
     assert.deepEqual(answer.unavailable, [row(reason)], "identity and reason only: no profile, no nozzle");
-    assert.equal(answer.proposal[1].note, "White is loaded on A3, but that spool can’t be used now. Closest available: A2 Sunflower Yellow PLA Basic.");
+    assert.equal(answer.proposal[1].note, "White PLA Basic is loaded on A3, but that spool can’t be used now. Closest available: A2 Sunflower Yellow PLA Basic.");
     assert.deepEqual(answer.mapping, [{ index: 1, slot: 0 }, { index: 2, slot: 1 }, { index: 3, slot: 1 }]);
     const explicit = propose(spool, { chosen: [{ index: 1, slot: 0 }, { index: 2, slot: 2 }] });
     assert.deepEqual(explicit.problems.map(problem => [problem.code, problem.index]), [[code, 2]]);
@@ -151,7 +151,7 @@ test("spool words: Bambu Studio's colour names, tray labels as Studio prints the
     assert.equal(loaded.spool("GFA00", "FEC600"), "Sunflower Yellow");
     assert.equal(loaded.spool("gfa00", "#fec600ff"), "Sunflower Yellow");
     assert.equal(loaded.spool("GFG01", "77EDD780"), "Translucent Teal");
-    assert.equal(loaded.colour("#FFFFFF"), "White", "the shortest name for exactly that colour");
+    assert.equal(loaded.colour("#FFFFFF"), undefined, "two products call this swatch different names");
     assert.equal(loaded.colour("#9CDBD9"), undefined, "a gradient's colour is not a name");
     assert.equal(loaded.spool("GFA01", "FEC600"), undefined);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
@@ -266,20 +266,29 @@ test("a colour loaded only on the other feed says where it is instead of 'isn't 
   const result = proposeFilaments({ trays: [...P1S, tray(254, "#FFFFFF", "PLA", { label: "External", name: "White PLA Basic" })], names,
     filaments: [{ index: 1, colour: "#000000", material: "PLA" }, { index: 2, colour: "#FFFFFF", material: "PLA" }] });
   assert.deepEqual(result.proposal.map(row => row.slot), [0, 1], "the AMS prints both: one print feeds from one source");
-  assert.equal(result.proposal[1].note, "White is loaded on External, but one print feeds from one source. Closest here: A2 Sunflower Yellow PLA Basic.");
+  assert.equal(result.proposal[1].note, "White PLA Basic is loaded on External, but one print feeds from one source. Closest here: A2 Sunflower Yellow PLA Basic.");
+});
+
+test("a nearby untagged spool never takes the requested model colour as its own name", () => {
+  const result = proposeFilaments({names:{colour:() => "Scarlet Red",spool:()=>undefined}, sliced:true,
+    trays:[tray(0,"#F10A03","PETG",{label:"A1", name:"PETG"}),tray(1,"#FFFFFF","PLA",{label:"A2",name:"PLA"})],
+    filaments:[{index:1,colour:"#FF0000",material:"PLA"}]});
+  assert.equal(result.proposal[0].slot,1);
+  assert.match(result.proposal[0].note,/PETG/);
+  assert.doesNotMatch(result.proposal[0].note,/Scarlet Red/);
 });
 
 test("a colour that is loaded but not chosen says why, never that it isn't loaded", () => {
   const near = [tray(0, "#101010", "PLA", { label: "A1", name: "Charcoal PLA" }), tray(1, "#242424", "PLA", { label: "A2", name: "Dark Gray PLA" })];
   const shared = proposeFilaments({ trays: near, filaments: [{ index: 1, colour: "#000000" }, { index: 2, colour: "#101010" }] });
   assert.deepEqual(shared.proposal.map(row => row.slot), [0, 1]);
-  assert.equal(shared.proposal[1].note, "#101010 is on A1, which another colour of this model already prints from. Closest other spool: A2 Dark Gray PLA.");
+  assert.equal(shared.proposal[1].note, "Charcoal PLA is on A1, which another colour of this model already prints from. Closest other spool: A2 Dark Gray PLA.");
   const material = proposeFilaments({ trays: [tray(0, "#FFFFFF", "PETG", { label: "A1", name: "White PETG" }), tray(1, "#FEC600", "PLA", { label: "A2", name: "Yellow PLA" })],
     names, filaments: [{ index: 1, colour: "#FFFFFF", material: "PLA" }] });
   assert.equal(material.proposal[0].slot, 0, "colour still outweighs a material penalty this large a gap");
   const sliced = proposeFilaments({ trays: [tray(0, "#FFFFFF", "PETG", { label: "A1", name: "White PETG" }), tray(1, "#FEC600", "PLA", { label: "A2", name: "Yellow PLA" })],
     names, sliced: true, filaments: [{ index: 1, colour: "#FFFFFF", material: "PLA" }] });
-  assert.equal(sliced.proposal[0].note, "White is loaded on A1 in PETG, not PLA. Closest in PLA: A2 Yellow PLA.");
+  assert.equal(sliced.proposal[0].note, "A1 holds White PETG. This part needs PLA. The closest match is A2 Yellow PLA.");
 });
 
 test("a sliced file's painted material takes part in choosing the feed", () => {

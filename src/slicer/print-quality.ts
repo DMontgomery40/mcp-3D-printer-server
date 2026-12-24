@@ -60,7 +60,10 @@ export const PRINT_QUALITY_PROPERTIES = {
  * Process keys written over a resolved process profile. `wall_loops_floor` and
  * `sparse_infill_density_floor` (a strength choice) only raise the profile's own value.
  */
-export function mergeProcessKeys(profile: Record<string, unknown>, keys: Record<string, string>): Record<string, unknown> {
+export function mergeProcessKeys(
+  profile: Record<string, unknown>, keys: Record<string, string>,
+  slicer: "bambustudio" | "orcaslicer" | "orcaslicer-bambulab",
+): Record<string, unknown> {
   const { wall_loops_floor: wallFloor, sparse_infill_density_floor: densityFloor, ...exact } = keys;
   const out: Record<string, unknown> = { ...profile };
   const number = (value: unknown) => {
@@ -69,5 +72,12 @@ export function mergeProcessKeys(profile: Record<string, unknown>, keys: Record<
   };
   if (wallFloor !== undefined && (number(out.wall_loops) ?? -1) < Number(wallFloor)) out.wall_loops = wallFloor;
   if (densityFloor !== undefined && (number(out.sparse_infill_density) ?? -1) < Number.parseFloat(densityFloor)) out.sparse_infill_density = densityFloor;
+  // At 100% the slicer only accepts sparse patterns it can also use on a top surface.
+  // Studio offers Rectilinear here in its UI. Its preset spells that "zig-zag", distinct from "zigzag".
+  if (exact.sparse_infill_density === "100%") {
+    const rectilinear = slicer === "bambustudio" ? "zig-zag" : "rectilinear";
+    const solid = [rectilinear, "concentric", "alignedrectilinear", "hilbertcurve", "archimedeanchords", "octagramspiral"];
+    if (!solid.includes(String(out.sparse_infill_pattern))) out.sparse_infill_pattern = rectilinear;
+  }
   return { ...out, ...exact };
 }

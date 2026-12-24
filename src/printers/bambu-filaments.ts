@@ -10,12 +10,15 @@
  * the slicer's BBL/filament profiles, preferring the model-and-nozzle preset.
  */
 import fs from "node:fs";
-import { trayIdNumber, trayPresent } from "../counterpart/tray-presence.js";
+import { h3cTrayLabel, isH3cExternal } from "../ams-rack.js";
+import { activeFeed, usesAms3h } from "../counterpart/active-filament.js";
+import { amsTrayRows, reportedAt, trayIdNumber, trayPresent } from "../counterpart/tray-presence.js";
 import { isDualNozzleModel, normalizeModel } from "../safety/limits.js";
 import path from "node:path";
 import { detectProfilesRoot } from "../slicer/profile-flatten.js";
 import type { FilamentSlot } from "../counterpart/contract.js";
-import { bambuTrayLabel, loadColourNames, spoolName, type ColourNames } from "../counterpart/filaments.js";
+import { bambuTrayLabel, loadColourNames, type ColourNames } from "../counterpart/filaments.js";
+import { inventorySpool, spoolIdentity } from "../counterpart/spool-identity.js";
 
 export const FILAMENT_MODEL_CODES: Record<string, string> = {
   p1s: "P1S",
@@ -168,7 +171,7 @@ export function bambuFilamentProfiles(source: FilamentProfileSource): BambuFilam
 
 /** Bambu Studio's own colour names for its filaments, from the selected slicer's BBL profiles. */
 export function bambuColourNames(source: FilamentProfileSource): ColourNames {
-  return bambuFilamentProfiles(source).names;
+  return loadColourNames(filamentProfileDirectory(source));
 }
 
 function resolvedProfiles(source: FilamentProfileSource | BambuFilamentProfiles): BambuFilamentProfiles {
@@ -440,11 +443,14 @@ export function normalizeRgbColor(color: string | null | undefined): string | nu
 
 function trayEntry(
   tray: any,
-  ids: { amsId: number | null; trayId: number | null; slot: number | null; state: number; label?: string },
+  ids: { amsId: number; trayId: number; slot: number; state: number; present?: boolean; label?: string; serial?: string; ams?: any; external?: boolean },
   profiles: BambuFilamentProfiles,
   bambuModel?: string,
   nozzleDiameter?: string
 ): PrinterFilamentTray {
+  const observation = {serial:ids.serial, ams:ids.ams, unit:ids.amsId, local:ids.trayId, slot:ids.slot, external:ids.external};
+  const identity = spoolIdentity(tray, observation, profiles.names);
+  tray = inventorySpool(tray, observation);
   const trayInfoIdx = typeof tray?.tray_info_idx === "string" ? tray.tray_info_idx : null;
   const profileResolution = trayInfoIdx
     ? resolveFilamentProfileCandidates(trayInfoIdx, profiles.index, bambuModel, nozzleDiameter)
@@ -467,7 +473,7 @@ function trayEntry(
     tray_id: ids.trayId,
     slot: ids.slot,
     state: ids.state,
-    loaded: ids.state !== 0 && Boolean(trayInfoIdx),
+    loaded: ids.present !== false && Boolean(trayInfoIdx) && (ids.state !== 0 || Boolean(ids.present && trayType && normalizeRgbColor(trayColor))),
     tray_info_idx: trayInfoIdx,
     tray_type: trayType,
     tray_sub_brands: traySubBrands,
@@ -481,8 +487,7 @@ function trayEntry(
     match_confidence: matchConfidence,
     display_name: displayParts.length > 0 ? displayParts.join(" ") : "empty/unknown",
     label: ids.label ?? (ids.amsId !== null && ids.trayId !== null ? bambuTrayLabel(ids.amsId, ids.trayId) : null),
-    spool_name: trayType ? spoolName(traySubBrands || trayType,
-      trayInfoIdx && trayColor ? profiles.names.spool(trayInfoIdx, trayColor) : undefined) : null,
+    spool_name: ids.present === false ? null : identity?.name ?? (trayType ? traySubBrands || trayType : null),
     profile_candidates: profileResolution.paths,
   };
 }
@@ -492,25 +497,22 @@ export function normalizePrinterFilamentInventory(
   status: any,
   source: FilamentProfileSource | BambuFilamentProfiles,
   bambuModel?: string,
-  nozzleDiameter?: string
+  nozzleDiameter?: string,
+  serial?: string,
 ): PrinterFilamentInventory {
   const rawAms = status?.raw?.ams || status?.ams || {};
-  const trayNow = parseIntegerOrNull(rawAms?.tray_now);
+  const raw = status?.raw ?? status ?? {};
+  const rack = usesAms3h(raw, status?.model ?? bambuModel);
+  const active = activeFeed({ ...(raw), ams: rawAms }, status?.model ?? bambuModel);
+  const trayNow = active?.slot ?? null;
   const trays: PrinterFilamentTray[] = [];
-  const profiles = resolvedProfiles(source);
+  const resolved = resolvedProfiles(source);
+  // Monitor support includes locations and identities, with no slicing recommendation.
+  const profiles = rack ? {index:buildFilamentProfileIndex([]), names:resolved.names} : resolved;
 
-  const amsArray = Array.isArray(rawAms?.ams) ? rawAms.ams : [];
-  for (const amsUnit of amsArray) {
-    const amsId = trayIdNumber(amsUnit?.id);
-    if (amsId === undefined || !Array.isArray(amsUnit?.tray)) continue;
-    for (const tray of amsUnit.tray) {
-      const trayId = trayIdNumber(tray?.id);
-      if (trayId === undefined) continue;
-      // AMS HT has one tray. Both automatic resolution and manual selection use its unit ID.
-      const slot = amsId >= 128 && amsId < 254 ? amsId : amsId * 4 + trayId;
-      const state = parseIntegerOrNull(tray?.state) ?? 0;
-      trays.push(trayEntry(tray, { amsId, trayId, slot, state }, profiles, bambuModel, nozzleDiameter));
-    }
+  for (const { amsId, trayId, slot, tray, present } of amsTrayRows(rawAms, rack)) {
+    const state = present === false ? 0 : parseIntegerOrNull(tray?.state) ?? 0;
+    trays.push(trayEntry(tray, { amsId, trayId, slot, state, serial, present, ams:rawAms }, profiles, bambuModel, nozzleDiameter));
   }
 
   const loadedTrays = trays.filter((tray) => tray.loaded);
@@ -529,8 +531,8 @@ export function normalizePrinterFilamentInventory(
   ));
   const emptySlots = trays.filter((tray) => !tray.loaded).length;
   const resolvedProfileSlots = loadedTrays.filter((tray) => tray.resolved_profile_path).length;
-  const currentSlot = trayNow !== null && trayNow >= 0 && trayNow < 254 ? trayNow : null;
-  const currentSource = trayNow === 254 ? "external" : currentSlot !== null ? "ams" : null;
+  const currentSlot = active?.external && !active.dual && !active.rack ? null : trayNow;
+  const currentSource = !active ? null : active.external ? "external" : "ams";
 
   return {
     current_slot: currentSlot,
@@ -565,23 +567,35 @@ export function normalizePrinterFilamentInventory(
  * mapping 254 for either report format. A spool is loaded once the printer
  * knows its type (tray_type), as Bambu Studio shows it.
  */
-export function externalSpools(status: any, source: FilamentProfileSource | BambuFilamentProfiles, bambuModel?: string, nozzleDiameter?: string): PrinterFilamentTray[] {
+export function externalSpools(status: any, source: FilamentProfileSource | BambuFilamentProfiles, bambuModel?: string, nozzleDiameter?: string, serial?: string): PrinterFilamentTray[] {
   const raw = status?.raw ?? status ?? {};
   const virtual: any[] = Array.isArray(raw?.vir_slot) ? raw.vir_slot : [];
+  if (usesAms3h(raw, status?.model ?? bambuModel)) {
+    const names = resolvedProfiles(source).names;
+    const display = {index:buildFilamentProfileIndex([]), names};
+    return virtual.flatMap(tray => {
+      const slot = trayIdNumber(tray?.id);
+      if (slot === undefined || !isH3cExternal(slot) || !tray?.tray_type || !tray.tray_info_idx ||
+          virtual.filter(item => trayIdNumber(item?.id) === slot).length !== 1) return [];
+      return [trayEntry(tray, {amsId:slot, trayId:0, slot, state:1, label:h3cTrayLabel(slot), external:true, serial}, display)];
+    });
+  }
   const dual = isDualNozzleModel(normalizeModel(status?.model) ?? bambuModel);
   // X1C 01.12 can label its only virtual spool 255 even though tray_now and
   // print_3mf both use 254. Never borrow a legacy tray for a missing nozzle.
   if (!dual && virtual.length > 1) return [];
-  const spools = virtual
-    .filter((slot) => [254, 255].includes(Number(slot?.id)))
-    .map((slot) => ({ slot: dual ? Number(slot.id) : 254, tray: slot }));
+  const spools = virtual.flatMap(tray => {
+    const id = trayIdNumber(tray?.id);
+    if ((id !== 254 && id !== 255) || !reportedAt(virtual, id)) return [];
+    return [{ slot: dual ? id : 254, tray }];
+  });
   if (!dual && !virtual.length && raw?.vt_tray && typeof raw.vt_tray === "object") spools.push({ slot: 254, tray: raw.vt_tray });
   const profiles = resolvedProfiles(source);
   return spools.map(({ slot, tray }) => {
     const known = typeof tray?.tray_type === "string" && tray.tray_type.trim() !== "";
     // Dual-nozzle printers: 255 feeds the right (main) nozzle and 254 the left.
     const label = !dual ? "External" : slot === 255 ? "Right external" : "Left external";
-    const entry = trayEntry(tray, { amsId: slot, trayId: 0, slot, state: known ? 1 : 0, label }, profiles, bambuModel, nozzleDiameter);
+    const entry = trayEntry(tray, { amsId: slot, trayId: 0, slot, external:true, serial, state: known ? 1 : 0, label }, profiles, bambuModel, nozzleDiameter);
     return { ...entry, loaded: known };
   });
 }
