@@ -327,10 +327,27 @@ test("CounterpartService.designContext reads live H3C rack inventory, TPU285 ext
   assert.equal(ctx.amsSlots, 9);
   assert.equal(ctx.externalHolders, 1);
   assert.deepEqual(ctx.slicing, { mixedNozzleDiameters: false, mixedAmsAndExternal: true });
-  // Only dock 8 (TPU285) external spool 248 is kept; dock 1 (standard HS01) external spool 255 is filtered out.
+  // Only dock 8 (TPU285) external spool 248 is kept; dock 1 (standard HS01) engaged with AMS-3H 1 has external spool 255 filtered out.
   assert.deepEqual(ctx.loaded.filter(s => s.feed === "external").map(s => [s.slot, s.label, s.material, s.colour]), [
     [248, "8-Ext", "TPU", "#84C4E3"],
   ]);
   assert.equal(ctx.loaded.filter(s => s.feed === "ams").length, 9);
   assert.equal(ctx.tools.find(t => t.dock === 8)?.flow, "tpu285");
+
+  // Dock 7 (standard HS01) externally loaded with 1.75 mm TPU 90A (slot 249 / 7-Ext) is exposed in both loaded and tools.
+  const ext7Status = structuredClone(h3cStatus);
+  ext7Status.raw.ams.tray_exist_bits = "13f0000000";
+  ext7Status.raw.ams.ams[0].tray[6] = { id: "6", state: 256, print_status: 0 };
+  ext7Status.raw.vir_slot.push({ id: "249", tray_type: "TPU", tray_info_idx: "GFU03", tray_color: "56B7E6FF", tray_diameter: "1.75" });
+  const dock7 = ext7Status.raw.device.nozzle.info.find(n => n.addr_id === 6);
+  Object.assign(dock7, { snow: (249 << 8) | 0, stat: 161, fila_id: "GFU03" });
+  const { service: extService } = bambuService(ext7Status);
+  const extCtx = await extService.designContext(target("", "32XFIXTURE"), false);
+  assert.equal(extCtx.tools.find(t => t.dock === 7)?.slot, 249);
+  assert.equal(extCtx.tools.find(t => t.dock === 7)?.flow, "standard");
+  assert.deepEqual(extCtx.loaded.filter(s => s.feed === "external").map(s => [s.slot, s.label, s.material, s.colour]), [
+    [248, "8-Ext", "TPU", "#84C4E3"],
+    [249, "7-Ext", "TPU", "#56B7E6"],
+  ]);
+  assert.equal(extCtx.externalHolders, 2);
 });

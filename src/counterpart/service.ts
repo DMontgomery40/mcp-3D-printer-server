@@ -43,11 +43,10 @@ import { feedFromBambuReport, UNKNOWN_FEED, type PrinterFeed } from "../slicer/f
 import { statusOnlyPrinterName } from "../safety/status-only-models.js";
 import { SERIAL_MODELS } from "../safety/printer-state.js";
 import { modelFromSerial } from "./discovery.js";
-import { h3cExternalTray, isH3cExternal } from "../ams-rack.js";
+import { isH3cExternal } from "../ams-rack.js";
 import { decodeToolRack } from "../printers/tool-rack.js";
 import { modelSpelling } from "../safety/limits.js";
-import { nozzleTypeAndFlow } from "../safety/printer-state.js";
-import { bambuDesignContext, configuredHeaterLimits, genericDesignContext, type DesignContext } from "./design-context.js";
+import { bambuDesignContext, configuredHeaterLimits, genericDesignContext, h3cDockUsesExternal, type DesignContext } from "./design-context.js";
 import { genericCeilings } from "../safety/gcode-thermal.js";
 import {
   bambuColourNames, bambuFilamentProfiles,
@@ -307,14 +306,13 @@ export class CounterpartService {
         const profiles = bambuFilamentProfiles(this.bambuProfileSource());
         const { trays } = normalizePrinterFilamentInventory(status, profiles, "h3c", undefined, serial);
         const rack = decodeToolRack(raw, "h3c")?.nozzles ?? [];
-        const tpuSlots = new Set(rack.flatMap(nozzle => {
+        const externalSlots = new Set(rack.flatMap(nozzle => {
           if (nozzle.present !== true || nozzle.addrId === undefined) return [];
-          if (nozzleTypeAndFlow(nozzle.type).flow !== "tpu285") return [];
-          const ext = h3cExternalTray(nozzle.addrId);
+          const ext = h3cDockUsesExternal(raw, nozzle);
           return ext !== undefined ? [ext] : [];
         }));
         const ext = externalSpools(status, profiles, "h3c", undefined, serial);
-        trays.push(...(rack.length > 0 ? ext.filter(t => t.slot !== null && isH3cExternal(t.slot) && tpuSlots.has(t.slot)) : ext));
+        trays.push(...(rack.length > 0 ? ext.filter(t => t.slot !== null && isH3cExternal(t.slot) && externalSlots.has(t.slot)) : ext));
         return bambuDesignContext("H3C", { raw, receivedAt, trays });
       }
       const seen = checkedSpoolModel(status, model);
