@@ -302,9 +302,10 @@ test("cancelled queued calls remove their tickets and are never dispatched", asy
 });
 
 test("a failed build holds the operation lock until the gated inspector closes", { timeout: 10000 }, async (t) => {
+  const deferred = () => { let resolve, reject; const promise = new Promise((res, rej) => { resolve = res; reject = rej; }); return { promise, resolve, reject }; };
   const { engine, root } = await fixture(t);
-  const draining = Promise.withResolvers();
-  const closed = Promise.withResolvers();
+  const draining = deferred();
+  const closed = deferred();
   const run = engine.system.run;
   engine.system.run = async (file, args, options) => {
     if (args.includes("build")) throw new Error("bad design");

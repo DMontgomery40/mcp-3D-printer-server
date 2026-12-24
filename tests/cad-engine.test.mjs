@@ -31,22 +31,23 @@ test("CAD engine exposes a read-only status before setup without starting Python
 });
 
 test("inspection waits on a private pipe and a rejected build never releases it", async () => {
+  const deferred = () => { let resolve, reject; const promise = new Promise((res, rej) => { resolve = res; reject = rej; }); return { promise, resolve, reject }; };
   const { runCadProcess } = await import("../dist/cad/process.js");
   const inspect = (exportsReady, signal) => runCadProcess(process.execPath, [
     "-e", `if (process.env.CAD_WAIT_FOR_EXPORTS !== "1") process.exit(2);
            process.stdin.pipe(process.stdout);`,
   ], { env: {}, timeoutMs: 10000, exportsReady, signal });
-  const ready = Promise.withResolvers();
+  const ready = deferred();
   const child = inspect(ready.promise);
   ready.resolve();
   assert.equal((await child).stdout, "inspect\n");
 
-  const failed = Promise.withResolvers();
+  const failed = deferred();
   const waiting = inspect(failed.promise);
   failed.reject(new Error("unsafe export"));
   await assert.rejects(waiting, /build failed before inspection/);
 
-  const cancelled = Promise.withResolvers();
+  const cancelled = deferred();
   const controller = new AbortController();
   const blocked = inspect(cancelled.promise, controller.signal);
   controller.abort();
