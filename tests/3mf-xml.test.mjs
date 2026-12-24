@@ -59,3 +59,20 @@ test('sanitizePartialStudio3mf strips stale Studio headers only when project_set
  assert.equal(sanitized.file('Metadata/plate_1.json'),null);
  assert.equal(sanitized.file('Metadata/slice_info.config'),null);
 });
+
+test('sanitizePartialStudio3mf also sanitizes partial Studio 3MFs with >16 MiB inline 3D/3dmodel.model',async(t)=>{
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'3mf-sanitize-large-'));
+ t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+ const padding=' '.repeat(17*1024*1024);
+ const largeRoot='<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><metadata name="Application">BambuStudio-02.09.02.65</metadata><metadata name="BambuStudio:3mfVersion">1</metadata><resources>'+padding+'</resources><build/></model>';
+ const zip=new JSZip();
+ zip.file('[Content_Types].xml','<Types/>');
+ zip.file('3D/3dmodel.model',largeRoot);
+ const file=path.join(dir,'large-partial.3mf');
+ await fs.writeFile(file,await zip.generateAsync({type:'nodebuffer',compression:'DEFLATE',compressionOptions:{level:1}}));
+ const out=await sanitizePartialStudio3mf(file,path.join(dir,'out'));
+ assert.notEqual(out,file);
+ const sanitized=await JSZip.loadAsync(await fs.readFile(out));
+ const xml=await sanitized.file('3D/3dmodel.model').async('string');
+ assert.doesNotMatch(xml.slice(0,2048),/BambuStudio/);
+});

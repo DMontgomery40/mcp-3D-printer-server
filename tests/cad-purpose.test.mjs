@@ -294,3 +294,61 @@ test("P3-3: multi-solid parts may move independently in use(), while swapping a 
   assert.equal(check.status, "fail");
   assert.match(check.says, /mirror image/);
 });
+
+test("purpose distinguishes explicitly declared material from default PLA density fallback", () => {
+  const cadDir = fileURLToPath(new URL("../src/cad/", import.meta.url));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cad-purpose-mat-"));
+  try {
+    const runPy = (scriptBody) => {
+      const scriptPath = path.join(dir, "case.py");
+      fs.writeFileSync(scriptPath, scriptBody, "utf8");
+      const code = [
+        "import json, sys, types",
+        "sys.modules.setdefault('numpy', types.ModuleType('numpy'))",
+        "sys.path.insert(0, sys.argv[1])",
+        "import purpose",
+        "p, err = purpose.read(sys.argv[2])",
+        "assert err is None, err",
+        "compiled = purpose.compile_purpose(p)",
+        "inspected = purpose.inspect_purpose({'output': sys.argv[3], 'name': 'part', 'script': sys.argv[2], 'mode': 'solid'})",
+        "print(json.dumps({'compiled': {'material': compiled['material'], 'material_declared': compiled['material_declared'], 'density': compiled['density']}, 'inspected': {'material': inspected['material'], 'material_declared': inspected['material_declared']}}))",
+      ].join("\n");
+      const r = spawnSync("python3", ["-I", "-B", "-c", code, cadDir, scriptPath, dir], { encoding: "utf8", timeout: 15000 });
+      assert.equal(r.status, 0, r.stderr);
+      return JSON.parse(r.stdout);
+    };
+
+    const omitted = runPy('PURPOSE = {"for": "protective camera case", "modelled_on": "silicone bumper"}\n');
+    assert.equal(omitted.compiled.material, "pla");
+    assert.equal(omitted.compiled.material_declared, false);
+    assert.equal(omitted.inspected.material, "pla");
+    assert.equal(omitted.inspected.material_declared, false);
+
+    const blank = runPy('PURPOSE = {"for": "protective camera case", "modelled_on": "silicone bumper", "material": "   "}\n');
+    assert.equal(blank.compiled.material, "pla");
+    assert.equal(blank.compiled.material_declared, false);
+    assert.equal(blank.inspected.material_declared, false);
+
+    const explicitPla = runPy('PURPOSE = {"for": "desktop tray", "modelled_on": "valet tray", "material": "PLA"}\n');
+    assert.equal(explicitPla.compiled.material, "pla");
+    assert.equal(explicitPla.compiled.material_declared, true);
+    assert.equal(explicitPla.inspected.material, "pla");
+    assert.equal(explicitPla.inspected.material_declared, true);
+
+    const explicitTpu = runPy('PURPOSE = {"for": "protective camera case", "modelled_on": "silicone bumper", "material": "TPU"}\n');
+    assert.equal(explicitTpu.compiled.material, "tpu");
+    assert.equal(explicitTpu.compiled.material_declared, true);
+    assert.equal(explicitTpu.compiled.density, 1.21);
+    assert.equal(explicitTpu.inspected.material, "tpu");
+    assert.equal(explicitTpu.inspected.material_declared, true);
+
+    const gradedTpu = runPy('PURPOSE = {"for": "protective camera case", "modelled_on": "silicone bumper", "material": "TPU 95A"}\n');
+    assert.equal(gradedTpu.compiled.material, "tpu 95a");
+    assert.equal(gradedTpu.compiled.material_declared, true);
+    assert.equal(gradedTpu.compiled.density, 1.21);
+    assert.equal(gradedTpu.inspected.material, "tpu 95a");
+    assert.equal(gradedTpu.inspected.material_declared, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

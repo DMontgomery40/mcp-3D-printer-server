@@ -15,7 +15,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { flattenForCli, detectProfilesRoot, resolveBblMachineProfile } from "./profile-flatten.js";
+import { flattenForCli, detectProfilesRoot, resolveBblMachineProfile, stripMismatchedFlushVolumes } from "./profile-flatten.js";
 import { mergeProcessKeys } from "./print-quality.js";
 import { bambuCliExitCode } from "./cli-exit-codes.js";
 
@@ -558,13 +558,16 @@ export class BambuCliProfilePreparer {
     const isolate = (filePath: string, label: string): string => {
       const profile = this.readJsonFile(filePath);
       const foreign = machineKeys.filter((key) => Object.prototype.hasOwnProperty.call(profile, key));
-      if (foreign.length === 0) return filePath;
       const isolated = { ...profile };
       for (const key of foreign) delete isolated[key];
-      console.error(
-        `Ignoring ${foreign.length} machine setting(s) in ${label} profile ${filePath} ` +
-        `(the selected machine preset owns them): ${foreign.slice(0, 8).join(", ")}${foreign.length > 8 ? ", ..." : ""}`
-      );
+      const flushStripped = label === "process" && stripMismatchedFlushVolumes(isolated, bundle.filamentPaths.length);
+      if (foreign.length === 0 && !flushStripped) return filePath;
+      if (foreign.length > 0) {
+        console.error(
+          `Ignoring ${foreign.length} machine setting(s) in ${label} profile ${filePath} ` +
+          `(the selected machine preset owns them): ${foreign.slice(0, 8).join(", ")}${foreign.length > 8 ? ", ..." : ""}`
+        );
+      }
       return this.writeTempJson(path.basename(filePath, ".json"), `${label}_without_machine`, isolated);
     };
     return {

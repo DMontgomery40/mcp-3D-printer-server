@@ -106,7 +106,9 @@ def compile_purpose(p):
     press = float(press) if isinstance(press, (int, float)) and not isinstance(press, bool) and press >= 0 else 1.5
     if holds:
         press = max(press, 1.5)                        # floors, like the jolt's: the designer may raise them, never lower
-    material = str(p.get('material') or 'PLA').lower()
+    raw_material = p.get('material')
+    material_declared = isinstance(raw_material, str) and bool(raw_material.strip())
+    material = raw_material.strip().lower() if material_declared else 'pla'
     within = (faces or {}).get('within_deg', 25) if isinstance(faces, dict) else 25
     within = float(within) if isinstance(within, (int, float)) and not isinstance(within, bool) and 0 < within <= 90 else 25.0
     if 'screen' in classes:
@@ -115,7 +117,7 @@ def compile_purpose(p):
                user=list(map(float, user)) if good_point else None, faces=faces if isinstance(faces, dict) else None,
                within_deg=within,
                reach_mm=p.get('reach_mm'), jolt_g=jolt, press_n=press,
-               density=DENSITY.get(material, DENSITY['pla']), material=material,
+               density=DENSITY.get(material, DENSITY.get(material.split()[0], DENSITY['pla'])), material=material, material_declared=material_declared,
                environment='vehicle' if 'vehicle' in classes else 'indoor')
     return out
 
@@ -721,6 +723,6 @@ def inspect_purpose(request, built=None):
     # Each entry is an instruction the designer can act on, as a sentence: cad_run's next quotes the first ones.
     blocked = [(lambda t: t if t.endswith('.') else t + '.')(r.get('fix') or f'{r["requirement"]}: {r["says"]}') for r in results if r['status'] != 'pass']
     return {'declared': True, 'for': str(p.get('for') or ''), 'modelled_on': str(p.get('modelled_on') or ''),
-            'classes': compiled['classes'], 'user': compiled['user'], 'material': compiled['material'], 'jolt_g': compiled['jolt_g'], 'press_n': compiled['press_n'],
+            'classes': compiled['classes'], 'user': compiled['user'], 'material': compiled['material'], 'material_declared': compiled['material_declared'], 'jolt_g': compiled['jolt_g'], 'press_n': compiled['press_n'],
             'within_deg': compiled['within_deg'],
             'requirements': results, 'loads': loads, 'not_checked': notes, 'blocked': blocked, 'ready': not blocked}

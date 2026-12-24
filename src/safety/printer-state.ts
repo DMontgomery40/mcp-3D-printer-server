@@ -195,12 +195,12 @@ export function assertSameTerminalJob(initial: any, current: any, model: string)
 }
 
 const token = (value: unknown) => typeof value === "string" ? value.trim().toLowerCase().replace(/[\s_-]/g, "") : "";
-function nozzleTypeAndFlow(value: unknown): {type?: string; flow?: string} {
+export function nozzleTypeAndFlow(value: unknown): {type?: string; flow?: string} {
   const text = String(value ?? "");
   if (/^H[A-Z]\d\d/i.test(text)) {
     // BambuStudio DeviceCore/DevNozzleSystem.cpp s_parse_nozzle_type.
     const types: Record<string,string> = {"00":"stainlesssteel","01":"hardenedsteel","05":"tungstencarbide"};
-    const flows: Record<string,string> = {S:"standard",A:"standard",X:"standard",H:"highflow",E:"highflow",U:"tpuhighflow",B:"e3dhighflow"};
+    const flows: Record<string,string> = {S:"standard",A:"standard",X:"standard",H:"highflow",E:"highflow",U:"tpuhighflow",T:"tpu285",B:"e3dhighflow"};
     return {type:types[text.slice(2,4)],flow:flows[text[1].toUpperCase()]};
   }
   const type = token(value);

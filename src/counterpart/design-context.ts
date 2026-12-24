@@ -4,14 +4,16 @@
  * evidence for printing: print tools re-read the printer themselves. No serials, addresses, credentials, filesystem
  * paths, raw reports or job details are returned.
  */
-import { MACHINE_LIMITS, isDualNozzleModel, normalizeModel } from "../safety/limits.js";
-import { reportedNozzles } from "../safety/printer-state.js";
+import { AMS_3H, h3cExternalTray, h3cTrayIndex, isH3cExternal } from "../ams-rack.js";
+import { decodeToolRack } from "../printers/tool-rack.js";
+import { MACHINE_LIMITS, isDualNozzleModel, modelSpelling, normalizeModel } from "../safety/limits.js";
+import { nozzleTypeAndFlow, reportedNozzles } from "../safety/printer-state.js";
 import { feedFromBambuReport } from "../slicer/filament-feed.js";
 import { filamentOpacity, normalizeFilamentColour } from "../slicer/filament-presets.js";
 import { COUNTERPART_CONTRACT, type FilamentSlot } from "./contract.js";
 
 export type DesignInventory = "unknown" | "partial" | "reported";
-export interface DesignTool { id: number; diameterMm: number; type?: string; flow?: string }
+export interface DesignTool { id: number; diameterMm: number; type?: string; flow?: string; dock?: number; slot?: number }
 export interface DesignSpool { slot: number; feed: string; label?: string; name?: string; material?: string; colour?: string; opacity?: "opaque" | "translucent" | "clear" }
 export interface DesignContext {
   contract: typeof COUNTERPART_CONTRACT;
@@ -21,7 +23,7 @@ export interface DesignContext {
   volumeMm?: [number, number, number];
   maxC?: { nozzle: number; bed: number; chamber: number };
   /** What this server's slicing route supports, not a hardware limit: every part of one slice uses one nozzle diameter. */
-  slicing?: { mixedNozzleDiameters: boolean };
+  slicing?: { mixedNozzleDiameters: boolean; mixedAmsAndExternal?: boolean };
   amsSlots?: number;
   externalHolders?: number;
   tools?: DesignTool[];
@@ -43,6 +45,24 @@ const hexColour = (value: unknown): string | undefined =>
 
 /** Installed nozzles from a Bambu report. Unreliable telemetry is unknown, never a guessed 0.4 mm. */
 export function reportedTools(raw: Record<string, any>, model: string): DesignTool[] {
+  if (model === "h3c") {
+    const rack = decodeToolRack(raw, "h3c")?.nozzles ?? [];
+    const tools: DesignTool[] = [];
+    for (const nozzle of rack) {
+      const { id, addrId, diameter } = nozzle;
+      if (nozzle.present !== true || !diameter || diameter > 2 || id >= 32 ||
+          addrId === undefined || addrId > 8 || (id !== 0 && id !== 16 + addrId) ||
+          rack.filter(n => n.id === id).length !== 1 || rack.some(n => n !== nozzle && n.addrId === addrId) ||
+          tools.some(t => t.id === id)) continue;
+      const entry = Array.isArray(raw?.device?.nozzle?.info) ? raw.device.nozzle.info.find((n: any) => n?.id === id) : undefined;
+      if (typeof entry?.stat === "number" && (entry.stat & 6) !== 0) continue;
+      const parsed = nozzleTypeAndFlow(nozzle.type);
+      const dockTray = parsed.flow === "tpu285" ? h3cExternalTray(addrId) : h3cTrayIndex(AMS_3H, addrId);
+      tools.push({ id, diameterMm: diameter, ...parsed, dock: addrId + 1,
+        ...(dockTray !== undefined ? { slot: dockTray } : {}) });
+    }
+    return tools.sort((a, b) => (a.dock ?? a.id) - (b.dock ?? b.id));
+  }
   try {
     return reportedNozzles(raw, model)
       .filter(({ index, diameter }) => diameter > 0 && diameter <= 2 && index < 16)
@@ -61,7 +81,7 @@ export function reportedTools(raw: Record<string, any>, model: string): DesignTo
 export function bambuDesignContext(model: string | undefined, observation?: {
   raw: Record<string, any>; receivedAt: number; trays: Tray[];
 }): DesignContext {
-  const key = normalizeModel(model);
+  const key = normalizeModel(model) ?? (typeof model === "string" && modelSpelling(model) === "h3c" ? "h3c" : undefined);
   const limits = key ? MACHINE_LIMITS[key] : undefined;
   const label = boundedText(model, 96);
   const base: DesignContext = {
@@ -73,24 +93,36 @@ export function bambuDesignContext(model: string | undefined, observation?: {
       // slice_stl loads one machine preset for one nozzle_diameter, so nozzles of different diameters are never mixed.
       slicing: { mixedNozzleDiameters: false } } : {}),
   };
-  if (!key || !limits || !observation) return base;
+  if (!key || (!limits && key !== "h3c") || !observation) return base;
   const { raw, receivedAt, trays } = observation;
   const feed = feedFromBambuReport(raw, true, isDualNozzleModel(key));
   const tools = reportedTools(raw, key);
   const loaded = trays.flatMap((tray): DesignSpool[] => {
     if (tray.slot === null || !tray.loaded) return [];
-    // An AMS HT unit (id 128 and up, one tray) is addressed by its unit id; external spools are 254 and 255.
+    // An AMS HT unit (id 128 and up, one tray) is addressed by its unit id; external spools are 254 and 255,
+    // and on H3C each dock's external TPU285 spool is 247-255.
     const slot = tray.ams_id !== null && tray.ams_id >= 128 ? tray.ams_id : tray.slot;
     const material = boundedText(tray.tray_type), name = boundedText(tray.spool_name), place = boundedText(tray.label);
     const colour = hexColour(tray.tray_color);
     const opacity = filamentOpacity(tray.tray_color, name ?? material);
-    return [{ slot, feed: slot >= 254 ? "external" : "ams", ...(place ? { label: place } : {}),
+    return [{ slot, feed: slot >= 254 || (key === "h3c" && isH3cExternal(slot)) ? "external" : "ams", ...(place ? { label: place } : {}),
       ...(material ? { material } : {}), ...(name && name !== material ? { name } : {}), ...(colour ? { colour } : {}),
       ...(opacity !== "opaque" ? { opacity } : {}) }];
   }).slice(0, 64);
+  // On H3C, each TPU285 hotend has its own external dock spool (247-255) that can combine with AMS-3H trays
+  // (28-36) on one multi-material project, matching Bambu Studio's H3C profile.
+  const h3cExternalSlots = key === "h3c" ? new Set([
+    ...tools.flatMap(t => t.slot !== undefined && isH3cExternal(t.slot) ? [t.slot] : []),
+    ...loaded.flatMap(s => s.feed === "external" ? [s.slot] : []),
+  ]) : undefined;
+  const externalHolders = key === "h3c"
+    ? (h3cExternalSlots!.size > 0 || tools.length > 0 ? h3cExternalSlots!.size : undefined)
+    : feed.external;
   return {
-    ...base, observedAt: new Date(receivedAt).toISOString(), inventory: feed.known ? "reported" : "partial",
-    ...(feed.known ? { amsSlots: feed.ams_slots } : {}), externalHolders: feed.external,
+    ...base,
+    ...(key === "h3c" ? { slicing: { mixedNozzleDiameters: false, mixedAmsAndExternal: true } } : {}),
+    observedAt: new Date(receivedAt).toISOString(), inventory: feed.known ? "reported" : "partial",
+    ...(feed.known ? { amsSlots: feed.ams_slots } : {}), ...(externalHolders !== undefined ? { externalHolders } : {}),
     ...(tools.length ? { tools } : {}), loaded,
   };
 }
@@ -159,10 +191,10 @@ export const DESIGN_CONTEXT_OUTPUT_SCHEMA = {
     observedAt: { type: "string", description: "When the printer reported the inventory (ISO 8601). Older than 30 s is stale." },
     volumeMm: { type: "array", items: { type: "number", exclusiveMinimum: 0 }, minItems: 3, maxItems: 3 },
     maxC: { type: "object", properties: { nozzle: integer, bed: integer, chamber: integer }, required: ["nozzle", "bed", "chamber"] },
-    slicing: { type: "object", properties: { mixedNozzleDiameters: { type: "boolean" } }, required: ["mixedNozzleDiameters"] },
+    slicing: { type: "object", properties: { mixedNozzleDiameters: { type: "boolean" }, mixedAmsAndExternal: { type: "boolean" } }, required: ["mixedNozzleDiameters"] },
     amsSlots: integer,
     externalHolders: integer,
-    tools: { type: "array", items: { type: "object", properties: { id: integer, diameterMm: { type: "number" }, type: text, flow: text },
+    tools: { type: "array", items: { type: "object", properties: { id: integer, diameterMm: { type: "number" }, type: text, flow: text, dock: integer, slot: integer },
       required: ["id", "diameterMm"] } },
     loaded: { type: "array", maxItems: 64, items: { type: "object", properties: { slot: integer, feed: text, label: text, material: text, name: text,
       colour: { type: "string", pattern: "^#[0-9A-F]{6}([0-9A-F]{2})?$" },

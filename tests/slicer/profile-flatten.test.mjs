@@ -654,3 +654,16 @@ test("end-to-end: H2D matches GUI-sliced ground-truth shape for nozzle_volume_ty
   // printer_model must agree.
   assert.equal(flat.printer_model, "Bambu Lab H2D");
 });
+
+test("stripMismatchedFlushVolumes drops template flush matrices sized for another filament count", async () => {
+  const { stripMismatchedFlushVolumes } = await import("../../dist/slicer/profile-flatten.js");
+  const oneToTwo = { wall_generator: "arachne", flush_volumes_matrix: ["0"], flush_volumes_vector: ["140", "140"] };
+  assert.equal(stripMismatchedFlushVolumes(oneToTwo, 2), true);
+  assert.equal(oneToTwo.wall_generator, "arachne");
+  assert.equal("flush_volumes_matrix" in oneToTwo, false);
+  assert.equal("flush_volumes_vector" in oneToTwo, false);
+
+  const matching = { flush_volumes_matrix: ["0", "200", "200", "0"], flush_volumes_vector: ["140", "140", "140", "140"] };
+  assert.equal(stripMismatchedFlushVolumes(matching, 2), false);
+  assert.deepEqual(matching.flush_volumes_matrix, ["0", "200", "200", "0"]);
+});

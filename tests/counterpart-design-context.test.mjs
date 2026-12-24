@@ -246,3 +246,39 @@ test("Klipper without Spoolman, or Spoolman without a colour, reports an unknown
   assert.equal(partial.inventory, "partial");
   assert.deepEqual(partial.loaded, [{ slot: 254, feed: "external", label: "Spool", material: "PLA" }]);
 });
+
+test("H3C design context exposes external TPU285 holders and mixed AMS + external feed support", async () => {
+  const { bambuDesignContext } = await import("../dist/counterpart/design-context.js");
+  const raw = {
+    ams: { ams_exist_bits: "1", ams: [{ id: "32", tray: Array.from({ length: 9 }, (_, i) => ({ id: String(i), state: 11 })) }] },
+    device: {
+      holder: { info2: 3 },
+      nozzle: {
+        exist: 0x1ff0000,
+        hc: 511,
+        info: Array.from({ length: 9 }, (_, n) => ({
+          id: 16 + n, addr_id: n, snow: 8192 + n, diameter: "0.4", type: n === 7 ? "HT01" : "HS01", stat: 0,
+        })).reverse(),
+      },
+    },
+  };
+  const trays = [
+    { slot: 30, ams_id: 32, loaded: true, tray_type: "TPU", label: "AMS-3H 3", tray_color: "808080FF", spool_name: "TPU for AMS" },
+    { slot: 248, ams_id: 248, loaded: true, tray_type: "TPU", label: "8-Ext", tray_color: "84C4E3FF", spool_name: "TPU 75A" },
+  ];
+  const ctx = bambuDesignContext("H3C", { raw, receivedAt: Date.now(), trays });
+  assert.equal(ctx.model, "H3C");
+  assert.equal(ctx.inventory, "reported");
+  assert.equal(ctx.amsSlots, 9);
+  assert.equal(ctx.externalHolders, 1);
+  assert.deepEqual(ctx.slicing, { mixedNozzleDiameters: false, mixedAmsAndExternal: true });
+  assert.deepEqual(ctx.loaded.map(s => [s.slot, s.feed, s.material]), [[30, "ams", "TPU"], [248, "external", "TPU"]]);
+  assert.equal(ctx.tools.find(t => t.dock === 8)?.flow, "tpu285");
+  assert.equal(ctx.tools.find(t => t.dock === 8)?.slot, 248);
+
+  const noTpuRaw = structuredClone(raw);
+  noTpuRaw.device.nozzle.info[1].type = "HS01";
+  const withoutTpu = bambuDesignContext("H3C", { raw: noTpuRaw, receivedAt: Date.now(), trays: [trays[0]] });
+  assert.equal(withoutTpu.externalHolders, 0);
+  assert.equal(withoutTpu.slicing.mixedAmsAndExternal, true);
+});

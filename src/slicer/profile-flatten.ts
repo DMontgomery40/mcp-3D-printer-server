@@ -641,6 +641,24 @@ function normalizeForCli(
   // _condition fields can stay null (string-typed, tolerated as null).
 }
 
+/**
+ * A designer project_settings.config carries flush_volumes_matrix (N*N) and
+ * flush_volumes_vector (2*N) sized for its own filament count. When reused as a
+ * process template for a different number of filaments (e.g. a 2-colour plate
+ * using a 1-colour project template), Bambu Studio rejects the mismatched size.
+ */
+export function stripMismatchedFlushVolumes(processFlat: Record<string, unknown>, filamentCount: number): boolean {
+  if (filamentCount <= 0) return false;
+  const matrix = processFlat["flush_volumes_matrix"];
+  const vector = processFlat["flush_volumes_vector"];
+  const badMatrix = Array.isArray(matrix) && matrix.length !== filamentCount * filamentCount;
+  const badVector = Array.isArray(vector) && vector.length !== filamentCount * 2;
+  if (!badMatrix && !badVector) return false;
+  delete processFlat["flush_volumes_matrix"];
+  delete processFlat["flush_volumes_vector"];
+  return true;
+}
+
 function applyBedType(processFlat: Record<string, unknown>, bedType?: string): void {
   if (!bedType) return;
   processFlat.curr_bed_type = bedType;
@@ -730,6 +748,7 @@ export async function flattenForCli(opts: FlattenOptions): Promise<FlattenedProf
   // Normalize each flattened profile for CLI consumption.
   normalizeForCli(machineFlat, "machine", opts.machineLeaf);
   normalizeForCli(processFlat, "process", opts.processLeaf);
+  stripMismatchedFlushVolumes(processFlat, filamentFlats.length);
   filamentFlats.forEach((f, i) => normalizeForCli(f, "filament", opts.filamentLeaves[i]));
   if (opts.filamentColours && opts.filamentColours.length !== filamentFlats.length) {
     // More colours than slots is a design the loaded filaments can't print in its colours: said plainly (#858).
