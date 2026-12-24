@@ -2057,6 +2057,7 @@ class ThreeDPrinterMCPServer {
                 color: { type: "string", description: "Spool colour, #RRGGBB or #RRGGBBAA. Required unless clear is true; slicers match slots by it." },
                 nozzle_temp_min: { type: "number", description: "Integer °C, 1-300. Defaults to the profile's nozzle_temperature_range_low." },
                 nozzle_temp_max: { type: "number", description: "Integer °C, 1-300, not below nozzle_temp_min. Defaults to the profile's nozzle_temperature_range_high." },
+                spool_name: { type: "string", minLength: 1, maxLength: 128, description: "User-entered name of a manually assigned spool. Kept locally after a matching printer readback." },
                 clear: { type: "boolean", description: "Reset the slot to no filament, as Studio's Reset does. Takes no filament fields." },
               },
             },
@@ -3163,7 +3164,9 @@ class ThreeDPrinterMCPServer {
 
           case "get_printer_filaments": {
             const filamentOptions = type.toLowerCase() === "bambu" ? {
-              bambuModel: optionalBambuModelHint(args?.bambu_model, bambuSerial, configuredModel),
+              inventoryOnly: true,
+              bambuModel: statusOnlyPrinterName(bambuSerial, target.bambuModel) === "H3C" ? "h3c"
+                : optionalBambuModelHint(args?.bambu_model, bambuSerial, configuredModel),
               nozzleDiameter: String(args?.nozzle_diameter || DEFAULT_NOZZLE_DIAMETER),
             } : {};
             return structured(await this.counterpart.filaments(target, filamentOptions));

@@ -57,7 +57,7 @@ export interface CounterpartProgress {
   state: ProgressState;
   job?: CounterpartJob;
   temps?: { nozzle?: HeaterReading; bed?: HeaterReading; chamber?: number };
-  activeFilament?: { slot?: string; material?: string; color?: string };
+  activeFilament?: import("./active-filament.js").ActiveFilament;
   problems: CounterpartProblem[];
   printAdvisory?: PrintAdvisory;
 }
@@ -237,7 +237,11 @@ export const PRINT_PROGRESS_OUTPUT_SCHEMA = {
     },
     activeFilament: {
       type: "object",
-      properties: { slot: { type: "string" }, material: { type: "string" }, color: { type: "string" } },
+      properties: {
+        slot: { type: "string" }, label: { type: "string", maxLength: 64 }, material: { type: "string" },
+        name: { type: "string", maxLength: 128 }, nameSource: { type: "string", enum: ["rfid", "manual"] },
+        color: { type: "string", pattern: "^#[0-9A-Fa-f]{6}$" },
+      },
     },
     problems: { type: "array", items: problem },
     printAdvisory: {

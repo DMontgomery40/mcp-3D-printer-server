@@ -93,7 +93,7 @@ def use():   # Z up, gravity -Z: the part, the held object and the surface it me
 - needs each tape or rest surface to be a real one: a slab reaching at least 3 times the contact's area in its plane and at least 3 mm behind it, not a block shaped to the part;
 - draws `renders.use`, the design in use from the user's eye (or from the front right and above), with the world surface cut to its surroundings.
 
-The result's `purpose` lists each requirement as `pass`, `fail` or `not_modelled` with what it says, the computed loads, and `blocked`. `ready` is true when every requirement passes. `final: true` is recorded only when the run is ready; otherwise the result and `cad-result.json` carry `final: false`, `final_requested: true` and `final_refused` with the reasons, so a client that collects final runs never takes it as the model. A design with no `PURPOSE` is not ready. A measurement that fails is reported as not modelled and blocks ready. Mesh-mode runs and `project_3mf()` results carry no `purpose` and keep the earlier selection rule.
+The result's `purpose` lists each requirement as `pass`, `fail` or `not_modelled` with what it says, the computed loads, and `blocked`. `ready` is true when every requirement passes. `final: true` is recorded only when the run is ready; otherwise the result and `cad-result.json` carry `final: false`, `final_requested: true` and `final_refused` with the reasons, so a client that collects final runs never takes it as the model. A single solid design requires `PURPOSE`. A new solid `project_3mf()` that declares `PURPOSE` also gets checked against `use()`, including the parts on separate plates. A failed measurement or invalid declaration blocks readiness. Mesh runs and 3MF projects without a declaration retain their existing selection behavior.
 
 Every receipt (`cad-result.json`) also carries `role`. It is `"design"` by default; the worker passes `role: "check"` to every `cad_run` that is not the design itself (a part exported only for `cad_check_fit`, a reference, a diagnostic). A check run evaluates no `PURPOSE`, is never recorded as final (`final_refused` says so if `final: true` was asked), and must never become the person's model. Every valid run that is not final carries `draft_reasons`, plain sentences saying why: "The designer didn't mark this run final.", "It isn't ready, so the engine didn't mark it final." followed by what blocks it, or "This is a check part or reference export, not the design." A client that keeps the last valid run as a draft when no run is final (scan-to-make #790) reads `role` to skip check runs and shows `draft_reasons`. Receipts written before this have no `role`, which means design. Not computed: the part's own strength, articulated ranges (a swivel is judged in the pose `use()` returns), reach sweeps and alternative designs.
 
@@ -130,12 +130,14 @@ from build123d import Box, Cylinder, Pos
 P = {"size": 20.0, "inlay": 1.0}
 
 def build():
-    project = project_3mf()
+    project = project_3mf(plate_names=["Coaster", "Cube"], materials=["PC", "PC", "TPU"])
     project.add_part(Pos(0, 0, 1.5) * Box(P["size"], P["size"], 3), name="Tile", filament=1, object="Coaster")
     project.add_part(Pos(0, 0, 3 + P["inlay"] / 2) * Cylinder(4, P["inlay"]), name="Dot", filament=2, object="Coaster")
     project.add_part(Pos(30, 0, 5) * Box(10, 10, 10), name="Cube", filament=3, plate=2)
     return project
 ```
+
+For a new project, `plate_names` and `materials` are optional. If supplied, use one single-line name per plate (up to 200 characters) and one material per filament index (up to 64 characters), both in numeric order starting at 1. The material names describe the design. The print dialog still chooses the actual spools and profiles.
 
 Parts that share `object=` are one object (an assembly, one part per filament, printed as one piece); a part without it is its own object. Each plate's objects keep their relative positions, centred on that plate with their lowest point on the bed, and plates are laid out as Bambu Studio lays them out for the configured printer's bed (256 mm without one). A one-plate project is written exactly as `counterpart_make_3mf` writes one. In solid mode every part is a build123d shape and the STEP holds one body per object, its parts fused, so the body checks measure objects against each other and an inlay is not reported as fused into its own tile. Objects on different plates are checked where `build()` drew them, so draw them apart. With trimesh parts use `mode: "mesh"`.
 

@@ -45,7 +45,7 @@ import { modelFromSerial } from "./discovery.js";
 import { bambuDesignContext, configuredHeaterLimits, genericDesignContext, type DesignContext } from "./design-context.js";
 import { genericCeilings } from "../safety/gcode-thermal.js";
 import {
-  bambuFilamentProfiles,
+  bambuColourNames, bambuFilamentProfiles,
   counterpartSlots,
   externalSpools,
   normalizePrinterFilamentInventory,
@@ -63,6 +63,8 @@ export type BambuControlRoute = (command: "stop" | "pause" | "resume") =>
 
 /** Bambu inventory hints: the model and nozzle select model-specific filament profiles. */
 export interface BambuFilamentOptions {
+  /** get_printer_filaments can display an AMS-3H on a monitored printer. */
+  inventoryOnly?: boolean;
   freshSpools?: boolean;
   bambuModel?: string;
   nozzleDiameter?: string;
@@ -226,7 +228,7 @@ export class CounterpartService {
         connected: status?.connected === true,
         // A status query can target a different printer from the default.
         // Use the report first. A serial prefix is a display hint only.
-        model, serial,
+        model, serial, names: bambuColourNames(this.bambuProfileSource()),
         connectionMode: isStatusOnly ? undefined : options.connectionMode,
         messageFor: (kind, code) => studioMessage(kind, code, serial),
       });
@@ -293,8 +295,8 @@ export class CounterpartService {
       if (status?.connected === false || status?.observation?.source !== "mqtt" || !Number.isSafeInteger(receivedAt) ||
           receivedAt > now || now - receivedAt > DESIGN_FRESH_MS) return configured;
       const profiles = bambuFilamentProfiles(this.bambuProfileSource());
-      const { trays } = normalizePrinterFilamentInventory(status, profiles, seen);
-      trays.push(...externalSpools(status, profiles, seen));
+      const { trays } = normalizePrinterFilamentInventory(status, profiles, seen, undefined, serial);
+      trays.push(...externalSpools(status, profiles, seen, undefined, serial));
       return bambuDesignContext(model ?? seen, { raw: status.raw ?? {}, receivedAt, trays });
     } catch {
       return configured; // offline design keeps the configured limits and an unknown inventory
@@ -446,17 +448,17 @@ export class CounterpartService {
         ? await bambu.getFreshFilamentStatus(target.host, target.apiKey)
         : await bambu.getStatus(target.host, target.port, target.apiKey);
       if (status?.connected === false) throw new Error(`Could not read the printer's filament: ${status?.error ?? "not connected"}`);
-      const name = statusOnlyPrinterName(target.apiKey.split(":")[0], status?.model);
-      if (name) throw new Error(`Bambu Lab ${name} feeds are unavailable for slicing. Check get_printer_status for the printer's report.`);
+      const name = statusOnlyPrinterName(target.apiKey.split(":")[0], status?.model ?? target.bambuModel);
+      if (name && !(name === "H3C" && options.inventoryOnly && !options.freshSpools)) throw new Error(`Bambu Lab ${name} feeds are unavailable for slicing. Check get_printer_status for the printer's report.`);
       const model = options.freshSpools ? checkedSpoolModel(status, options.bambuModel) : options.bambuModel;
-      return { status, model, inventory: normalizePrinterFilamentInventory(status, profiles, model, options.nozzleDiameter) };
+      return { status, model, inventory: normalizePrinterFilamentInventory(status, profiles, model, options.nozzleDiameter, target.apiKey.split(":")[0]) };
     };
     let { status, model, inventory } = await read();
     if (inventory.trays.length === 0) {
       await new Promise((resolve) => setTimeout(resolve, 1500));
       ({ status, model, inventory } = await read());
     }
-    const external = externalSpools(status, profiles, model, options.nozzleDiameter);
+    const external = externalSpools(status, profiles, model, options.nozzleDiameter, target.apiKey.split(":")[0]);
     const ams = options.freshSpools ? status.raw?.ams ?? status.ams : undefined;
     return { slots: counterpartSlots(inventory, external, ams), ...inventory, ...(options.freshSpools && {verifiedModel: model}) };
   }

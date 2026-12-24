@@ -165,7 +165,7 @@ test("Bambu filament inventory reports both external spools of a dual-nozzle pri
 test("counterpart_propose_filaments: Bambu spools with Studio's colour names, the AMS and the external spool as separate feeds", async t => {
   const status = {
     connected: true, model: "P1S", status: "IDLE",
-    ams: { ams: [{ id: "0", tray: [{ id: "0", state: 11, tray_info_idx: "GFL99", tray_type: "PLA", tray_color: "000000FF" }, { id: "1", state: 11, tray_info_idx: "GFL99", tray_type: "PLA", tray_color: "FEC600FF" }] }] },
+    ams: { ams: [{ id: "0", tray: [{ id: "0", state: 11, tray_info_idx: "GFL99", tray_type: "PLA", tag_uid: "0123456789AF", tray_color: "000000FF" }, { id: "1", state: 11, tray_info_idx: "GFL99", tray_type: "PLA", tag_uid: "0123456789AD", tray_color: "FEC600FF" }] }] },
     raw: { vt_tray: { tray_type: "PLA", tray_info_idx: "GFL99", tray_color: "FFFFFFFF" } },
   };
   const colourCodes = [
@@ -176,7 +176,7 @@ test("counterpart_propose_filaments: Bambu spools with Studio's colour names, th
   const { inventory: proposal } = await inventoryFixture(t, { binary: "Bambu Studio/bambu-studio.exe", profiles: "Bambu Studio/resources/profiles", status, colourCodes,
     tool: "counterpart_propose_filaments", args: { filaments: [{ index: 1, name: "body", colour: "#000000", material: "PLA" }, { index: 2, name: "markings", colour: "#FFFFFF", material: "PLA" }] } });
   assert.deepEqual(proposal.trays.map(tray => [tray.slot, tray.label, tray.name, tray.feed]),
-    [[0, "A1", "Black PLA", "ams"], [1, "A2", "Sunflower Yellow PLA", "ams"], [254, "External", "White PLA", "external"]]);
+    [[0, "A1", "Black PLA", "ams"], [1, "A2", "Sunflower Yellow PLA", "ams"], [254, "External", "PLA", "external"]]);
   assert.ok(proposal.trays.every(tray => tray.sliceable && tray.profile), "each spool carries the profile slice_stl takes");
   assert.deepEqual(proposal.proposal.map(row => [row.slot, row.verdict]), [[0, "same-colour"], [1, "closest"]]);
   assert.equal(proposal.proposal[1].note, "White is loaded on External, but one print feeds from one source. Closest here: A2 Sunflower Yellow PLA.");
@@ -209,7 +209,7 @@ test("counterpart_propose_filaments never offers a sliced file's colours on a du
 test("a multi-colour proposal reads a fresh report and names the printer that needs slicer profiles", async t => {
   const status = {
     connected: true, model: "P1S", status: "IDLE",
-    ams: { ams: [{ id: "0", tray: [{ id: "0", state: 11, tray_info_idx: "GFA16", tray_type: "PLA", tray_sub_brands: "PLA Wood", tray_color: "995F11FF" },
+    ams: { ams: [{ id: "0", tray: [{ id: "0", state: 11, tray_info_idx: "GFA16", tray_type: "PLA", tray_sub_brands: "PLA Wood", tag_uid: "0123456789AC", tray_color: "995F11FF" },
       { id: "1", state: 11, tray_info_idx: "GFA16", tray_type: "PLA", tray_sub_brands: "PLA Wood", tray_color: "3F231CFF" }] }] },
   };
   const filaments = [{ index: 1, colour: "#995F11", material: "PLA" }, { index: 2, colour: "#3F231C", material: "PLA" }];
@@ -244,11 +244,29 @@ test("a single-spool proposal with loaded spools but no matching preset names th
   assert.equal(inventory.single.note, inventory.problems[0].message);
 });
 
+test("direct inventory uses the same tagged identity as live progress, including dock 7 of an AMS-3H", async t => {
+  const colourCodes = [{fila_id:"GFG01", color_code:"P1", fila_color:["#F9C1BD80"], fila_color_name:{en:"Translucent Pink"}}];
+  const base = {state:11,tray_type:"PETG",tray_sub_brands:"PETG Translucent",tray_info_idx:"GFG01",tray_color:"F9C1BD80",tray_id_name:"G01-P1"};
+  const ams = {tray_now:"6",tray_exist_bits:"c00000000",tray_read_done_bits:"1ff0000000",tray_reading_bits:"0",ams:[{id:"32",tray:[
+    {...base,id:"6",tag_uid:"01234567890ABC"},{...base,id:"7"},{...base,id:"8",tag_uid:"01234567890ABD"}]}]};
+  const status = {connected:true,model:"H3C",status:"RUNNING",raw:{ams}};
+  const {inventory} = await inventoryFixture(t, {binary:"bin/studio", profiles:"profiles", override:true,
+    status, colourCodes, bambuModel:"h3c"});
+  assert.equal(inventory.current_slot,34);
+  assert.equal(inventory.recommended,null);
+  assert.ok(inventory.slots.every(slot => !slot.profile));
+  assert.deepEqual(inventory.trays.map(row=>[row.slot,row.label,row.loaded,row.spool_name]),[
+    [34,"AMS-3H 7",true,"Translucent Pink PETG"],[35,"AMS-3H 8",true,"PETG Translucent"],[36,"AMS-3H 9",false,null],
+  ]);
+});
+
 test("a running MCP drops stale profile matches and colour names when Studio replaces its tree", async t => {
+  const tagged = structuredClone(ONE_TRAY);
+  tagged.ams.ams[0].tray[0].tag_uid = "0123456789AB";
   const colours = en => [{ fila_id: "GFL99", fila_color: ["#FFFFFFFF"], fila_color_name: { en } }];
   const { inventory, read, filamentDir } = await inventoryFixture(t, {
     binary: "BambuStudio.app/Contents/MacOS/BambuStudio", profiles: "BambuStudio.app/Contents/Resources/profiles",
-    colourCodes: colours("White"),
+    status: tagged, colourCodes: colours("White"),
   });
   assert.equal(inventory.summary.resolved_profile_slots, 1);
   assert.equal(inventory.trays[0].spool_name, "White PLA");

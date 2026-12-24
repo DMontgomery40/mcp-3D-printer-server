@@ -151,7 +151,7 @@ test("spool words: Bambu Studio's colour names, tray labels as Studio prints the
     assert.equal(loaded.spool("GFA00", "FEC600"), "Sunflower Yellow");
     assert.equal(loaded.spool("gfa00", "#fec600ff"), "Sunflower Yellow");
     assert.equal(loaded.spool("GFG01", "77EDD780"), "Translucent Teal");
-    assert.equal(loaded.colour("#FFFFFF"), "White", "the shortest name for exactly that colour");
+    assert.equal(loaded.colour("#FFFFFF"), undefined, "two products call this swatch different names");
     assert.equal(loaded.colour("#9CDBD9"), undefined, "a gradient's colour is not a name");
     assert.equal(loaded.spool("GFA01", "FEC600"), undefined);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
