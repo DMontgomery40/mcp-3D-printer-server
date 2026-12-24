@@ -59,23 +59,48 @@ const BAMBU_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   x2d: "Bambu Lab X2D",
 };
 
-const NON_BAMBU_DISPLAY_NAMES: Readonly<Record<string, string>> = {
-  prusa: "Prusa",
-  prusalink: "Prusa",
-  klipper: "Klipper",
-  moonraker: "Klipper",
-  octoprint: "OctoPrint",
-  duet: "Duet",
-  repetier: "Repetier",
-  flashforge: "FlashForge",
-  creality: "Creality",
+const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/;
+const MAX_AVAILABLE_PRINTERS = 32;
+const MAX_ELICITATION_TITLE_LENGTH = 80;
+
+const ALLOWED_PRINTER_TYPES: Readonly<Record<string, { canonical: string; label: string }>> = {
+  bambu: { canonical: "bambu", label: "Bambu Lab" },
+  prusa: { canonical: "prusa", label: "Prusa" },
+  prusalink: { canonical: "prusa", label: "Prusa" },
+  klipper: { canonical: "klipper", label: "Klipper" },
+  moonraker: { canonical: "klipper", label: "Klipper" },
+  octoprint: { canonical: "octoprint", label: "OctoPrint" },
+  duet: { canonical: "duet", label: "Duet" },
+  repetier: { canonical: "repetier", label: "Repetier" },
+  flashforge: { canonical: "flashforge", label: "FlashForge" },
+  creality: { canonical: "creality", label: "Creality" },
+  generic: { canonical: "generic", label: "Generic FDM" },
+  unknown: { canonical: "unknown", label: "Unconfigured FDM printer" },
 };
 
+function sanitizeElicitationTitle(value: string): string {
+  const cleaned = value.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+  if (cleaned.length <= MAX_ELICITATION_TITLE_LENGTH) return cleaned;
+  return `${cleaned.slice(0, MAX_ELICITATION_TITLE_LENGTH - 1).trimEnd()}…`;
+}
+
 function normalizeBambuModelKey(value: unknown): string | undefined {
+  if (typeof value !== "string" || CONTROL_CHARS_RE.test(value)) return undefined;
   const direct = normalizeModel(value);
   if (direct) return direct;
-  if (typeof value === "string" && modelSpelling(value) === "h3c") return "h3c";
+  if (modelSpelling(value) === "h3c") return "h3c";
   return undefined;
+}
+
+function hasOwn(obj: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function normalizeAllowedPrinterType(value: unknown): { canonical: string; label: string } | undefined {
+  if (typeof value !== "string" || CONTROL_CHARS_RE.test(value)) return undefined;
+  const lower = value.trim().toLowerCase();
+  if (!lower || !hasOwn(ALLOWED_PRINTER_TYPES, lower)) return undefined;
+  return ALLOWED_PRINTER_TYPES[lower];
 }
 
 function bambuSpecs(model: string): { volume: readonly number[]; chamber: number } {
@@ -90,20 +115,21 @@ function formatVolume(volume: readonly number[]): string {
 }
 
 export function resolvePrinterProfile(ctx?: PrinterGuidanceContext): ResolvedPrinterProfile {
-  const rawType = typeof ctx?.printerType === "string" ? ctx.printerType.trim().toLowerCase() : "";
-  const rawSlicer = typeof ctx?.slicerType === "string" ? ctx.slicerType.trim().toLowerCase() : "";
+  const allowedType = normalizeAllowedPrinterType(ctx?.printerType);
   const bambuModel = normalizeBambuModelKey(ctx?.bambuModel);
 
-  if (rawType && rawType !== "bambu") {
-    if (rawType === "prusa" || rawType === "prusalink") {
+  if (allowedType && allowedType.canonical !== "bambu") {
+    if (allowedType.canonical === "unknown") {
+      return { family: "unknown", label: "Unconfigured FDM printer" };
+    }
+    if (allowedType.canonical === "prusa") {
       return { family: "prusa", label: "Prusa", printerType: "prusa" };
     }
-    const label = NON_BAMBU_DISPLAY_NAMES[rawType] ?? (rawType.charAt(0).toUpperCase() + rawType.slice(1));
-    return { family: "generic_non_bambu", label, printerType: rawType };
+    return { family: "generic_non_bambu", label: allowedType.label, printerType: allowedType.canonical };
   }
 
-  if (bambuModel) {
-    const label = BAMBU_DISPLAY_NAMES[bambuModel] ?? `Bambu Lab ${bambuModel.toUpperCase()}`;
+  if (bambuModel && hasOwn(BAMBU_DISPLAY_NAMES, bambuModel)) {
+    const label = BAMBU_DISPLAY_NAMES[bambuModel];
     if (bambuModel === "h3c") {
       return { family: "h3c", label, printerType: "bambu", bambuModel };
     }
@@ -116,10 +142,6 @@ export function resolvePrinterProfile(ctx?: PrinterGuidanceContext): ResolvedPri
     if (OPEN_FRAME_SINGLE_NOZZLE_MODELS.has(bambuModel)) {
       return { family: "bambu_open_single", label, printerType: "bambu", bambuModel };
     }
-  }
-
-  if (!rawType && rawSlicer === "prusaslicer") {
-    return { family: "prusa", label: "Prusa", printerType: "prusa" };
   }
 
   return { family: "unknown", label: "Unconfigured FDM printer" };
@@ -234,9 +256,9 @@ function multicolorLeadParagraph(profile: ResolvedPrinterProfile): string {
       return `First check that the printer can feed the colours itself. get_printer_filaments lists its ${changer} trays on ${profile.label} (open-frame single shared nozzle, ${formatVolume(specs.volume)}): a connected printer with none feeds one filament at a time. ${sparesSentence} Multicolor through ${changer} purges on every color-change layer; soft TPU (85A/90A/95A) feeds from the external spool only and cannot combine with ${changerShort} on one print. ${fallbackEndBambu}`;
     }
     case "prusa":
-      return `First check that the printer can feed the colours itself. get_printer_filaments and the printer context report any installed MMU or multi-toolhead (XL) hardware: treat Prusa printers as single-extruder / Nextruder unless an MMU or multi-toolhead is confirmed by context. ${sparesSentence} ${fallbackEndNeutral}`;
+      return `First check whether the printer can feed the colours itself. On Prusa printers, get_printer_filaments and slice_stl cannot automatically verify installed MMU or multi-toolhead (XL) feed capacity (feed capacity is reported as unknown), so treat the printer as single-extruder / Nextruder unless the user or printer context explicitly confirms an MMU or multi-toolhead setup. ${sparesSentence} When no multi-material unit is confirmed, make the design in one colour by default, even a copy of an object the photos show in several, because every colour change would stop the print for a manual swap. Say why in the summary in plain words, for example: "No multi-material unit is confirmed on this printer, so it's one colour; ask for two colours if you have an MMU/XL or will change filament by hand." Make it in colours only when the person asks for them or confirms multi-material hardware; if printing on a single extruder with manual swaps, slice with manual_filament_changes: true and say how many times it stops (filament_changes in the slice result).`;
     case "generic_non_bambu":
-      return `First check that the printer can feed the colours itself. get_printer_filaments and the printer context report any installed multi-extruder or MMU hardware: treat ${profile.label} as a single-extruder FDM printer unless multi-material hardware is explicitly reported by context. ${sparesSentence} ${fallbackEndNeutral}`;
+      return `First check whether the printer can feed the colours itself. On ${profile.label}, get_printer_filaments and slice_stl cannot automatically verify installed multi-extruder or MMU feed capacity (feed capacity is reported as unknown), so treat the printer as single-extruder FDM unless the user or printer context explicitly confirms multi-material hardware. ${sparesSentence} When no multi-material unit is confirmed, make the design in one colour by default, even a copy of an object the photos show in several, because every colour change would stop the print for a manual swap. Say why in the summary in plain words, for example: "No multi-material unit is confirmed on this printer, so it's one colour; ask for two colours if you have a multi-material setup or will change filament by hand." Make it in colours only when the person asks for them or confirms multi-material hardware; if printing on a single extruder with manual swaps, slice with manual_filament_changes: true and say how many times it stops (filament_changes in the slice result).`;
     case "unknown":
     default:
       return `First check that the printer can feed the colours itself. get_printer_filaments lists its available filament feeds: a connected printer with no multi-material changer feeds one filament at a time. Do not assume an automatic filament changer, multiple nozzles, or a toolchanger until confirmed by get_printer_filaments or the design context. ${sparesSentence} ${fallbackEndNeutral}`;
@@ -692,26 +714,46 @@ export interface DesignGuidanceResult {
 export function parseAvailablePrintersArg(raw: unknown): AvailablePrinterChoice[] | undefined {
   if (raw === undefined) return undefined;
   if (!Array.isArray(raw)) throw new Error("available_printers must be an array of printer objects with a name.");
+  if (raw.length > MAX_AVAILABLE_PRINTERS) {
+    throw new Error(`available_printers accepts at most ${MAX_AVAILABLE_PRINTERS} entries.`);
+  }
   return raw.map((item) => {
     if (!item || typeof item !== "object" || Array.isArray(item)) {
       throw new Error("Each entry in available_printers must be an object with a non-empty name.");
     }
     const obj = item as Record<string, unknown>;
-    if (typeof obj.name !== "string" || !obj.name.trim()) {
-      throw new Error("Each entry in available_printers must have a non-empty string name.");
+    if (typeof obj.name !== "string" || CONTROL_CHARS_RE.test(obj.name) || !obj.name.trim()) {
+      throw new Error("Each entry in available_printers must have a non-empty string name without control characters.");
     }
     const choice: AvailablePrinterChoice = { name: obj.name.trim() };
     if (obj.id !== undefined) {
-      if (typeof obj.id !== "string") throw new Error("available_printers[].id must be a string.");
+      if (typeof obj.id !== "string" || CONTROL_CHARS_RE.test(obj.id)) {
+        throw new Error("available_printers[].id must be a string without control characters.");
+      }
       if (obj.id.trim()) choice.id = obj.id.trim();
     }
-    if (obj.model !== undefined) {
-      if (typeof obj.model !== "string") throw new Error("available_printers[].model must be a string.");
-      if (obj.model.trim()) choice.model = obj.model.trim();
-    }
     if (obj.type !== undefined) {
-      if (typeof obj.type !== "string") throw new Error("available_printers[].type must be a string.");
-      if (obj.type.trim()) choice.type = obj.type.trim();
+      if (typeof obj.type !== "string" || CONTROL_CHARS_RE.test(obj.type)) {
+        throw new Error("available_printers[].type must be a string without control characters.");
+      }
+      if (obj.type.trim()) {
+        const normalizedType = normalizeAllowedPrinterType(obj.type);
+        if (!normalizedType) {
+          throw new Error(`Unsupported available_printers[].type. Supported types: ${Object.keys(ALLOWED_PRINTER_TYPES).join(", ")}.`);
+        }
+        choice.type = normalizedType.canonical;
+      }
+    }
+    if (obj.model !== undefined) {
+      if (typeof obj.model !== "string" || CONTROL_CHARS_RE.test(obj.model)) {
+        throw new Error("available_printers[].model must be a string without control characters.");
+      }
+      if (obj.model.trim()) {
+        if (choice.type === "bambu" && !normalizeBambuModelKey(obj.model)) {
+          throw new Error("Unsupported Bambu model in available_printers[].model.");
+        }
+        choice.model = obj.model.trim();
+      }
     }
     return choice;
   });
@@ -725,22 +767,26 @@ export function parseConfiguredPrintersEnv(...rawValues: (string | undefined)[])
       const parsed = JSON.parse(trimmed);
       if (!Array.isArray(parsed)) continue;
       const choices: AvailablePrinterChoice[] = [];
-      for (const entry of parsed) {
+      for (const entry of parsed.slice(0, MAX_AVAILABLE_PRINTERS)) {
         if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
         const obj = entry as Record<string, unknown>;
-        const name = typeof obj.name === "string" && obj.name.trim()
+        const rawName = typeof obj.name === "string" && !CONTROL_CHARS_RE.test(obj.name) && obj.name.trim()
           ? obj.name.trim()
-          : typeof obj.model === "string" && obj.model.trim()
+          : typeof obj.model === "string" && !CONTROL_CHARS_RE.test(obj.model) && obj.model.trim()
             ? obj.model.trim()
-            : typeof obj.id === "string" && obj.id.trim()
+            : typeof obj.id === "string" && !CONTROL_CHARS_RE.test(obj.id) && obj.id.trim()
               ? obj.id.trim()
               : "";
-        if (!name) continue;
+        if (!rawName) continue;
+        const rawType = typeof obj.type === "string" && obj.type.trim() ? normalizeAllowedPrinterType(obj.type) : undefined;
+        if (typeof obj.type === "string" && obj.type.trim() && !rawType) continue;
+        const rawModel = typeof obj.model === "string" && !CONTROL_CHARS_RE.test(obj.model) && obj.model.trim() ? obj.model.trim() : undefined;
+        const rawId = typeof obj.id === "string" && !CONTROL_CHARS_RE.test(obj.id) && obj.id.trim() ? obj.id.trim() : undefined;
         choices.push({
-          name,
-          ...(typeof obj.id === "string" && obj.id.trim() ? { id: obj.id.trim() } : {}),
-          ...(typeof obj.model === "string" && obj.model.trim() ? { model: obj.model.trim() } : {}),
-          ...(typeof obj.type === "string" && obj.type.trim() ? { type: obj.type.trim() } : {}),
+          name: rawName,
+          ...(rawId ? { id: rawId } : {}),
+          ...(rawModel ? { model: rawModel } : {}),
+          ...(rawType ? { type: rawType.canonical } : {}),
         });
       }
       if (choices.length > 0) return choices;
@@ -752,10 +798,10 @@ export function parseConfiguredPrintersEnv(...rawValues: (string | undefined)[])
 }
 
 export function printerChoiceToContext(choice: AvailablePrinterChoice, defaultSlicerType?: string): PrinterGuidanceContext {
-  const rawType = choice.type?.trim().toLowerCase();
-  const rawModel = choice.model?.trim();
-  if (rawType && rawType !== "bambu") {
-    return { printerType: rawType, ...(defaultSlicerType ? { slicerType: defaultSlicerType } : {}) };
+  const allowedType = normalizeAllowedPrinterType(choice.type);
+  const rawModel = typeof choice.model === "string" && !CONTROL_CHARS_RE.test(choice.model) ? choice.model.trim() : undefined;
+  if (allowedType && allowedType.canonical !== "bambu") {
+    return { printerType: allowedType.canonical, ...(defaultSlicerType ? { slicerType: defaultSlicerType } : {}) };
   }
   if (rawModel) {
     const normalizedBambu = normalizeBambuModelKey(rawModel);
@@ -766,8 +812,8 @@ export function printerChoiceToContext(choice: AvailablePrinterChoice, defaultSl
     if (lowerModel.includes("prusa") || /\b(mk[34]|core\s*one|xl|mini\+?)\b/.test(lowerModel)) {
       return { printerType: "prusa", ...(defaultSlicerType ? { slicerType: defaultSlicerType } : {}) };
     }
-    if (rawType === "bambu") {
-      return { printerType: "bambu", bambuModel: rawModel, ...(defaultSlicerType ? { slicerType: defaultSlicerType } : {}) };
+    if (allowedType?.canonical === "bambu") {
+      return { printerType: "bambu", ...(defaultSlicerType ? { slicerType: defaultSlicerType } : {}) };
     }
   }
   const lowerName = choice.name.toLowerCase();
@@ -790,8 +836,7 @@ export function printerChoiceToContext(choice: AvailablePrinterChoice, defaultSl
     }
   }
   return {
-    ...(rawType ? { printerType: rawType } : {}),
-    ...(rawModel ? { bambuModel: rawModel } : {}),
+    ...(allowedType ? { printerType: allowedType.canonical } : {}),
     ...(defaultSlicerType ? { slicerType: defaultSlicerType } : {}),
   };
 }
@@ -801,24 +846,24 @@ export function buildMultiPrinterElicitation(printers: AvailablePrinterChoice[])
   options: Array<{ const: string; title: string; printer: AvailablePrinterChoice }>;
   cacheKey: string;
 } {
-  const idCounts = new Map<string, number>();
-  for (const p of printers) {
-    if (p.id) idCounts.set(p.id, (idCounts.get(p.id) ?? 0) + 1);
-  }
   const options = printers.map((printer, index) => {
-    const constValue = printer.id && idCounts.get(printer.id) === 1 ? printer.id : `printer_${index}`;
-    const nameCompact = printer.name.toLowerCase().replace(/[\s_-]/g, "");
+    const constValue = `opt_${index}`;
+    const safeName = sanitizeElicitationTitle(printer.name);
+    const nameCompact = safeName.toLowerCase().replace(/[\s_-]/g, "");
     const modelCompact = printer.model?.toLowerCase().replace(/[\s_-]/g, "");
     const typeCompact = printer.type?.toLowerCase().replace(/[\s_-]/g, "");
-    let title = printer.name;
+    let title = safeName;
     if (printer.model && modelCompact && !nameCompact.includes(modelCompact)) {
-      title = `${printer.name} (${printer.model})`;
+      title = sanitizeElicitationTitle(`${safeName} (${printer.model})`);
     } else if (!printer.model && printer.type && typeCompact && !nameCompact.includes(typeCompact)) {
-      title = `${printer.name} (${printer.type})`;
+      title = sanitizeElicitationTitle(`${safeName} (${printer.type})`);
     }
     return { const: constValue, title, printer };
   });
-  const cacheKey = "multi:" + JSON.stringify(printers.map(p => [p.id ?? "", p.name, p.model ?? "", p.type ?? ""]));
+  const canonical = printers
+    .map(p => [p.id ?? "", p.name, p.model ?? "", p.type ?? ""])
+    .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+  const cacheKey = "list:" + JSON.stringify(canonical);
   return {
     message: "Multiple printers are connected. Which printer are you designing for?",
     options,
@@ -835,6 +880,7 @@ export const BAMBU_ZERO_PRINTER_OPTIONS: ReadonlyArray<{ const: string; title: s
   { const: "x2d", title: "X2D" },
   { const: "x1c", title: "X1C" },
   { const: "x1e", title: "X1E" },
+  { const: "x1", title: "X1" },
   { const: "p2s", title: "P2S" },
   { const: "p1s", title: "P1S" },
   { const: "p1p", title: "P1P" },
@@ -847,11 +893,19 @@ export const GENERIC_ZERO_PRINTER_OPTIONS: ReadonlyArray<{ const: string; title:
   { const: "prusa", title: "Prusa" },
   { const: "bambu:h3c", title: "Bambu Lab H3C" },
   { const: "bambu:h2d", title: "Bambu Lab H2D" },
-  { const: "bambu:p1s", title: "Bambu Lab X1C/P1S/P2S/H2S" },
-  { const: "bambu:a1mini", title: "Bambu Lab A1/A1 Mini" },
-  { const: "klipper", title: "Klipper/Moonraker" },
-  { const: "octoprint", title: "OctoPrint/Generic FDM" },
-  { const: "duet", title: "Duet/Repetier/FlashForge" },
+  { const: "bambu:h2s", title: "Bambu Lab H2S" },
+  { const: "bambu:x1c", title: "Bambu Lab X1C" },
+  { const: "bambu:p2s", title: "Bambu Lab P2S" },
+  { const: "bambu:p1s", title: "Bambu Lab P1S" },
+  { const: "bambu:p1p", title: "Bambu Lab P1P" },
+  { const: "bambu:a1", title: "Bambu Lab A1" },
+  { const: "bambu:a1mini", title: "Bambu Lab A1 Mini" },
+  { const: "klipper", title: "Klipper / Moonraker" },
+  { const: "octoprint", title: "OctoPrint" },
+  { const: "duet", title: "Duet" },
+  { const: "repetier", title: "Repetier" },
+  { const: "flashforge", title: "FlashForge" },
+  { const: "generic", title: "Generic / Other FDM" },
 ];
 
 export function buildZeroPrinterElicitation(mode: "bambu" | "generic"): {
@@ -871,17 +925,22 @@ export function buildZeroPrinterElicitation(mode: "bambu" | "generic"): {
 }
 
 export function resolveZeroPrinterChoice(selection: string, defaultSlicerType?: string): PrinterGuidanceContext {
+  if (typeof selection !== "string" || CONTROL_CHARS_RE.test(selection)) return {};
   const trimmed = selection.trim().toLowerCase();
   if (!trimmed || trimmed === "other") return {};
   if (trimmed.startsWith("bambu:")) {
-    const model = trimmed.slice("bambu:".length).trim();
-    return { printerType: "bambu", bambuModel: model || undefined, ...(defaultSlicerType ? { slicerType: defaultSlicerType } : {}) };
+    const model = normalizeBambuModelKey(trimmed.slice("bambu:".length));
+    return model ? { printerType: "bambu", bambuModel: model, ...(defaultSlicerType ? { slicerType: defaultSlicerType } : {}) } : {};
   }
   const normalizedBambu = normalizeBambuModelKey(trimmed);
   if (normalizedBambu) {
     return { printerType: "bambu", bambuModel: normalizedBambu, ...(defaultSlicerType ? { slicerType: defaultSlicerType } : {}) };
   }
-  return { printerType: trimmed, ...(defaultSlicerType ? { slicerType: defaultSlicerType } : {}) };
+  const allowedType = normalizeAllowedPrinterType(trimmed);
+  if (allowedType) {
+    return { printerType: allowedType.canonical, ...(defaultSlicerType ? { slicerType: defaultSlicerType } : {}) };
+  }
+  return {};
 }
 
 const ALLOWED_GUIDANCE_ARGS = new Set(["name", "bambu_model", "printer_type", "available_printers"]);
@@ -893,20 +952,34 @@ export function validateDesignGuidanceArgs(args: Record<string, unknown>): {
   availablePrinters?: AvailablePrinterChoice[];
 } {
   const keys = Object.keys(args);
-  const topic = typeof args.name === "string" ? GUIDANCE_TOPICS[args.name] : undefined;
-  if (!topic || keys.some(key => !ALLOWED_GUIDANCE_ARGS.has(key))) {
+  if (
+    typeof args.name !== "string" ||
+    CONTROL_CHARS_RE.test(args.name) ||
+    !hasOwn(GUIDANCE_TOPICS, args.name) ||
+    keys.some(key => !ALLOWED_GUIDANCE_ARGS.has(key))
+  ) {
     throw new Error(`design_guidance takes one name: ${Object.keys(GUIDANCE_TOPICS).join(", ")}.`);
   }
-  if (args.bambu_model !== undefined && typeof args.bambu_model !== "string") {
-    throw new Error("bambu_model must be a string.");
+  if (args.bambu_model !== undefined) {
+    if (typeof args.bambu_model !== "string" || CONTROL_CHARS_RE.test(args.bambu_model)) {
+      throw new Error("bambu_model must be a string without control characters.");
+    }
+    if (args.bambu_model.trim() && !normalizeBambuModelKey(args.bambu_model)) {
+      throw new Error("Unsupported bambu_model.");
+    }
   }
-  if (args.printer_type !== undefined && typeof args.printer_type !== "string") {
-    throw new Error("printer_type must be a string.");
+  if (args.printer_type !== undefined) {
+    if (typeof args.printer_type !== "string" || CONTROL_CHARS_RE.test(args.printer_type)) {
+      throw new Error("printer_type must be a string without control characters.");
+    }
+    if (args.printer_type.trim() && !normalizeAllowedPrinterType(args.printer_type)) {
+      throw new Error(`Unsupported printer_type. Supported types: ${Object.keys(ALLOWED_PRINTER_TYPES).join(", ")}.`);
+    }
   }
   const availablePrinters = parseAvailablePrintersArg(args.available_printers);
-  const bambuModel = typeof args.bambu_model === "string" && args.bambu_model.trim() ? args.bambu_model.trim() : undefined;
-  const printerType = typeof args.printer_type === "string" && args.printer_type.trim() ? args.printer_type.trim() : undefined;
-  return { name: args.name as string, bambuModel, printerType, availablePrinters };
+  const bambuModel = typeof args.bambu_model === "string" && args.bambu_model.trim() ? normalizeBambuModelKey(args.bambu_model) : undefined;
+  const printerType = typeof args.printer_type === "string" && args.printer_type.trim() ? normalizeAllowedPrinterType(args.printer_type)?.canonical : undefined;
+  return { name: args.name, bambuModel, printerType, availablePrinters };
 }
 
 export function designGuidance(args: Record<string, unknown>, ctx?: PrinterGuidanceContext): DesignGuidanceResult {
@@ -955,9 +1028,9 @@ function slicingColoursLine(profile: ResolvedPrinterProfile): string {
       return `- Colours: a slice in more colours than the printer can feed (no ${changerShort}, or fewer filaments than colours) is refused with needs-more-filaments, its filament_changes and a plain message; when the printer can't be asked it succeeds with filament_feed and a note. On ${profile.label} (open-frame single shared nozzle, ${formatVolume(specs.volume)}, ${enclosure}), multicolor through ${changer} purges on every color-change layer; soft TPU (85A/90A/95A) feeds from the external spool only and cannot combine with ${changerShort} on one print. One colour is the default only when the printer cannot feed the requested materials (fdm_multicolor); slice with manual_filament_changes: true only when the person will change filament by hand.`;
     }
     case "prusa":
-      return `- Colours: a slice in more colours than the printer can feed (no MMU or multi-toolhead, or fewer filaments than colours) is refused with needs-more-filaments, its filament_changes and a plain message; when the printer can't be asked it succeeds with filament_feed and a note. Treat Prusa printers as single-extruder / Nextruder unless an MMU or multi-toolhead (XL) is explicitly reported by the printer context. One colour is the default only when the printer cannot feed the requested materials (fdm_multicolor); slice with manual_filament_changes: true only when the person will change filament by hand.`;
+      return `- Colours: on Prusa printers, get_printer_filaments and slice_stl cannot automatically verify installed MMU or multi-toolhead (XL) feed capacity (feed capacity is reported as unknown), so slices are not automatically refused for insufficient feeds. Treat Prusa printers as single-extruder / Nextruder unless the user or printer context explicitly confirms an MMU or multi-toolhead (XL) setup. One colour is the default unless multi-material hardware is confirmed (fdm_multicolor); slice with manual_filament_changes: true only when the person will change filament by hand.`;
     case "generic_non_bambu":
-      return `- Colours: a slice in more colours than the printer can feed (no multi-material unit, or fewer filaments than colours) is refused with needs-more-filaments, its filament_changes and a plain message; when the printer can't be asked it succeeds with filament_feed and a note. Treat ${profile.label} as a single-extruder FDM printer unless multi-extruder or MMU hardware is explicitly reported by the printer context. One colour is the default only when the printer cannot feed the requested materials (fdm_multicolor); slice with manual_filament_changes: true only when the person will change filament by hand.`;
+      return `- Colours: on ${profile.label}, get_printer_filaments and slice_stl cannot automatically verify installed multi-extruder or MMU feed capacity (feed capacity is reported as unknown), so slices are not automatically refused for insufficient feeds. Treat ${profile.label} as a single-extruder FDM printer unless the user or printer context explicitly confirms multi-extruder or MMU hardware. One colour is the default unless multi-material hardware is confirmed (fdm_multicolor); slice with manual_filament_changes: true only when the person will change filament by hand.`;
     case "unknown":
     default:
       return `- Colours: a slice in more colours than the printer can feed (no multi-material unit, or fewer filaments than colours) is refused with needs-more-filaments, its filament_changes and a plain message; when the printer can't be asked it succeeds with filament_feed and a note. Do not assume an automatic filament changer, multiple nozzles, or a toolchanger until confirmed by get_printer_filaments or the design context. One colour is the default only when the printer cannot feed the requested materials (fdm_multicolor); slice with manual_filament_changes: true only when the person will change filament by hand.`;
@@ -975,7 +1048,7 @@ export function slicingGuidance(
   ctx?: PrinterGuidanceContext,
 ): string {
   const slicer = SLICER_NAMES[slicerType] ?? slicerType;
-  const profile = resolvePrinterProfile(ctx ? { slicerType, ...ctx } : (slicerType === "prusaslicer" ? { slicerType } : undefined));
+  const profile = resolvePrinterProfile(ctx);
   const lines = [
     `How this printer MCP slices. Its slicer is ${slicer}.`,
     "- When they could change a decision, read the printer's loaded filaments with get_printer_filaments and its slicing settings with get_slice_settings.",
