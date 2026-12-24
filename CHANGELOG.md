@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.2.108] – 2026-12-24
+
+- Support 1.75 mm external dock spools (such as Bambu TPU 90A `GFU03` on `7-Ext` / slot `249`) on standard and high-flow H3C docks in `counterpart_design_context`, `counterpart_propose_filaments`, and `trayColour` (`src/counterpart/design-context.ts`, `src/counterpart/service.ts`, `src/ams-mapping.ts`, `src/index.ts`) alongside `TPU285` docks.
+- Validation ran `tests/counterpart-design-context.test.mjs`, `tests/bambu-status-only.test.mjs`, `tests/bambu-filament-inventory.test.mjs`, `tests/behavior.test.mjs`, `npm test`, and `npm run test:package`; no physical print was started.
+
 ## [1.2.107] – 2026-12-24
 
 - Accelerate CAD inspection, motion, structural FEA, and rendering in `cad_run` while improving numerical precision (`#917`):

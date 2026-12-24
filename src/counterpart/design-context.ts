@@ -4,8 +4,8 @@
  * evidence for printing: print tools re-read the printer themselves. No serials, addresses, credentials, filesystem
  * paths, raw reports or job details are returned.
  */
-import { AMS_3H, h3cExternalTray, h3cTrayIndex, isH3cExternal } from "../ams-rack.js";
-import { decodeToolRack } from "../printers/tool-rack.js";
+import { AMS_3H, h3cExternalTray, h3cTrayIndex, isH3cExternal, rackBits } from "../ams-rack.js";
+import { decodeToolRack, type ToolRackNozzle } from "../printers/tool-rack.js";
 import { MACHINE_LIMITS, isDualNozzleModel, modelSpelling, normalizeModel } from "../safety/limits.js";
 import { nozzleTypeAndFlow, reportedNozzles } from "../safety/printer-state.js";
 import { feedFromBambuReport } from "../slicer/filament-feed.js";
@@ -43,6 +43,23 @@ export const boundedText = (value: unknown, max = 80): string | undefined =>
 const hexColour = (value: unknown): string | undefined =>
   typeof value === "string" ? normalizeFilamentColour(value) ?? undefined : undefined;
 
+/** Whether an H3C dock's active feed is its external spool (255 - addrId): always for TPU285, or for a 1.75 mm dock engaged with it or bypassing an empty AMS-3H bay. */
+export function h3cDockUsesExternal(raw: Record<string, any>, nozzle: Pick<ToolRackNozzle, "addrId" | "type" | "feedingSlot">): number | undefined {
+  if (nozzle.addrId === undefined || nozzle.addrId < 0 || nozzle.addrId > 8) return undefined;
+  const ext = h3cExternalTray(nozzle.addrId);
+  if (ext === undefined) return undefined;
+  if (nozzleTypeAndFlow(nozzle.type).flow === "tpu285") return ext;
+  if (nozzle.feedingSlot?.amsId === ext && nozzle.feedingSlot.slotId === 0) return ext;
+  const rackSlot = h3cTrayIndex(AMS_3H, nozzle.addrId);
+  const presentBits = raw?.ams?.tray_exist_bits !== undefined ? rackBits(raw.ams.tray_exist_bits) ?? 0n : undefined;
+  const amsOccupied = rackSlot !== undefined && presentBits !== undefined && (presentBits & (1n << BigInt(rackSlot))) !== 0n;
+  if (amsOccupied || nozzle.feedingSlot?.amsId === AMS_3H) return undefined;
+  const virtual: any[] = Array.isArray(raw?.vir_slot) ? raw.vir_slot : [];
+  const matches = virtual.filter(item => String(item?.id) === String(ext));
+  const configured = matches.length === 1 && [matches[0]?.tray_type, matches[0]?.tray_info_idx].some(v => typeof v === "string" && v.trim() !== "");
+  return configured ? ext : undefined;
+}
+
 /** Installed nozzles from a Bambu report. Unreliable telemetry is unknown, never a guessed 0.4 mm. */
 export function reportedTools(raw: Record<string, any>, model: string): DesignTool[] {
   if (model === "h3c") {
@@ -57,7 +74,7 @@ export function reportedTools(raw: Record<string, any>, model: string): DesignTo
       const entry = Array.isArray(raw?.device?.nozzle?.info) ? raw.device.nozzle.info.find((n: any) => n?.id === id) : undefined;
       if (typeof entry?.stat === "number" && (entry.stat & 6) !== 0) continue;
       const parsed = nozzleTypeAndFlow(nozzle.type);
-      const dockTray = parsed.flow === "tpu285" ? h3cExternalTray(addrId) : h3cTrayIndex(AMS_3H, addrId);
+      const dockTray = h3cDockUsesExternal(raw, nozzle) ?? h3cTrayIndex(AMS_3H, addrId);
       tools.push({ id, diameterMm: diameter, ...parsed, dock: addrId + 1,
         ...(dockTray !== undefined ? { slot: dockTray } : {}) });
     }

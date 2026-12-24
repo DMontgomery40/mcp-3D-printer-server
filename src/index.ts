@@ -77,6 +77,7 @@ import { parsePauseLayers, readPlateGcode, pausedLayers, machinePauseGcode } fro
 import { PRINT_QUALITY_PROPERTIES, withPrintQuality } from "./slicer/print-quality.js";
 import { assertSupportedTarget, isStatusOnlyModel, statusOnlyModelFromSerial, statusOnlyModelValueMessage, statusOnlyPrinterName } from "./safety/status-only-models.js";
 import { FilamentSlotsError, PrinterRefusal, withPrintDispatch, markPrintCommandSent, printOutcome } from "./refusal.js";
+import { isH3cExternal } from "./ams-rack.js";
 import { uploadProgressReporter } from "./upload-progress.js";
 import { isBambuProjectSlicer, usesBambuCli } from "./slicer/capabilities.js";
 import { CounterpartService, type BambuControlRoute, type PrinterTarget } from "./counterpart/service.js";
@@ -3607,19 +3608,21 @@ class ThreeDPrinterMCPServer {
             // request, exclude those holders before matching so a usable AMS spool can still win.
             const dualExternal = args?.sliced === true && isDualNozzleModel(inventory.verifiedModel);
             const incomplete: IncompleteSpool[] = [];
+            const isExternalSlot = (number: number) => number >= 254 || (inventory.verifiedModel === "h3c" && isH3cExternal(number));
             const trays: ProposalTray[] = inventory.slots.flatMap(slot => {
               const number = slot.id === "ext" ? 254 : Number(slot.id);
               if (!Number.isSafeInteger(number)) return [];
               const colour = normalizeFilamentColour(slot.color) ?? undefined;
               const opacity = filamentOpacity(slot.color, slot.name ?? slot.material);
-              if (!colour || !slot.material || (bambu && number < 254 && !slot.filamentId)) {
-                if (bambu) incomplete.push({slot: number, label: slot.label ?? slot.id, feed: number >= 254 ? "external" : "ams",
+              const externalSlot = isExternalSlot(number);
+              if (!colour || !slot.material || (bambu && !externalSlot && !slot.filamentId)) {
+                if (bambu) incomplete.push({slot: number, label: slot.label ?? slot.id, feed: externalSlot ? "external" : "ams",
                   ...(colour ? { colour, ...(opacity !== "opaque" ? { opacity } : {}) } : {}), material: slot.material, name: slot.name, filamentId: slot.filamentId});
                 return [];
               }
               return [{ slot: number, label: slot.label ?? slot.id, name: slot.name ?? slot.material, colour,
                 ...(opacity !== "opaque" ? { opacity } : {}), material: slot.material,
-                filamentId: slot.filamentId ?? "", feed: number >= 254 ? "external" : "ams", sliceable: Boolean(slot.profile),
+                filamentId: slot.filamentId ?? "", feed: externalSlot ? "external" : "ams", sliceable: Boolean(slot.profile),
                 ...(dualExternal && number >= 254 ? {nozzleIssueCode: "external-nozzle-unverified",
                   nozzleIssue: "The external spool for each nozzle can’t be checked here. Use an AMS spool or choose the external spool in Bambu Studio."} : {}),
                 ...(slot.profile ? { profile: slot.profile } : {}) }];
