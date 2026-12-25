@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.2.109] – 2026-12-25
+
+- Fix Bambu Lab FTPS transfers on printers that refuse `EPSV` and answer `PASV` with `0.0.0.0` (reported and fixed by Doug Alcorn / `dougalcorn` in `bambu-printer-mcp#240` for the A1 mini), where `basic-ftp` 6 rejected every data connection with `PASV returned another host (0.0.0.0)`:
+  - Add `acceptUnspecifiedPasvHost` (`src/printers/ftp-passive.ts`), apply it to every `basic-ftp` client in `src/printers/bambu.ts`, and pin `basic-ftp` to `6.2.6`. It tries `EPSV` first, treats a `PASV` host of `0.0.0.0` as the already-connected control host, and keeps refusing any other mismatched host without enabling `allowSeparateTransferHost`.
+- Validation ran `tests/ftp-passive.test.mjs`, `tests/bambu-ftps.test.mjs`, `tests/behavior.test.mjs`, `npm test`, `npm run test:package`, and `npm --prefix site run build`, alongside the contributor's live read-only `list_printer_files` check on an A1 mini with unpatched `basic-ftp` 6.2.6 in `bambu-printer-mcp`; no maintainer physical print was started.
+
 ## [1.2.108] – 2026-12-24
 
 - Support 1.75 mm external dock spools (such as Bambu TPU 90A `GFU03` on `7-Ext` / slot `249`) on standard and high-flow H3C docks in `counterpart_design_context`, `counterpart_propose_filaments`, and `trayColour` (`src/counterpart/design-context.ts`, `src/counterpart/service.ts`, `src/ams-mapping.ts`, `src/index.ts`) alongside `TPU285` docks.
