@@ -14,6 +14,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Client as FTPClient } from "basic-ftp";
+import { acceptUnspecifiedPasvHost } from "./ftp-passive.js";
 import { BambuClient } from "bambu-node";
 import { MAX_PRINT_FILE_BYTES, readSafe3mfArchive } from "../safety/archive.js";
 import { inspectPrintFile, type PrintFileInspection } from "../safety/print-file.js";
@@ -1215,7 +1216,7 @@ export class BambuImplementation extends PrinterImplementation {
     const missingDirectories: string[] = [];
     // bambu-js swallowed listing failures as empty folders. List read-only over
     // the shared FTPS options with absolute paths and surface real failures.
-    const client = new FTPClient(15_000);
+    const client = acceptUnspecifiedPasvHost(new FTPClient(15_000));
     try {
       await client.access(this.ftpsOptions(host, token));
       const root = await client.list("/");
@@ -1253,7 +1254,7 @@ export class BambuImplementation extends PrinterImplementation {
 
     let exists = false;
 
-    const client = new FTPClient(15_000);
+    const client = acceptUnspecifiedPasvHost(new FTPClient(15_000));
     try {
       await client.access(this.ftpsOptions(host, token));
       const entries = await client.list(`/${directory}`);
@@ -1415,7 +1416,7 @@ export class BambuImplementation extends PrinterImplementation {
   }
 
   private async ftpDownload(host: string, token: string, remotePath: string, localPath: string): Promise<void> {
-    const client = new FTPClient(15_000);
+    const client = acceptUnspecifiedPasvHost(new FTPClient(15_000));
     try {
       await client.access(this.ftpsOptions(host, token));
       const size = await client.size(`/${remotePath}`);
@@ -1435,7 +1436,7 @@ export class BambuImplementation extends PrinterImplementation {
     remotePath: string,
     onProgress?: (sent: number, total: number) => void
   ): Promise<void> {
-    const client = new FTPClient(15_000);
+    const client = acceptUnspecifiedPasvHost(new FTPClient(15_000));
     try {
       await client.access(this.ftpsOptions(host, token));
       await uploadBambuFile(client, localPath, remotePath, onProgress);
