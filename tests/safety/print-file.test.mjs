@@ -777,11 +777,24 @@ test('Studio 2.9.1 multi-extruder pre-heating W and pre-cooling C markers retain
   await assert.rejects(inspect(t,header('H2C','PLA;PLA','0.4;0.4')+'M104 T1 S400 N0 W\n',{model:'h2c'}),/temperature|limit/i);
   await assert.rejects(inspect(t,header('H2C','ABS;PLA','0.4;0.4')+'M104 T1 S290 N0 W\n',{model:'h2c'}),/PLA|temperature|limit/i);
 });
-test('Studio multi-extruder markers reject numeric flags, other forms and single-nozzle models',async t=>{
-  for(const command of ['M104 T1 S25 N0 C1','M104 T1 S25 N0 W0','M104 T1 S25 N0 C W','M104 T1 S25 N0 C C','M104 T1 S25 C','M104 S25 N0 C','M104 T1 N0 C','M104 T1 R25 N0 C','M104 T1 S25 N1 W','M104 T1 S25 N2 W','M104 T2 S25 N0 W','M104 T1 S25 N0 C A','M104 M S210 T1 C','M109 T1 S25 N0 C','M109 T1 S220 N0 W','M140 S55 C','M191 S40 W','M104 S220 W'])
+test('Studio multi-extruder markers reject numeric flags, other forms and single-nozzle C',async t=>{
+  for(const command of ['M104 T1 S25 N0 C1','M104 T1 S25 N0 W0','M104 T1 S25 N0 C W','M104 T1 S25 N0 C C','M104 T1 S25 C','M104 S25 N0 C','M104 T1 N0 C','M104 T1 R25 N0 C','M104 T1 S25 N-0 W','M104 T1 S25 N+0 W','M104 T1 S25 N0.0 W','M104 T1 S25 N00 W','M104 T1 S25 N1 W','M104 T1 S25 N2 W','M104 T2 S25 N0 W','M104 T1 S25 N0 C A','M104 M S210 T1 C','M109 T1 S25 N0 C','M109 T1 S220 N0 W','M140 S55 C','M191 S40 W','M104 S220 W'])
     await assert.rejects(inspect(t,header('H2C','PLA;PLA','0.4;0.4')+command+'\n',{model:'h2c'}),/unsupported|parameter|target|nozzle|duplicate/i,command);
-  for(const [name,nozzle] of [['P1S','0.4'],['H2S','0.4'],['A1','0.4'],['P2S','0.4']]) for(const command of ['M104 T0 S25 N0 C','M104 T0 S184 N0 W','M104 S220 C','M104 S220 W'])
-    await assert.rejects(inspect(t,header(name,'PLA',nozzle)+command+'\n',{model:name.toLowerCase()}),/unsupported|parameter/i,name+' '+command);
+  for(const [name,nozzle] of [['P1S','0.4'],['H2S','0.4'],['A1','0.4'],['P2S','0.4']]) for(const command of ['M104 T0 S25 N0 C','M104 S220 C','M104 S220 W','M104 S220 N0','M104 T0 S225 N0','M104 T0 S225 W','M104 T0 S225 N0 W0','M104 T0 S225 N0 W A','M104 T0 R225 N0 W','M104 T0 S225 N-0 W','M104 T0 S225 N+0 W','M104 T0 S225 N0.0 W','M104 T0 S225 N00 W','M109 T0 S225 N0 W'])
+    await assert.rejects(inspect(t,header(name,'PLA',nozzle)+command+'\n',{model:name.toLowerCase()}),/unsupported|parameter|target/i,name+' '+command);
+});
+// Studio v02.09.02.65 adds `M104 T0 S<target> N0 W ;Wipe tower reheat before wipe`
+// to P2S multi-filament slices. The bare W is still a mode marker, not a target.
+test('Studio 2.9.2 single-nozzle prime-tower reheat W marker retains temperature checks',async t=>{
+  for(const [name,nozzle] of [['P1S','0.4'],['H2S','0.4'],['A1','0.4'],['P2S','0.4']]) {
+    const result=await inspect(t,header(name,'PLA',nozzle)+'M104 T0 S225 N0 W ;Wipe tower reheat before wipe\n',{model:name.toLowerCase()});
+    assert.equal(result.maxNozzleTemperature,225,name);
+  }
+  await assert.rejects(inspect(t,header('P2S','PLA','0.4')+'M104 T0 S400 N0 W\n',{model:'p2s'}),/temperature|limit/i);
+  await assert.rejects(inspect(t,header('P2S','ABS;PLA','0.4')+'M104 T0 S290 N0 W\n',{model:'p2s'}),/PLA|temperature|limit/i);
+  await assert.rejects(inspect(t,header('P2S','ABS;PLA','0.4')+'T0\nM104 T0 S290 N0 W\n',{model:'p2s'}),/PLA|temperature|limit/i);
+  await assert.rejects(inspect(t,header('P2S','PLA','0.4')+'M104 T0 S25 N1 W\n',{model:'p2s'}),/unsupported|parameter|nozzle/i);
+  await assert.rejects(inspect(t,header('P2S','PLA','0.4')+'M104 T1 S25 N0 W\n',{model:'p2s'}),/nozzle/i);
 });
 
 // Bambu Studio and OrcaSlicer start templates on X2D, H2D, H2D Pro, H2C, H2S and P2S

@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.2.110] – 2026-12-26
+
+- Accept Bambu Studio 2.9.2's exact single-nozzle prime-tower reheat marker `M104 T<heater> S<target> N0 W` in Bambu file inspection (reported and fixed by Alex Romanov / `netflash` in `bambu-printer-mcp#243` / `#244` for P2S multi-filament slices), while preserving independent hardware/material temperature limits, `T` nozzle checks, exact `N0` syntax, and rejection of single-nozzle `C` and malformed `W` forms.
+- Validation ran `tests/safety/print-file.test.mjs`, `tests/behavior.test.mjs`, `npm test`, `npm run test:package`, and `npm --prefix site run build`, alongside the contributor's offline inspection of a real Studio `02.09.02.65` P2S 3-PLA `.gcode.3mf` slice in `bambu-printer-mcp`; no physical print was started.
+
 ## [1.2.109] – 2026-12-25
 
 - Fix Bambu Lab FTPS transfers on printers that refuse `EPSV` and answer `PASV` with `0.0.0.0` (reported and fixed by Doug Alcorn / `dougalcorn` in `bambu-printer-mcp#240` for the A1 mini), where `basic-ftp` 6 rejected every data connection with `PASV returned another host (0.0.0.0)`:
