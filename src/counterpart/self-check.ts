@@ -41,8 +41,9 @@ const PACKAGE_JSON = new URL("../../package.json", import.meta.url);
 /** scripts/build-package.mjs makes this true in the published server, whose JavaScript dependencies are in its bundle. */
 declare const __PACKAGED_SERVER__: boolean | undefined;
 const PACKAGED = typeof __PACKAGED_SERVER__ !== "undefined" && __PACKAGED_SERVER__;
-/** What scripts/build-package.mjs put in the bundle: each direct dependency's version, and every file's SHA-256. */
+/** From scripts/build-package.mjs: each bundled direct dependency's version, and every shipped file's path and SHA-256. */
 const BUNDLE = new URL("../bundle.json", import.meta.url);
+const INSTALL = new URL("../", BUNDLE);
 /** The module each dependency is loaded through, where its package root is not importable on its own. */
 const ENTRIES: Record<string, string> = {
   "@modelcontextprotocol/sdk": "@modelcontextprotocol/sdk/server/index.js",
@@ -120,7 +121,7 @@ async function bundleChecks(): Promise<SelfCheck[]> {
   try {
     const { files, dependencies } = JSON.parse(fs.readFileSync(BUNDLE, "utf8")) as { files: Record<string, string>; dependencies: Record<string, string> };
     const damaged = (await Promise.all(Object.entries(files).map(async ([file, sha256]) => {
-      const bytes = await fs.promises.readFile(new URL(file, BUNDLE)).catch(() => undefined);
+      const bytes = await fs.promises.readFile(new URL(file, INSTALL)).catch(() => undefined);
       return bytes && createHash("sha256").update(bytes).digest("hex") === sha256 ? undefined : file;
     }))).filter(file => file !== undefined);
     const ok = damaged.length === 0 && Object.keys(files).length > 0;

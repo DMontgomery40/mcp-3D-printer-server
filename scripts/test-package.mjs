@@ -22,9 +22,10 @@ let camera;
 async function checkDamageIsReported(installed, env) {
   const { files } = JSON.parse(await fs.readFile(path.join(installed, "dist/bundle.json"), "utf8"));
   // Files the check itself doesn't need, so it can still answer.
-  for (const [name, damage] of [["safety/hms-messages.json.gz", (file) => fs.rm(file)], ["cad/serial.js", (file) => fs.truncate(file, 10)]]) {
+  for (const [name, damage] of [["dist/safety/hms-messages.json.gz", (file) => fs.rm(file)], ["dist/cad/serial.js", (file) => fs.truncate(file, 10)],
+    ["src/cad/worker.py", (file) => fs.truncate(file, 100)], ["src/cad/geometry.py", (file) => fs.rm(file)]]) {
     assert.ok(files[name], name);
-    const file = path.join(installed, "dist", name), whole = await fs.readFile(file);
+    const file = path.join(installed, name), whole = await fs.readFile(file);
     await damage(file);
     const client = new Client({ name: "package-damage", version: "1" });
     try {

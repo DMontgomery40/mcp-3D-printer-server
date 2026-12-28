@@ -157,11 +157,12 @@ export async function buildPackage({ root = ROOT, out = path.join(root, "package
   const bundled = [...packages.values()].sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
   write(out, "THIRD-PARTY-NOTICES.md", notices(bundled));
 
-  // counterpart_self_check compares the install with this list.
+  // counterpart_self_check compares the install with this list. It covers every folder, because the server also runs files
+  // outside dist/ (the CAD engine's Python in src/cad). Top-level files are documents, and npm's own package.json.
   const files = {};
-  for (const name of fs.readdirSync(path.join(out, "dist"), { recursive: true }).map(posix).sort()) {
-    const file = path.join(out, "dist", name);
-    if (fs.statSync(file).isFile()) files[name] = sha256(fs.readFileSync(file));
+  for (const name of fs.readdirSync(out, { recursive: true }).map(posix).sort()) {
+    const file = path.join(out, name);
+    if (name.includes("/") && fs.statSync(file).isFile()) files[name] = sha256(fs.readFileSync(file));
   }
   const direct = Object.keys(manifest.dependencies);
   const versions = Object.fromEntries(direct.map(name => {
