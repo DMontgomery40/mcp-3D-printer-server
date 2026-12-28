@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [1.2.114] – 2026-12-28
 
 - The design engine is in by default. The first `cad_run` sets it up by itself, once, and then runs the design; the install's time is added to that call's own deadline. Nobody has to call `cad_setup` first, and installing the server still downloads nothing until a design is asked for. On a clean Linux computer the first finished design took 21 seconds, install included, and on a Mac without `uv` 35 seconds.
   - It brings its own `uv` when the computer has none: a pinned release, checked against its SHA-256 before it is unpacked, and deleted afterwards. Linux still needs `bubblewrap`; setup says so, and checks for free space, before it downloads anything. A failed install answers with its reason in a sentence, and a disk that filled up gets its space back.
