@@ -1178,12 +1178,12 @@ export function parseFilamentPresetMatch(raw: unknown): FilamentPresetMatch | un
 function presetPolymerFamily(material: string): string {
   const cleaned = material.trim().toUpperCase().replace(/\s+/g, " ");
   if (/^PLA[- ]?(CF|GF)\b/.test(cleaned)) return "PLA-CF";
-  if (/^PETG[- ]?(CF|GF)\b/.test(cleaned)) return "PETG-CF";
+  if (/^PET[- ]?G[- ]?(CF|GF)\b/.test(cleaned)) return "PETG-CF";
   if (/^ABS[- ]?(CF|GF)\b/.test(cleaned)) return "ABS-GF";
   if (/^ASA[- ]?(CF|GF)\b/.test(cleaned)) return "ASA-CF";
   if (/^(PA|PA6|PA12|PAHT|NYLON)[- ]?(CF|GF)\b/.test(cleaned)) return "PA-CF";
   if (/^PLA\b/.test(cleaned) || cleaned === "PLA+") return "PLA";
-  if (/^PETG\b/.test(cleaned) || cleaned === "PETG+") return "PETG";
+  if (/^PET[- ]?G\b/.test(cleaned) || cleaned === "PETG+" || cleaned === "PET-G+") return "PETG";
   if (/^TPU\b/.test(cleaned)) return "TPU";
   if (/^ABS\b/.test(cleaned)) return "ABS";
   if (/^ASA\b/.test(cleaned)) return "ASA";
@@ -1199,6 +1199,7 @@ function presetPolymerFamily(material: string): string {
 function matchTokens(text: string): string[] {
   const normalized = text
     .toUpperCase()
+    .replace(/\bPET[- ]G\b/g, "PETG")
     .replace(/[^A-Z0-9]+/g, " ")
     .trim()
     .replace(/\bCARBON FIB(?:ER|RE)\b/g, "CF")

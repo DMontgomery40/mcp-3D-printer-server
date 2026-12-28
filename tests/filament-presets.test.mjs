@@ -304,6 +304,19 @@ test("matchFilamentPreset and parseFilamentPresetMatch handle variants, fibers, 
   assert.equal(clearPetg.matchedMaterial, "PETG");
   assert.equal(clearPetg.matchedPreset?.id, "Bambu PETG Translucent @BBL H3C");
 
+  // Hyphenated PET-G spellings (such as Inland PET-G) normalize to PETG without swallowing PET-CF/PET-GF
+  const hyphenPetg = matchFilamentPreset(presets, { material: "PET-G Translucent", vendor: "Inland", opacity: "translucent" });
+  assert.equal(hyphenPetg.matchedMaterial, "PETG");
+  assert.equal(hyphenPetg.matchedPreset?.id, "Bambu PETG Translucent @BBL H3C");
+  assert.equal(matchFilamentPreset(presets, { material: "PET-G", finish: "Carbon Fiber" }).matchedMaterial, "PETG-CF");
+  assert.equal(matchFilamentPreset(presets, { material: "PET-GF" }).matchedMaterial, "PET-GF");
+  assert.equal(normalizeMaterial("PET-G"), "PETG");
+  assert.equal(normalizeMaterial("PET-G Translucent"), "PETG");
+  assert.equal(normalizeMaterial("PET-G-CF"), "PETG");
+  assert.equal(normalizeMaterial("PET-G+"), "PETG");
+  assert.equal(normalizeMaterial("PET-GF"), "PET");
+  assert.equal(normalizeMaterial("PET-CF"), "PET");
+
   const plainPetg = matchFilamentPreset(presets, { material: "PETG" });
   assert.equal(plainPetg.matchedMaterial, "PETG");
   assert.equal(plainPetg.matchedPreset, undefined);

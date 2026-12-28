@@ -66,10 +66,10 @@ export function normalizeMaterial(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const material = value.trim().toUpperCase().replace(/^BAMBU(?: LAB)?\s+/, '').replace(/^GENERIC\s+/, '');
   if (material === 'SUPPORT-PLA' || material === 'SUPPORT-PA') return material;
-  if (/^SUPPORT(?: FOR)? (?:PLA(?:\/PETG)?|W)(?:\b|$)/.test(material)) return 'SUPPORT-PLA';
+  if (/^SUPPORT(?: FOR)? (?:PLA(?:\/PET[- ]?G)?|W)(?:\b|$)/.test(material)) return 'SUPPORT-PLA';
   if (/^SUPPORT(?: FOR)? (?:PA(?:\/PET)?|G)(?:\b|$)/.test(material)) return 'SUPPORT-PA';
-  const match = material.match(/^(PPA|PPS|PETG|PLA|ABS|ASA|TPU|PVA|BVOH|HIPS|PP|POM|PET|PA(?:6|12|HT)?|PC)(?=$|[\s+_/-])/);
-  return match ? match[1].replace(/^PA(?:6|12|HT)$/, 'PA') : undefined;
+  const match = material.match(/^(PPA|PPS|PET[- ]?G|PLA|ABS|ASA|TPU|PVA|BVOH|HIPS|PP|POM|PET|PA(?:6|12|HT)?|PC)(?=$|[\s+_/-])/);
+  return match ? match[1].replace(/^PET[- ]?G$/, 'PETG').replace(/^PA(?:6|12|HT)$/, 'PA') : undefined;
 }
 
 function validate(component: 'nozzle'|'bed'|'chamber', value: unknown, model: string, materials: string[]|undefined, startupPurge=false): number {

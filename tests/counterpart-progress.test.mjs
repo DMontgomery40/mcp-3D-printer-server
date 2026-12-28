@@ -308,7 +308,12 @@ test("a pinned hidden notice is informational only for the matching model and se
   assert.equal(reported("20PTEST", "p1s", [entry])[0].severity, "error");
   assert.equal(reported("20PTEST", "x2d", [{...entry, code: 0x10070}])[0].severity, "fatal");
   assert.equal(reported("20PTEST", "x2d", [{}])[0].code, "HMS_MALFORMED");
-  assert.equal(reported("22ETEST", "p2s", [{ attr: 0x05000200, code: 0x3000a }])[0].severity, "warning");
+  // P2S (#242 boot-time camera 0500-0600-0002-0070 and #206 Wi-Fi reconnect 0500-0200-0003-000A) are hidden notices on 22E,
+  // while unlisted or foreign-prefix codes keep their blocking severity.
+  assert.equal(reported("22ETEST", "p2s", [entry])[0].severity, "info");
+  assert.equal(reported("22ETEST", "p2s", [{ attr: 0x05000200, code: 0x3000a }])[0].severity, "info");
+  assert.equal(reported("22ETEST", "p2s", [{ attr: 0x05000600, code: 0x20006 }])[0].severity, "error");
+  assert.equal(reported("22ETEST", "p2s", [{ attr: 0x0500ffff, code: 0x3ff0a }])[0].severity, "warning");
 });
 
 test("Bambu counterpart_print_progress emits printAdvisory for authorization-control-active routes without polluting problems", () => {
