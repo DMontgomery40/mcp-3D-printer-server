@@ -53,5 +53,6 @@ jobs:
       - if: steps.version.outputs.publish == 'true'
         run: npm run test:package
 
+      # package/ is the bundled server that test:package built and just tested.
       - if: steps.version.outputs.publish == 'true'
-        run: npm publish
+        run: npm publish ./package

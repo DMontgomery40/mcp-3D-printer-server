@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Ship the server as one bundle instead of a checkout. The npm package now contains what `npm run build:package` makes: the server and its JavaScript dependencies in a few shared files, and a `dist/index.js` that keeps V8's compiled code beside them (`dist/.compile-cache`, removed with the install; Node.js 22.1 or later). On Node 24.22.2 for Linux, median time to the first `initialize` answer drops from 226–232 ms to 103–104 ms, and idle memory from 62–64 MB to 48 MB (PSS). A global install goes from 7,352 files and 106 MB to 318 files and 28 MB, 20 MB of it `sharp`.
+  - The tool list is unchanged. The optional `sharp` is the only dependency npm installs. The three commands and both transports work as before on Node.js 18, 20, 22 and 24.
+  - Because dependencies are in the bundle, a fix in one of them reaches users with the next release of this server, not with their next install.
+  - `counterpart_self_check` compares every file of the server with the SHA-256 it was published with, and reports the version of each bundled dependency.
+  - `dist/cad-engine.js` and the CAD files it fingerprints ship byte for byte as compiled, so an existing CAD setup stays valid.
+  - `THIRD-PARTY-NOTICES.md` carries the license of every bundled package. The build stops on a license that has not been reviewed.
+
 ## [1.2.112] – 2026-12-28
 
 - Reduce cold-start time, idle memory footprint, npm tarball size, 3MF I/O, and hot-loop CPU overhead without relaxing any safety or preflight check:
