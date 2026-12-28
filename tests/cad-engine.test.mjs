@@ -370,7 +370,7 @@ test("looking and fit checks never install anything: they say which call does", 
 });
 
 test("an engine that was taken out frees its disk space and stays out until it is asked for", async (t) => {
-  const { root, data, calls, engine } = await freshEngine(t);
+  const { root, data, calls, make, engine } = await freshEngine(t);
   await engine.setup({ install: true });
   const gone = await engine.setup({ remove: true });
   assert.equal(gone.removed, true);
@@ -380,6 +380,19 @@ test("an engine that was taken out frees its disk space and stays out until it i
   await assert.rejects(engine.run(design(root)), (e) => e.code === "cad-not-ready" && /taken out/.test(e.message));
   assert.equal(installs(calls), 1, "a design never puts it back");
   await assert.rejects(engine.setup({ install: true, remove: true }), /not both/);
+  // Taken out between a design's first look and its turn: that design doesn't put it back either.
+  await engine.setup({ install: true });
+  await fs.rm(path.join(data, "ready.json"));
+  await fs.rm(path.join(data, "runtime"), { recursive: true });
+  const late = make(), look = late.ensureReady.bind(late);
+  late.ensureReady = async (...args) => {
+    const seen = await look(...args);
+    assert.equal(seen.removed, undefined);
+    await engine.setup({ remove: true });
+    return seen;
+  };
+  await assert.rejects(late.run(design(root)), (e) => e.code === "cad-not-ready" && /taken out/.test(e.message));
+  assert.equal(installs(calls), 2);
   const back = await engine.setup({ install: true });
   assert.equal(back.ready, true);
   assert.equal(back.removed, undefined);

@@ -9,6 +9,7 @@
   - A remote client with the "design" scope can now cause that first pinned install through `cad_run`. `cad_setup` with `install` or `remove` still needs the "raw" scope.
 - Add `cad_view`, a small viewer made for agents. It returns a picture and the measurements of an STL, OBJ, PLY, GLB, 3MF or STEP file, scans included: up to six sides, a close-up, a cutaway with the cut faces in red, or a second model laid over the first with the distance between them in colour and millimetres. It reads files only, runs in the engine's sandbox and takes one to four seconds.
 - The design prompt, tool descriptions and documentation no longer send anyone to Blender or Fusion. The `blender_mcp_*` and Fusion bridges are unchanged for people who already use them.
+- A 3MF that carries Studio's name but no print settings slices once and is then found in the slice cache. Its cleaned copy held the current time, so the same model could be sliced again.
 
 ## [1.2.113] – 2026-12-28
 

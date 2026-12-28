@@ -48,7 +48,9 @@ test('sanitizePartialStudio3mf strips stale Studio headers only when project_set
   'Metadata/slice_info.config':'<config/>',
  });
  const outA=await sanitizePartialStudio3mf(partial,path.join(dir,'out3'));
+ t.mock.timers.enable({apis:['Date'],now:Date.now()+3_600_000});
  const outB=await sanitizePartialStudio3mf(partial,path.join(dir,'out4'));
+ t.mock.timers.reset();
  assert.notEqual(outA,partial);
  assert.deepEqual(await fs.readFile(outA),await fs.readFile(outB),'deterministic sanitized bytes preserve slice caching');
  const sanitized=await JSZip.loadAsync(await fs.readFile(outA));

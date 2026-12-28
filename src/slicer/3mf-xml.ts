@@ -103,10 +103,12 @@ export async function sanitizePartialStudio3mf(filePath: string, workDir: string
   const original = await rootEntry.async("string");
   const cleaned = original.replace(STUDIO_APP_META, "").replace(STUDIO_VER_META, "");
   if (cleaned === original) return filePath;
-  zip.file("3D/3dmodel.model", cleaned, { date: rootEntry.date });
+  zip.file("3D/3dmodel.model", cleaned, { createFolders: false });
   for (const name of Object.keys(zip.files)) {
     if (/^Metadata\/(?:plate_\d+\.json|slice_info\.config)$/.test(name)) zip.remove(name);
   }
+  // The reopened archive carries the current time in every entry, which would slice the same model again.
+  for (const entry of Object.values(zip.files)) entry.date = new Date(Date.UTC(1980, 0, 1));
   await fs.mkdir(workDir, { recursive: true });
   const outPath = path.join(workDir, `sanitized-${randomUUID()}-${path.basename(filePath)}`);
   await fs.writeFile(outPath, await zip.generateAsync({ type: "nodebuffer", compression: "STORE" }), { flag: "wx", mode: 0o600 });
