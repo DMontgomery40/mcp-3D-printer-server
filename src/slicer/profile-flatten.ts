@@ -215,6 +215,14 @@ async function buildNameIndex(
  *   - Unknown name (broken `inherits` reference).
  *   - Cycles (A -> B -> A).
  */
+function cloneProfile(obj: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    out[k] = v !== null && typeof v === "object" ? structuredClone(v) : v;
+  }
+  return out;
+}
+
 export function flattenByName(
   leafName: string,
   index: NameIndex,
@@ -225,7 +233,7 @@ export function flattenByName(
     throw new Error(`Profile inheritance cycle detected (inherits/include): ${[...visiting, leafName].join(" -> ")}`);
   }
   const memoized = memo?.get(leafName);
-  if (memoized) return { ...memoized };
+  if (memoized) return cloneProfile(memoized);
   const entry = index.get(leafName);
   if (!entry) {
     throw new Error(`Profile "${leafName}" not found in index. The profile tree is incomplete or the name is misspelled.${describeMalformed(index)}`);
@@ -233,7 +241,7 @@ export function flattenByName(
   visiting.add(leafName);
   try {
     const flat = flattenData(entry.data, index, visiting, memo);
-    if (memo) memo.set(leafName, { ...flat });
+    if (memo) memo.set(leafName, cloneProfile(flat));
     return flat;
   } finally {
     visiting.delete(leafName);
@@ -260,7 +268,9 @@ function flattenData(
   // Includes may themselves inherit or include templates. Each level wins
   // over its parent, then the including profile's own settings win last.
   applyIncludes(merged, data, index, visiting, memo);
-  Object.assign(merged, data);
+  for (const [key, value] of Object.entries(data)) {
+    merged[key] = value !== null && typeof value === "object" ? structuredClone(value) : value;
+  }
   delete merged["include"];
   return merged;
 }
@@ -613,7 +623,7 @@ function ensureMachineInCompatList(
     return;
   }
   if (!list.includes(machineLeaf)) {
-    list.push(machineLeaf);
+    flat["compatible_printers"] = [...list, machineLeaf];
   }
 }
 

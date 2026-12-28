@@ -310,10 +310,8 @@ class BambuClientStore extends BambuConnections {
         if (predicate() || performance.now() >= deadlineMs) finish();
       };
       const timer = setTimeout(finish, remaining);
-      timer.unref?.();
       if (pollFallback) {
         pollTimer = setInterval(onUpdate, 50);
-        pollTimer.unref?.();
       }
       waiters.add(onUpdate);
     });
@@ -1577,7 +1575,6 @@ export class BambuImplementation extends PrinterImplementation {
             } catch { /* ignore */ }
           };
           const timer = setTimeout(finish, ms);
-          timer.unref?.();
           (printer as any).on("rawMessage", onRaw);
         });
       };
