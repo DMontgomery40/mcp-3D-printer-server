@@ -22,6 +22,24 @@
  * Only bounded metadata and mesh text are read; nothing is extracted or run.
  */
 import type JSZip from "jszip";
+import type { Safe3mfInspector } from "../safety/archive.js";
+
+export type ArchiveReader = JSZip | Safe3mfInspector;
+function isSafeInspector(archive: ArchiveReader): archive is Safe3mfInspector {
+  return typeof (archive as Safe3mfInspector).read === "function" && typeof (archive as Safe3mfInspector).sizeOf === "function";
+}
+async function readArchiveBytes(archive: ArchiveReader, name: string): Promise<Buffer | undefined> {
+  if (isSafeInspector(archive)) return archive.read(name);
+  return archive.file(name)?.async("nodebuffer");
+}
+function archiveEntrySize(archive: ArchiveReader, name: string): number | undefined {
+  if (isSafeInspector(archive)) return archive.sizeOf(name);
+  const file = archive.file(name);
+  return (file as unknown as { _data?: { uncompressedSize?: number } } | null)?._data?.uncompressedSize;
+}
+function hasArchiveEntry(archive: ArchiveReader, name: string): boolean {
+  return isSafeInspector(archive) ? archive.has(name) : Boolean(archive.file(name));
+}
 
 export interface PlateFilament {
   /** 1-based project filament number: slice_stl's load_filaments/filament_colours position, print_3mf's ams_mapping index + 1. */
@@ -141,17 +159,17 @@ export const PAINT_LIMITS: PaintLimits = { meshBytes: MAX_MESH_BYTES, totalBytes
  * Per component file and sub-object id, the painting of that mesh. Only files that contain painting are read in full.
  * `unread` names the mesh files past the read limits: their painting is unknown, never taken as unpainted.
  */
-async function readPainting(zip: JSZip, paths: Set<string>, limits: PaintLimits): Promise<{ painting: Map<string, MeshPaint>; unread: Set<string> }> {
+async function readPainting(zip: ArchiveReader, paths: Set<string>, limits: PaintLimits): Promise<{ painting: Map<string, MeshPaint>; unread: Set<string> }> {
   const result = new Map<string, MeshPaint>();
   const unread = new Set<string>();
   let total = 0;
   for (const path of paths) {
-    const file = zip.file(path);
-    if (!file) continue;
+    if (!hasArchiveEntry(zip, path)) continue;
     // A mesh past the read budget is not read: its painting is unknown, and the listing says so.
-    const size = (file as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize;
+    const size = archiveEntrySize(zip, path);
     if (size !== undefined && (size > limits.meshBytes || total + size > limits.totalBytes)) { unread.add(path); continue; }
-    const bytes = await file.async("nodebuffer");
+    const bytes = await readArchiveBytes(zip, path);
+    if (!bytes) continue;
     if (bytes.length > limits.meshBytes || (total += bytes.length) > limits.totalBytes) { unread.add(path); continue; }
     if (!bytes.includes("paint_color=\"")) continue;
     const text = bytes.toString("utf8");
@@ -199,15 +217,17 @@ export interface PlateLayout {
   allItems?: boolean;
 }
 
-async function configText(zip: JSZip, name: string) {
-  const file = zip.file(name);
-  if (!file) return "";
-  const bytes = await file.async("nodebuffer");
+async function configText(zip: ArchiveReader, name: string) {
+  if (!hasArchiveEntry(zip, name)) return "";
+  const size = archiveEntrySize(zip, name);
+  if (size !== undefined && size > MAX_TEXT_BYTES) throw new Error(`${name} is too large to read.`);
+  const bytes = await readArchiveBytes(zip, name);
+  if (!bytes) return "";
   if (bytes.length > MAX_TEXT_BYTES) throw new Error(`${name} is too large to read.`);
   return bytes.toString("utf8");
 }
 
-export async function studioSettings(zip: JSZip, model: string) {
+export async function studioSettings(zip: ArchiveReader, model: string) {
   let config: Record<string, unknown> = {};
   try {
     const parsed = JSON.parse(await configText(zip, "Metadata/project_settings.config") || "{}") as unknown;
@@ -223,7 +243,7 @@ export async function studioSettings(zip: JSZip, model: string) {
  * The filaments each plate prints with, keyed by plate number. `settings` is model_settings.config, `model` the root
  * 3D/3dmodel.model text.
  */
-export async function plateFilaments(zip: JSZip, settings: string, model: string, plates: PlateLayout[], limits: PaintLimits = PAINT_LIMITS)
+export async function plateFilaments(zip: ArchiveReader, settings: string, model: string, plates: PlateLayout[], limits: PaintLimits = PAINT_LIMITS)
   : Promise<{ plates: Map<number, PlateFilament[]>; incomplete: Set<number>; project: PlateFilament[]; buildItems: Map<number, number[]>; parts: Map<number, PlatePart[]>; partsTruncated: Map<number, number> }> {
   const { config, studioProject } = await studioSettings(zip, model);
   const project = projectFilaments(config);

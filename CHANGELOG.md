@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.2.112] – 2026-12-28
+
+- Reduce cold-start time, idle memory footprint, npm tarball size, 3MF I/O, and hot-loop CPU overhead without relaxing any safety or preflight check:
+  - Lazy-load printer adapters on demand in `PrinterFactory` (`octoprint`, `klipper`, `duet`, `repetier`, `bambu`, `prusa`, `creality`) plus heavy optional modules (`three`, `STLLoader`, `STLExporter`, `BufferGeometryUtils`, `JSZip`, `xml2js`, `StreamableHTTPServerTransport`, and cached `AjvJsonSchemaValidator` / MCP bridge clients); median cold `initialize` drops from 735 ms to 388 ms (-47%) on Bambu and 692 ms to 414 ms (-40%) on OctoPrint, and idle RSS drops from 119.9 MB to 101.8 MB (-18.1 MB per process).
+  - Replace the 855 KB `src/safety/hms-messages.ts` / `dist/safety/hms-messages.js` generated source tables with an 88 KB gzipped asset (`hms-messages.json.gz`) loaded lazily on first lookup via `Proxy`, and remove the 4.9 MB `src/test/3DBenchy.3mf` test fixture and `dist/test` from the published npm tarball (cutting package size from 6.3 MB to 1.7 MB, -73%).
+  - Add selective verified ZIP entry reading (`inspectSafe3mfEntries` / `inspectSafe3mfFile`) backed by native `zlib.crc32` (7.8× faster) so metadata, plate lists, filament lookups, part meshes, and preview snapshots only inflate requested entries instead of decompressing every mesh in a 3MF (193× faster metadata reads on a 4.9 MB 3MF), while `inspectPrintFile` continues verifying every archive entry.
+  - Replace 50 ms polling in `BambuClientStore.refreshStatus` with event-driven `reportWaiters` (with a safe fallback for unmanaged test stubs), skip redundant 1,500 ms inventory retries when an AMS block or populated external spool is already present, and wake `set_ams_slot` immediately on matching `ams_filament_setting` replies.
+  - Speed up preview rendering (`src/safety/print-preview.ts`), G-code inspection (`src/safety/print-file.ts`), part-mesh extraction (`src/counterpart/part-meshes.ts`), slicer profile flattening and filament preset discovery (`src/slicer/profile-flatten.ts`, `src/slicer/filament-presets.ts`), slice-cache key hashing (`src/slicer/slice-cache.ts`), and `CadEngine.fingerprint()` stat caching.
+- Validation ran full `npm test`, `npm run test:package`, `npm --prefix site run build`, cold-start/RSS measurements across 5 stdio launches per backend, and hot-loop microbenchmarks.
+
 ## [1.2.111] – 2026-12-27
 
 - Refresh mirrored Bambu English HMS tables (`src/safety/hidden-hms.ts` for printable prefixes `093`, `094`, `20P`, `22E`, `239`, and `31B`, keeping H3C `32X` status-only; and `src/safety/hms-messages.ts`) from Bambu's live HMS endpoint (`https://e.bambulab.com/query.php`, table version `202612261603`, alongside Bambu Studio `v02.09.02.65`), ported from `bambu-printer-mcp` 1.1.139:

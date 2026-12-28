@@ -79,6 +79,15 @@ async function keyOf(run: SlicerRun): Promise<string | undefined> {
   try { binary = await fs.promises.stat(executable); } catch { return undefined; }
   const outputs = run.outputs.map(output => path.resolve(output));
   const places = [...outputs, ...(run.locations ?? []).map(location => path.resolve(location))];
+  const fileHashes = new Map<string, Promise<string>>();
+  const hashOnce = (resolved: string) => {
+    let pending = fileHashes.get(resolved);
+    if (!pending) {
+      pending = fileHash(resolved);
+      fileHashes.set(resolved, pending);
+    }
+    return pending;
+  };
   const part = async (value: string): Promise<string | undefined> => {
     if (!value || value.startsWith("-")) return value;
     // A relative path is a file to the slicer too (resolved against this process's directory, as it is).
@@ -92,24 +101,30 @@ async function keyOf(run: SlicerRun): Promise<string | undefined> {
     try { info = await fs.promises.stat(resolved); } catch { info = undefined; }
     const named = root >= 0 ? `<output ${root}>${resolved.slice(places[root].length)}` : path.isAbsolute(value) ? resolved : value;
     // A file is its bytes (and its extension, which tells the slicer what it is), not its often random name.
-    if (info?.isFile()) return `file${path.extname(resolved).toLowerCase()}#${await fileHash(resolved)}`;
+    if (info?.isFile()) return `file${path.extname(resolved).toLowerCase()}#${await hashOnce(resolved)}`;
     // A folder's contents can't be hashed: such a run is never cached.
     if (info?.isDirectory()) return undefined;
     return named;
   };
-  const args: string[] = [];
-  for (const [index, arg] of run.args.entries()) {
-    const parts: string[] = [];
+  const resolvedArgs = await Promise.all(run.args.map(async (arg, index) => {
     const pieces = ["--load-settings", "--load-filaments"].includes(run.args[index - 1]) ? arg.split(";") : [arg];
-    for (const piece of pieces) {
-      const value = await part(piece);
-      if (value === undefined) return undefined;
-      parts.push(value);
-    }
-    args.push(parts.join(";"));
-  }
+    const parts = await Promise.all(pieces.map(piece => part(piece)));
+    if (parts.some(value => value === undefined)) return undefined;
+    return parts.join(";");
+  }));
+  if (resolvedArgs.some(value => value === undefined)) return undefined;
+  const args = resolvedArgs as string[];
   return createHash("sha256").update(JSON.stringify({ v: KEY_VERSION, server: PACKAGE,
     slicer: { path: fs.realpathSync(executable), size: binary.size, mtimeMs: binary.mtimeMs }, args })).digest("hex");
+}
+
+async function copyCow(source: string, target: string): Promise<void> {
+  const info = await fs.promises.stat(source);
+  if (info.isFile()) {
+    await fs.promises.copyFile(source, target, fs.constants.COPYFILE_FICLONE);
+    return;
+  }
+  await fs.promises.cp(source, target, { recursive: true, force: true });
 }
 
 async function touch(target: string, at: Date): Promise<void> {
@@ -131,7 +146,7 @@ export async function restoreSlice(key: string, run: SlicerRun): Promise<boolean
     for (const [index, output] of run.outputs.entries()) {
       if (!saved.has(index)) continue; // the slicer didn't write this one
       await fs.promises.mkdir(path.dirname(output), { recursive: true });
-      await fs.promises.cp(path.join(entry, String(index)), output, { recursive: true, force: true });
+      await copyCow(path.join(entry, String(index)), output);
       // Fresh timestamps on every restored file: a result.json must read as written by this run.
       await touch(output, now);
     }
@@ -152,7 +167,7 @@ export async function keepSlice(key: string, run: SlicerRun): Promise<void> {
       const saved: number[] = [];
       for (const [index, output] of run.outputs.entries()) {
         if (!fs.existsSync(output)) continue;
-        await fs.promises.cp(output, path.join(staging, String(index)), { recursive: true });
+        await copyCow(output, path.join(staging, String(index)));
         saved.push(index);
       }
       await fs.promises.writeFile(path.join(staging, "meta.json"), JSON.stringify({ outputs: run.outputs.length, saved, keptAt: new Date().toISOString() }));

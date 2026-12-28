@@ -16,15 +16,25 @@ import { xmlAttribute } from "../slicer/3mf-xml.js";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import JSZip from "jszip";
+import type JSZip from "jszip";
 import { SaxesParser } from "saxes";
-import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
 import { MACHINE_LIMITS, normalizeModel } from "../safety/limits.js";
 import { readSafe3mfArchive } from "../safety/archive.js";
 import { listModelPlates } from "./model-plates.js";
 import { studioSettings } from "./plate-filaments.js";
 import { COUNTERPART_CONTRACT } from "./contract.js";
 import { isStatusOnlyModel } from "../safety/status-only-models.js";
+
+let cachedJSZip: typeof JSZip | undefined;
+async function loadJSZip(): Promise<typeof JSZip> {
+  if (!cachedJSZip) cachedJSZip = (await import("jszip")).default;
+  return cachedJSZip;
+}
+let cachedStlLoader: typeof import("three/examples/jsm/loaders/STLLoader.js")["STLLoader"] | undefined;
+async function loadStlLoader() {
+  if (!cachedStlLoader) cachedStlLoader = (await import("three/examples/jsm/loaders/STLLoader.js")).STLLoader;
+  return cachedStlLoader;
+}
 
 const MAX_PARTS = 64;
 const MAX_FILAMENT = 64;
@@ -54,9 +64,10 @@ function nonEmptyText(value: unknown, label: string): string {
 }
 
 /** Parse a binary or ASCII STL buffer into an indexed mesh, merging bit-identical vertices so edges stay shared. */
-function parseMeshBuffer(buffer: Buffer, label: string): Mesh {
+async function parseMeshBuffer(buffer: Buffer, label: string): Promise<Mesh> {
   let geometry;
   try {
+    const STLLoader = await loadStlLoader();
     geometry = new STLLoader().parse(Uint8Array.from(buffer).buffer);
     const positions = geometry.getAttribute("position");
     if (!positions || positions.count < 3 || positions.count % 3 !== 0) throw new Error("no triangles");
@@ -282,6 +293,7 @@ function filamentColours(parts: Part[]): string[] | undefined {
 
 async function writeAssemblies(objects: Assembly[], outPath: string, application: string,
                                transforms = plateTransforms(objects), labels: {plateNames?: string[]; materials?: string[]} = {}): Promise<void> {
+  const JSZip = await loadJSZip();
   const zip = new JSZip();
   const colours = filamentColours(objects.flatMap(object => object.parts));
   // The 3MF identifies the stock. Printer, filament and process profiles are still chosen for the slice.
@@ -528,7 +540,7 @@ export async function writeCadProject3mf(
     if (partBuffers !== undefined) {
       const preloaded = partBuffers.get(index);
       if (!preloaded) fail(`${label} is missing from verified part buffers.`);
-      mesh = parseMeshBuffer(preloaded, label);
+      mesh = await parseMeshBuffer(preloaded, label);
     } else {
       mesh = await readMesh(path.join(partsDir, `${index}.stl`), label);
     }
@@ -781,6 +793,7 @@ export async function writeCadProject3mf(
     } else fail(`edits[${index}].op is unknown.`);
   }
   // A fresh archive with the base's files in their order: JSZip would otherwise add directory entries the base never had.
+  const JSZip = await loadJSZip();
   const output = new JSZip();
   for (const [name, entry] of Object.entries(zip.files)) {
     if (entry.dir) continue;

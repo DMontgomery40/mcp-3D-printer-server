@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { loadSafe3mfArchive, readBoundedPrintFile } from "../safety/archive.js";
+import { inspectSafe3mfEntries, readBoundedPrintFile } from "../safety/archive.js";
 import { plainSlicerError, UNKNOWN_SLICER_ERROR } from "../slicer/slicer-messages.js";
 
 /**
@@ -55,9 +55,9 @@ async function readFacts(filePath: string, plateIndex: number): Promise<SlicedFi
     };
     return { plate_count: 1, settings: headerSettings(`${await read(0)}\n${await read(Math.max(0, stat.size - size))}`) };
   }
-  const zip = await loadSafe3mfArchive(await readBoundedPrintFile(filePath));
-  const plates = new Set(Object.keys(zip.files).flatMap(name => /^Metadata\/plate_([1-9]\d*)\.gcode$/.exec(name)?.[1] ?? []));
-  const text = async (name: string) => zip.file(name)?.async("string");
+  const archive = inspectSafe3mfEntries(await readBoundedPrintFile(filePath));
+  const plates = new Set(archive.names().flatMap(name => /^Metadata\/plate_([1-9]\d*)\.gcode$/.exec(name)?.[1] ?? []));
+  const text = async (name: string) => (await archive.read(name))?.toString("utf8");
   let settings: SlicedFileFacts["settings"] = {};
   const project = await text("Metadata/project_settings.config");
   if (project) {
@@ -73,7 +73,7 @@ async function readFacts(filePath: string, plateIndex: number): Promise<SlicedFi
     } catch { /* the settings stay unknown */ }
   }
   // Only the plate G-code's header, never the whole (often hundreds of MB) as a string.
-  const gcode = await zip.file(`Metadata/plate_${plateIndex + 1}.gcode`)?.async("nodebuffer");
+  const gcode = await archive.read(`Metadata/plate_${plateIndex + 1}.gcode`);
   // The project settings are authoritative; the plate's G-code header adds the layer count.
   if (gcode) settings = { ...headerSettings(gcode.subarray(0, 64 * 1024).toString("latin1")), ...settings };
   let estimate: SlicedFileFacts["estimate"];

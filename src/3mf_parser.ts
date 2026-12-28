@@ -1,8 +1,18 @@
-import JSZip from 'jszip';
-import { parseStringPromise } from 'xml2js';
+import type JSZip from 'jszip';
 import { ThreeMFData, BambuSlicerConfig, ThreeMFMetadata, ThreeMFObject, ThreeMFBuildItem, AMSFilamentMapping, ThreeMFPlateObjects } from './types.js';
 import * as fs from 'fs/promises';
-import { readSafe3mfArchive } from './safety/archive.js';
+import { inspectSafe3mfFile } from './safety/archive.js';
+
+let cachedJSZip: typeof JSZip | undefined;
+async function loadJSZip(): Promise<typeof JSZip> {
+    if (!cachedJSZip) cachedJSZip = (await import('jszip')).default;
+    return cachedJSZip;
+}
+let cachedParseStringPromise: typeof import('xml2js')['parseStringPromise'] | undefined;
+async function loadParseStringPromise() {
+    if (!cachedParseStringPromise) cachedParseStringPromise = (await import('xml2js')).parseStringPromise;
+    return cachedParseStringPromise;
+}
 
 // Parses Bambu Studio's JSON config data
 function parseBambuJSONConfig(jsonData: any): Partial<BambuSlicerConfig> {
@@ -144,6 +154,7 @@ async function parse3DModelConfig(zip: JSZip): Promise<{ metadata: ThreeMFMetada
 
     const modelContent = await modelFile.async('string');
     try {
+        const parseStringPromise = await loadParseStringPromise();
         const parsedXml = await parseStringPromise(modelContent, {
             explicitArray: false, 
             mergeAttrs: true,
@@ -204,6 +215,7 @@ export async function parse3MF(filePath: string): Promise<ThreeMFData> {
     console.error(`Parsing 3MF file: ${filePath}`);
     try {
         const data = await fs.readFile(filePath);
+        const JSZip = await loadJSZip();
         const zip = await JSZip.loadAsync(data);
 
         // List files for debugging
@@ -243,13 +255,14 @@ export async function analyze3MFPlateObjects(
     plateIndex: number = 0
 ): Promise<ThreeMFPlateObjects> {
     // Bounded, with colliding or inconsistent entry names refused, as the other 3MF reads here.
-    const { zip } = await readSafe3mfArchive(filePath);
+    const { archive } = await inspectSafe3mfFile(filePath);
     const plateNumber = plateIndex + 1;
-    const sliceInfo = zip.file('Metadata/slice_info.config');
-    if (!sliceInfo) {
+    const sliceInfoBytes = await archive.read('Metadata/slice_info.config');
+    if (!sliceInfoBytes) {
         throw new Error('This 3MF has no Metadata/slice_info.config, so it was not sliced by Bambu Studio or OrcaSlicer and has no skip-object ids. Slice it first.');
     }
-    const parsed = await parseStringPromise(await sliceInfo.async('string'), { explicitArray: true });
+    const parseStringPromise = await loadParseStringPromise();
+    const parsed = await parseStringPromise(sliceInfoBytes.toString('utf8'), { explicitArray: true });
     const plates: any[] = parsed?.config?.plate ?? [];
     const selected = plates.find(plate => (plate?.metadata ?? [])
         .some((item: any) => item?.$?.key === 'index' && Number(item?.$?.value) === plateNumber));
@@ -266,10 +279,10 @@ export async function analyze3MFPlateObjects(
 
     // First-layer area and box, attached by name only where one instance and one box carry it.
     const boxes = new Map<string, any[]>();
-    const plateFile = zip.file(`Metadata/plate_${plateNumber}.json`);
-    if (plateFile) {
+    const plateFileBytes = await archive.read(`Metadata/plate_${plateNumber}.json`);
+    if (plateFileBytes) {
         try {
-            const plateJson = JSON.parse(await plateFile.async('string'));
+            const plateJson = JSON.parse(plateFileBytes.toString('utf8'));
             for (const box of Array.isArray(plateJson?.bbox_objects) ? plateJson.bbox_objects : []) {
                 if (typeof box?.name !== 'string' || box.name === 'wipe_tower') continue;
                 boxes.set(box.name, [...(boxes.get(box.name) ?? []), box]);

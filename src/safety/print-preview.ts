@@ -9,7 +9,7 @@
  * that face reads as it will.
  * Deterministic: the same bytes always give the same pictures.
  */
-import { deflateSync } from "zlib";
+import zlib, { deflateSync } from "zlib";
 
 export interface PreviewView { name: "top" | "bed_side"; label: string; png_base64: string; width: number; height: number }
 export interface PrintPreview {
@@ -33,18 +33,22 @@ function parseColour(value: unknown): [number, number, number] | undefined {
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
-const crcTable = (() => {
-  const table = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let c = n;
-    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    table[n] = c >>> 0;
-  }
-  return table;
-})();
+const nativeCrc32 = typeof (zlib as unknown as { crc32?: (data: Uint8Array) => number }).crc32 === "function"
+  ? (zlib as unknown as { crc32: (data: Uint8Array) => number }).crc32
+  : undefined;
+let crcTable: Uint32Array | undefined;
 function crc32(bytes: Uint8Array): number {
+  if (nativeCrc32) return nativeCrc32(bytes) >>> 0;
+  if (!crcTable) {
+    crcTable = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      crcTable[n] = c >>> 0;
+    }
+  }
   let c = 0xffffffff;
-  for (const b of bytes) c = crcTable[(c ^ b) & 255] ^ (c >>> 8);
+  for (let i = 0; i < bytes.length; i++) c = crcTable[(c ^ bytes[i]) & 255] ^ (c >>> 8);
   return (c ^ 0xffffffff) >>> 0;
 }
 function chunk(type: string, data: Uint8Array): Buffer {
@@ -63,7 +67,7 @@ export function encodePng(width: number, height: number, rgb: Uint8Array): Buffe
   const header = Buffer.alloc(13);
   header.writeUInt32BE(width, 0); header.writeUInt32BE(height, 4);
   header[8] = 8; header[9] = 2; header[10] = 0; header[11] = 0; header[12] = 0;
-  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", header), chunk("IDAT", deflateSync(raw, { level: 9 })), chunk("IEND", new Uint8Array())]);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", header), chunk("IDAT", deflateSync(raw, { level: 3 })), chunk("IEND", new Uint8Array())]);
 }
 
 interface Segment { x0: number; y0: number; x1: number; y1: number; z: number; tool: number; width: number }
@@ -181,29 +185,42 @@ export function renderPrintPreview(gcode: string, colours: unknown[] = []): Prin
   // Fine enough for 0.3 mm ruler ticks (at least 4 px/mm) whenever the plate's drawn area allows.
   const ppm = Math.min(8, Math.max(1, MAX_PIXELS / span));
   const width = Math.max(1, Math.ceil((maxX - minX) * ppm)), height = Math.max(1, Math.ceil((maxY - minY) * ppm));
-  const palette = (tool: number) => parseColour(colours[tool]) ?? [40, 40, 40];
+  const parsedPalette = new Map<number, [number, number, number]>();
+  const palette = (tool: number): [number, number, number] => {
+    let rgb = parsedPalette.get(tool);
+    if (!rgb) {
+      rgb = parseColour(colours[tool]) ?? [40, 40, 40];
+      parsedPalette.set(tool, rgb);
+    }
+    return rgb;
+  };
   const used = new Set<number>();
-  const draw = (top: boolean) => {
-    const depth = new Float64Array(width * height).fill(top ? -Infinity : Infinity);
-    const toolAt = new Int16Array(width * height).fill(-1);
-    for (const s of segments) {
-      used.add(s.tool);
-      const ax = (s.x0 - minX) * ppm, ay = (maxY - s.y0) * ppm, bx = (s.x1 - minX) * ppm, by = (maxY - s.y1) * ppm;
-      // Each line at its extrusion width, so a surface's lines meet as they do on the part.
-      const radius = Math.max(0.5, s.width * ppm / 2), r2 = radius * radius, reach = Math.ceil(radius);
-      const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / Math.max(0.5, radius / 2)));
-      for (let i = 0; i <= steps; i++) {
-        const cx = ax + (bx - ax) * i / steps, cy = ay + (by - ay) * i / steps;
-        for (let dy = -reach; dy <= reach; dy++) for (let dx = -reach; dx <= reach; dx++) {
-          if (dx * dx + dy * dy > r2) continue;
-          const px = Math.floor(cx + dx), py = Math.floor(cy + dy);
-          if (px < 0 || py < 0 || px >= width || py >= height) continue;
-          const k = py * width + px;
-          if (top ? s.z >= depth[k] : s.z <= depth[k]) { depth[k] = s.z; toolAt[k] = s.tool; }
-        }
+  const pixels = width * height;
+  const topDepth = new Float32Array(pixels).fill(-Infinity);
+  const bedDepth = new Float32Array(pixels).fill(Infinity);
+  const topTool = new Int16Array(pixels).fill(-1);
+  const bedTool = new Int16Array(pixels).fill(-1);
+  for (const s of segments) {
+    used.add(s.tool);
+    const ax = (s.x0 - minX) * ppm, ay = (maxY - s.y0) * ppm, bx = (s.x1 - minX) * ppm, by = (maxY - s.y1) * ppm;
+    // Each line at its extrusion width, so a surface's lines meet as they do on the part.
+    const radius = Math.max(0.5, s.width * ppm / 2), r2 = radius * radius, reach = Math.ceil(radius);
+    const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / Math.max(0.5, radius / 2)));
+    const sz = Math.fround(s.z);
+    for (let i = 0; i <= steps; i++) {
+      const cx = ax + (bx - ax) * i / steps, cy = ay + (by - ay) * i / steps;
+      for (let dy = -reach; dy <= reach; dy++) for (let dx = -reach; dx <= reach; dx++) {
+        if (dx * dx + dy * dy > r2) continue;
+        const px = Math.floor(cx + dx), py = Math.floor(cy + dy);
+        if (px < 0 || py < 0 || px >= width || py >= height) continue;
+        const k = py * width + px;
+        if (sz >= topDepth[k]) { topDepth[k] = sz; topTool[k] = s.tool; }
+        if (sz <= bedDepth[k]) { bedDepth[k] = sz; bedTool[k] = s.tool; }
       }
     }
-    const rgb = new Uint8Array(width * height * 3);
+  }
+  const renderView = (top: boolean, depth: Float32Array, toolAt: Int16Array) => {
+    const rgb = new Uint8Array(pixels * 3);
     const zRange = Math.max(1e-6, maxZ - minZ);
     for (let py = 0; py < height; py++) for (let px = 0; px < width; px++) {
       // The bed side is the part turned over top to bottom, so its text reads as it will on the part.
@@ -220,7 +237,7 @@ export function renderPrintPreview(gcode: string, colours: unknown[] = []): Prin
     }
     return encodePng(width, height, rgb).toString("base64");
   };
-  const top = draw(true), bed = draw(false);
+  const top = renderView(true, topDepth, topTool), bed = renderView(false, bedDepth, bedTool);
   return {
     views: [
       { name: "top", label: "Top, as it sits on the bed", png_base64: top, width, height },

@@ -7,7 +7,7 @@ import { DIAGNOSTICS_INPUT_PROPERTIES, DIAGNOSTICS_OUTPUT_SCHEMA, appVersion, bu
 import {FLIGHT_RECORD_PROPERTIES,FLIGHT_RECORD_DESCRIPTION,FLIGHT_RECORD_OUTPUT_SCHEMA,flightReadOptions,flightRecordResult,FLIGHT_ASSESS_PROPERTIES,FLIGHT_ASSESS_REQUIRED,FLIGHT_ASSESS_DESCRIPTION,PRINT_EVIDENCE_GUIDANCE,visualSubmission} from "./counterpart/flight-tools.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import type { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import {
   ListResourcesRequestSchema,
   ReadResourceRequestSchema,
@@ -70,7 +70,7 @@ import {
 } from "./fusion-mcp-bridge.js";
 import { createServer as createHttpServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from "node:http";
 import { createHash, randomUUID } from "node:crypto";
-import * as THREE from 'three';
+import type * as THREE from 'three';
 import { PrinterFactory } from "./printers/printer-factory.js";
 import { STLManipulator, SUPPORT_TYPES, type BambuSliceOptions, type ProcessOverrides, type SliceOutput } from "./stl/stl-manipulator.js";
 import { parsePauseLayers, readPlateGcode, pausedLayers, machinePauseGcode } from "./slicer/layer-pauses.js";
@@ -127,7 +127,7 @@ import {
   saveTemplate,
 } from "./slicer/templates.js";
 import { analyze3MFPlateObjects, parse3MF, ThreeMFData } from './3mf_parser.js';
-import { BambuImplementation } from "./printers/bambu.js";
+import type { BambuImplementation } from "./printers/bambu.js";
 import type { OctoPrintImplementation } from "./printers/octoprint.js";
 import { OctoPrintAppKeys } from "./printers/octoprint-appkeys.js";
 import {
@@ -150,7 +150,7 @@ import { PRINT_ROUTES, connectionForRoute, routeOf, routeOptions, writeEnvValues
 import { resolveStudioPrintOptions, usedNozzleCount, type CallerPrintOptions } from "./studio-print-options.js";
 import { inspectPrintFile } from "./safety/print-file.js";
 import { previewPrintFile } from "./safety/print-preview.js";
-import { loadSafe3mfArchive } from "./safety/archive.js";
+import { inspectSafe3mfEntries } from "./safety/archive.js";
 
 /** inspect_print_file's preview: drawn from the snapshot's own bytes, refused if they aren't the inspected ones. */
 async function previewOfSnapshot(snapshot: string, plateIndex: number, sha256: string) {
@@ -158,13 +158,13 @@ async function previewOfSnapshot(snapshot: string, plateIndex: number, sha256: s
   if (createHash("sha256").update(bytes).digest("hex") !== sha256) throw new Error("The file changed while it was being inspected; nothing was previewed.");
   let gcode: string, projectColours: unknown[] | undefined;
   if (snapshot.toLowerCase().endsWith(".3mf")) {
-    const zip = await loadSafe3mfArchive(bytes);
-    const entry = zip.file(`Metadata/plate_${plateIndex + 1}.gcode`);
-    if (!entry) return undefined;
-    gcode = await entry.async("string");
-    const settings = zip.file("Metadata/project_settings.config");
-    if (settings) {
-      try { const parsed = JSON.parse(await settings.async("string")); if (Array.isArray(parsed?.filament_colour)) projectColours = parsed.filament_colour; } catch { /* colours fall back to the G-code header */ }
+    const zip = inspectSafe3mfEntries(bytes);
+    const plateBytes = await zip.read(`Metadata/plate_${plateIndex + 1}.gcode`);
+    if (!plateBytes) return undefined;
+    gcode = plateBytes.toString("utf8");
+    const settingsBytes = await zip.read("Metadata/project_settings.config");
+    if (settingsBytes) {
+      try { const parsed = JSON.parse(settingsBytes.toString("utf8")); if (Array.isArray(parsed?.filament_colour)) projectColours = parsed.filament_colour; } catch { /* colours fall back to the G-code header */ }
     }
   } else gcode = bytes.toString("utf8");
   const preview = await previewPrintFile({ gcode, ...(projectColours ? { projectColours } : {}) });
@@ -172,7 +172,6 @@ async function previewOfSnapshot(snapshot: string, plateIndex: number, sha256: s
 }
 import { assertSameTerminalJob, externalStorageState, validatePrinterState } from "./safety/printer-state.js";
 import { uniquePrintName, withPrinterOperation, withPrintSnapshot } from "./safety/artifact.js";
-import { checkedFile } from "./printers/bambu.js";
 import { CONFIRMATION_UNAVAILABLE, confirmationTimedOut, confirmationTimeoutMs } from "./safety/confirmation.js";
 import { validateExpectedPeaks, type ExpectedPeakTemperatures, type PrintSafetyOptions } from "./safety/expected-peaks.js";
 import { DESIGN_PROMPTS, FDM_CAPABILITY_GUIDANCE, FDM_CAPABILITY_RESOURCE, FDM_CAPABILITY_URI, FDM_FIT_GUIDANCE, FDM_FIT_RESOURCE, FDM_FIT_URI, FDM_SLICING_PROMPT, SERVER_INSTRUCTIONS, slicingGuidance } from "./design-guidance.js";
@@ -1487,7 +1486,8 @@ class ThreeDPrinterMCPServer {
     const projectName = threeMfFilename.replace(/\.3mf$/i, "");
     const presetName = `${projectName}_plate_${plateIndex + 1}`;
     const clientJobId = Date.now();
-    const bambu = this.printerFactory.getImplementation("bambu") as unknown as BambuImplementation;
+    const bambu = await this.printerFactory.getImplementation("bambu") as unknown as BambuImplementation;
+    const { checkedFile } = await import("./printers/bambu.js");
     const dualNozzle = isDualNozzleModel(model);
 
     return withPrinterOperation(devIp, devId, (assertActive) => withPrintSnapshot(options.threeMFPath, async (snapshot, retainForDispatchedUpload) => {
@@ -3549,10 +3549,10 @@ class ThreeDPrinterMCPServer {
           }
 
           case "counterpart_print_assess":
-            return flightRecordResult(this.counterpart.assessPrintRecord(target,visualSubmission(args)));
+            return flightRecordResult(await this.counterpart.assessPrintRecord(target,visualSubmission(args)));
 
           case "counterpart_print_record":
-            return flightRecordResult(this.counterpart.printRecord(target,flightReadOptions(args)),args?.frame_format==="images");
+            return flightRecordResult(await this.counterpart.printRecord(target,flightReadOptions(args)),args?.frame_format==="images");
 
           case "counterpart_print_progress":
             return structured(await this.counterpart.printProgress(target, type.toLowerCase() === "bambu" ? { connectionMode: resolveConnection({}).mode } : {}));
@@ -3669,7 +3669,7 @@ class ThreeDPrinterMCPServer {
             }
             // Validate everything before any printer traffic.
             const slotRequest = buildAmsSlotRequest(slotArgs, profile);
-            const bambu = this.printerFactory.getImplementation("bambu") as unknown as BambuImplementation;
+            const bambu = await this.printerFactory.getImplementation("bambu") as unknown as BambuImplementation;
             result = await bambu.setAmsSlot(host, bambuSerial, bambuToken, slotRequest);
             break;
           }
@@ -3682,7 +3682,7 @@ class ThreeDPrinterMCPServer {
 
           case "connect_printer": {
             if (type.toLowerCase() !== "octoprint") throw new Error(`connect_printer is for OctoPrint, which can be running without a connection to its printer; ${type} needs no connect step.`);
-            const octoprint = this.printerFactory.getImplementation("octoprint") as unknown as OctoPrintImplementation;
+            const octoprint = await this.printerFactory.getImplementation("octoprint") as unknown as OctoPrintImplementation;
             const optionalText = (value: unknown, field: string) => {
               if (value === undefined) return undefined;
               if (typeof value !== "string" || !value.trim()) throw new Error(`Invalid ${field}: expected a non-empty string.`);
@@ -4031,8 +4031,8 @@ class ThreeDPrinterMCPServer {
                 throw new Error("Bambu serial number and access token are required for Bambu 3MF printing.");
               }
 
-              const factoryImplementation = this.printerFactory.getImplementation('bambu');
-              if (!(factoryImplementation instanceof BambuImplementation)) {
+              const factoryImplementation = await this.printerFactory.getImplementation('bambu') as unknown as BambuImplementation;
+              if (typeof factoryImplementation.print3mf !== 'function') {
                 throw new Error("Internal error: Could not get Bambu printer implementation.");
               }
 
@@ -4217,6 +4217,7 @@ class ThreeDPrinterMCPServer {
                 throw new Error("Custom section requires all min/max bounds to be specified");
               }
               
+              const THREE = await import('three');
               sectionBox = new THREE.Box3(
                 new THREE.Vector3(
                   Number(args.custom_min_x),
@@ -4407,8 +4408,8 @@ class ThreeDPrinterMCPServer {
                 );
 
                 // --- Prepare Implementation and Print Options --- 
-                const factoryImplementation = this.printerFactory.getImplementation('bambu');
-                if (!(factoryImplementation instanceof BambuImplementation)) {
+                const factoryImplementation = await this.printerFactory.getImplementation('bambu') as unknown as BambuImplementation;
+                if (typeof factoryImplementation.print3mf !== 'function') {
                     throw new Error("Internal error: Could not get Bambu printer implementation.");
                 }
                 implementation = factoryImplementation; // Assign to outer scope variable
@@ -4685,17 +4686,17 @@ class ThreeDPrinterMCPServer {
   // Delegating methods to printer implementations
   
   /** Scope read defaults identically for resource URIs and tool calls. */
-  private printerReadTarget(host: string, port: string, type: string, apiKey?: string, bambuSerial?: string, bambuToken?: string) {
-    const implementation = this.printerFactory.getImplementation(type);
+  private async printerReadTarget(host: string, port: string, type: string, apiKey?: string, bambuSerial?: string, bambuToken?: string) {
+    const implementation = await this.printerFactory.getImplementation(type);
     if (type.toLowerCase() === "bambu") {
       const sameHost = isConfiguredDefaultHost(host, DEFAULT_HOST);
       const serial = bambuSerial ?? (sameHost ? DEFAULT_BAMBU_SERIAL : "");
       const token = bambuToken ?? (sameHost ? DEFAULT_BAMBU_TOKEN : "");
       const model = sameHost && serial === DEFAULT_BAMBU_SERIAL ? DEFAULT_BAMBU_MODEL : undefined;
-      return { implementation, key: `${serial}:${token}`, model };
+      return { implementation, key: `${serial}:${token}`, model, isBambu: true };
     }
     const sameTarget = isConfiguredDefaultTarget(host, port, DEFAULT_HOST, DEFAULT_PORT);
-    return { implementation, key: apiKey ?? (sameTarget ? DEFAULT_API_KEY : ""), model: undefined };
+    return { implementation, key: apiKey ?? (sameTarget ? DEFAULT_API_KEY : ""), model: undefined, isBambu: false };
   }
 
   async getPrinterStatus(
@@ -4706,7 +4707,7 @@ class ThreeDPrinterMCPServer {
     bambuSerial?: string,
     bambuToken?: string
   ) {
-    const { implementation, key } = this.printerReadTarget(host, port, type, apiKey, bambuSerial, bambuToken);
+    const { implementation, key } = await this.printerReadTarget(host, port, type, apiKey, bambuSerial, bambuToken);
     return implementation.getStatus(host, port, key);
   }
 
@@ -4718,8 +4719,8 @@ class ThreeDPrinterMCPServer {
     bambuSerial?: string,
     bambuToken?: string
   ) {
-    const { implementation, key, model } = this.printerReadTarget(host, port, type, apiKey, bambuSerial, bambuToken);
-    if (implementation instanceof BambuImplementation) return implementation.getFiles(host, port, key, model);
+    const { implementation, key, model, isBambu } = await this.printerReadTarget(host, port, type, apiKey, bambuSerial, bambuToken);
+    if (isBambu) return (implementation as unknown as BambuImplementation).getFiles(host, port, key, model);
     return implementation.getFiles(host, port, key);
   }
 
@@ -4732,8 +4733,8 @@ class ThreeDPrinterMCPServer {
     bambuSerial?: string,
     bambuToken?: string
   ) {
-    const { implementation, key, model } = this.printerReadTarget(host, port, type, apiKey, bambuSerial, bambuToken);
-    if (implementation instanceof BambuImplementation) return implementation.getFile(host, port, key, filename, model);
+    const { implementation, key, model, isBambu } = await this.printerReadTarget(host, port, type, apiKey, bambuSerial, bambuToken);
+    if (isBambu) return (implementation as unknown as BambuImplementation).getFile(host, port, key, filename, model);
     return implementation.getFile(host, port, key, filename);
   }
 
@@ -4761,7 +4762,7 @@ class ThreeDPrinterMCPServer {
 
     try {
       if (scratchDir) fs.writeFileSync(tempFilePath, gcode);
-      const implementation = this.printerFactory.getImplementation(type);
+      const implementation = await this.printerFactory.getImplementation(type);
       
       if (type.toLowerCase() === "bambu") {
         const bambuApiKey = `${bambuSerial}:${bambuToken}`;
@@ -4784,7 +4785,7 @@ class ThreeDPrinterMCPServer {
     gcodeFilename: string,
     options: PrintSafetyOptions = {}
   ) {
-    const implementation = this.printerFactory.getImplementation(type);
+    const implementation = await this.printerFactory.getImplementation(type);
     
     if (type.toLowerCase() === "bambu") {
       const bambuApiKey = `${bambuSerial}:${bambuToken}`;
@@ -4803,7 +4804,7 @@ class ThreeDPrinterMCPServer {
     bambuToken: string,
     bambuDispatch?: () => Promise<any>
   ) {
-    const implementation = this.printerFactory.getImplementation(type);
+    const implementation = await this.printerFactory.getImplementation(type);
     
     if (type.toLowerCase() === "bambu") {
       const bambuApiKey = `${bambuSerial}:${bambuToken}`;
@@ -4824,7 +4825,7 @@ class ThreeDPrinterMCPServer {
     temperature: unknown,
     options: PrintSafetyOptions = {}
   ) {
-    const implementation = this.printerFactory.getImplementation(type);
+    const implementation = await this.printerFactory.getImplementation(type);
     
     if (type.toLowerCase() === "bambu") {
       const bambuApiKey = `${bambuSerial}:${bambuToken}`;
@@ -4962,6 +4963,7 @@ class ThreeDPrinterMCPServer {
       return;
     }
 
+    const { StreamableHTTPServerTransport } = await import("@modelcontextprotocol/sdk/server/streamableHttp.js");
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: this.runtimeConfig.statefulSession ? () => randomUUID() : undefined,
       enableJsonResponse: this.runtimeConfig.enableJsonResponse

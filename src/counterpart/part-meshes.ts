@@ -11,10 +11,18 @@
  */
 import fs from "node:fs/promises";
 import path from "node:path";
-import type JSZip from "jszip";
-import { readSafe3mfArchive } from "../safety/archive.js";
+import { inspectSafe3mfFile, type Safe3mfInspector } from "../safety/archive.js";
 import { listModelPlates } from "./model-plates.js";
 import { COUNTERPART_CONTRACT } from "./contract.js";
+
+const RE_VERTEX = /<(?:\w+:)?vertex\b([^>]*)\/?>/g;
+const RE_X = /\bx="([^"]+)"/;
+const RE_Y = /\by="([^"]+)"/;
+const RE_Z = /\bz="([^"]+)"/;
+const RE_TRIANGLE = /<(?:\w+:)?triangle\b([^>]*)\/?>/g;
+const RE_V1 = /\bv1="(\d+)"/;
+const RE_V2 = /\bv2="(\d+)"/;
+const RE_V3 = /\bv3="(\d+)"/;
 
 const MAX_MODEL_BYTES = 128 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 256 * 1024 * 1024;
@@ -61,34 +69,41 @@ function compose(a: number[], b: number[]): number[] {
   return out;
 }
 
-type ModelFile = { scale: number; objects: Map<string, string> };
+type ModelFile = { scale: number; text: string; objects: Map<string, string> };
 
 /** The model files, read once each within the byte budgets. */
-function modelReader(zip: JSZip) {
+function modelReader(archive: Safe3mfInspector) {
   const files = new Map<string, ModelFile | string>();
   let total = 0;
   return async (name: string): Promise<ModelFile | string> => {
     const known = files.get(name);
     if (known !== undefined) return known;
-    const file = zip.file(name);
     let result: ModelFile | string;
-    if (!file) result = `the model part ${name} is missing from the file`;
+    if (!archive.has(name)) result = `the model part ${name} is missing from the file`;
     else {
-      const bytes = await file.async("nodebuffer");
-      total += bytes.length;
-      if (bytes.length > MAX_MODEL_BYTES) result = `its model part ${name} is larger than ${MAX_MODEL_BYTES / 1024 / 1024} MiB`;
-      else if (total > MAX_TOTAL_BYTES) result = `the 3MF's model parts are larger than ${MAX_TOTAL_BYTES / 1024 / 1024} MiB in all`;
+      const declared = archive.sizeOf(name);
+      if (declared !== undefined && declared > MAX_MODEL_BYTES) result = `its model part ${name} is larger than ${MAX_MODEL_BYTES / 1024 / 1024} MiB`;
+      else if (declared !== undefined && total + declared > MAX_TOTAL_BYTES) result = `the 3MF's model parts are larger than ${MAX_TOTAL_BYTES / 1024 / 1024} MiB in all`;
       else {
-        const text = bytes.toString("utf8");
-        const unit = /<(?:\w+:)?model\b[^>]*\bunit="(\w+)"/.exec(text)?.[1] ?? "millimeter";
-        const objects = new Map<string, string>();
-        // An <object .../> closes itself: its (empty) body never runs on into the next object's.
-        for (const object of text.matchAll(/<(?:\w+:)?object\b([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:\w+:)?object>)/g)) {
-          const id = /\bid="(\d+)"/.exec(object[1])?.[1];
-          if (id) objects.set(id, object[2] ?? "");
+        const bytes = await archive.read(name);
+        if (!bytes) result = `the model part ${name} is missing from the file`;
+        else {
+          total += bytes.length;
+          if (bytes.length > MAX_MODEL_BYTES) result = `its model part ${name} is larger than ${MAX_MODEL_BYTES / 1024 / 1024} MiB`;
+          else if (total > MAX_TOTAL_BYTES) result = `the 3MF's model parts are larger than ${MAX_TOTAL_BYTES / 1024 / 1024} MiB in all`;
+          else {
+            const text = bytes.toString("utf8");
+            const unit = /<(?:\w+:)?model\b[^>]*\bunit="(\w+)"/.exec(text)?.[1] ?? "millimeter";
+            const objects = new Map<string, string>();
+            // An <object .../> closes itself: its (empty) body never runs on into the next object's.
+            for (const object of text.matchAll(/<(?:\w+:)?object\b([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:\w+:)?object>)/g)) {
+              const id = /\bid="(\d+)"/.exec(object[1])?.[1];
+              if (id) objects.set(id, object[2] ?? "");
+            }
+            // Only the root model's unit counts (3MF core spec); a model part's own is read and ignored.
+            result = { scale: UNITS[unit] ?? (name === ROOT ? fail(`The 3MF's unit "${unit}" is not one the 3MF standard defines.`) : 1), text, objects };
+          }
         }
-        // Only the root model's unit counts (3MF core spec); a model part's own is read and ignored.
-        result = { scale: UNITS[unit] ?? (name === ROOT ? fail(`The 3MF's unit "${unit}" is not one the 3MF standard defines.`) : 1), objects };
       }
     }
     files.set(name, result);
@@ -106,8 +121,10 @@ function parseMesh(model: ModelFile, file: string, id: string, mesh: string): Pa
   if (known) return known;
   let result: ParsedMesh;
   const vertices: number[] = [];
-  for (const v of mesh.matchAll(/<(?:\w+:)?vertex\b([^>]*)\/?>/g)) {
-    const x = Number(/\bx="([^"]+)"/.exec(v[1])?.[1]), y = Number(/\by="([^"]+)"/.exec(v[1])?.[1]), z = Number(/\bz="([^"]+)"/.exec(v[1])?.[1]);
+  RE_VERTEX.lastIndex = 0;
+  for (let v = RE_VERTEX.exec(mesh); v !== null; v = RE_VERTEX.exec(mesh)) {
+    const attrs = v[1];
+    const x = Number(RE_X.exec(attrs)?.[1]), y = Number(RE_Y.exec(attrs)?.[1]), z = Number(RE_Z.exec(attrs)?.[1]);
     vertices.push(x, y, z);
   }
   const count = vertices.length / 3;
@@ -115,10 +132,16 @@ function parseMesh(model: ModelFile, file: string, id: string, mesh: string): Pa
   if (!vertices.every(Number.isFinite)) result = `a vertex of object ${id} in ${file} is not a number`;
   else {
     result = { vertices: Float64Array.from(vertices), corners: new Uint32Array() };
-    for (const tri of mesh.matchAll(/<(?:\w+:)?triangle\b([^>]*)\/?>/g)) {
-      const c = ["v1", "v2", "v3"].map(key => Number(new RegExp(`\\b${key}="(\\d+)"`).exec(tri[1])?.[1]));
-      if (!c.every(k => Number.isInteger(k) && k >= 0 && k < count)) { result = `a triangle of object ${id} in ${file} names a vertex it doesn't have`; break; }
-      corners.push(c[0], c[1], c[2]);
+    RE_TRIANGLE.lastIndex = 0;
+    for (let tri = RE_TRIANGLE.exec(mesh); tri !== null; tri = RE_TRIANGLE.exec(mesh)) {
+      const attrs = tri[1];
+      const v1 = Number(RE_V1.exec(attrs)?.[1]);
+      const v2 = Number(RE_V2.exec(attrs)?.[1]);
+      const v3 = Number(RE_V3.exec(attrs)?.[1]);
+      if (!Number.isInteger(v1) || v1 < 0 || v1 >= count || !Number.isInteger(v2) || v2 < 0 || v2 >= count || !Number.isInteger(v3) || v3 < 0 || v3 >= count) {
+        result = `a triangle of object ${id} in ${file} names a vertex it doesn't have`; break;
+      }
+      corners.push(v1, v2, v3);
     }
     if (typeof result !== "string") result.corners = Uint32Array.from(corners);
   }
@@ -166,13 +189,29 @@ function stl(values: number[]): Buffer {
   buffer.write("counterpart_part_meshes", 0, "ascii");
   buffer.writeUInt32LE(count, 80);
   for (let i = 0; i < count; i++) {
-    const p = values.slice(i * 9, i * 9 + 9); // nine numbers: cheap beside the file write
-    const u = [p[3] - p[0], p[4] - p[1], p[5] - p[2]], v = [p[6] - p[0], p[7] - p[1], p[8] - p[2]];
-    const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
-    const length = Math.hypot(n[0], n[1], n[2]) || 1;
+    const base = i * 9;
+    const p0 = values[base], p1 = values[base + 1], p2 = values[base + 2];
+    const p3 = values[base + 3], p4 = values[base + 4], p5 = values[base + 5];
+    const p6 = values[base + 6], p7 = values[base + 7], p8 = values[base + 8];
+    const ux = p3 - p0, uy = p4 - p1, uz = p5 - p2;
+    const vx = p6 - p0, vy = p7 - p1, vz = p8 - p2;
+    const nx = uy * vz - uz * vy;
+    const ny = uz * vx - ux * vz;
+    const nz = ux * vy - uy * vx;
+    const length = Math.hypot(nx, ny, nz) || 1;
     const at = 84 + i * 50;
-    n.forEach((value, k) => buffer.writeFloatLE(value / length, at + k * 4));
-    p.forEach((value, k) => buffer.writeFloatLE(value, at + 12 + k * 4));
+    buffer.writeFloatLE(nx / length, at);
+    buffer.writeFloatLE(ny / length, at + 4);
+    buffer.writeFloatLE(nz / length, at + 8);
+    buffer.writeFloatLE(p0, at + 12);
+    buffer.writeFloatLE(p1, at + 16);
+    buffer.writeFloatLE(p2, at + 20);
+    buffer.writeFloatLE(p3, at + 24);
+    buffer.writeFloatLE(p4, at + 28);
+    buffer.writeFloatLE(p5, at + 32);
+    buffer.writeFloatLE(p6, at + 36);
+    buffer.writeFloatLE(p7, at + 40);
+    buffer.writeFloatLE(p8, at + 44);
   }
   return buffer;
 }
@@ -195,16 +234,16 @@ export async function partMeshes(args: Record<string, unknown>): Promise<PartMes
   if (typeof args.three_mf_path !== "string" || !args.three_mf_path.trim()) fail("three_mf_path must name a 3MF file.");
   if (typeof args.out_dir !== "string" || !args.out_dir.trim()) fail("out_dir must name an existing folder.");
   const source = path.resolve(args.three_mf_path);
-  const plates = await listModelPlates(source);
-  const { zip } = await readSafe3mfArchive(source);
-  const settings = await zip.file("Metadata/model_settings.config")?.async("string") ?? "";
+  const { archive } = await inspectSafe3mfFile(source);
+  const plates = await listModelPlates(source, { archive });
+  const settings = (await archive.read("Metadata/model_settings.config"))?.toString("utf8") ?? "";
   const hasPlates = /<plate\b/.test(settings);
   const colours = new Map(plates.project_filaments.flatMap(f => f.colour && /^#[0-9A-Fa-f]{6}/.test(f.colour) ? [[f.index, f.colour.slice(0, 7).toUpperCase()]] : []));
-  const read = modelReader(zip);
+  const read = modelReader(archive);
   const root = await read(ROOT);
   if (typeof root === "string") fail(`This 3MF has no model to draw: ${root}.`);
   const rootScale = (root as ModelFile).scale;
-  const items = [...(await zip.file(ROOT)!.async("string")).matchAll(/<(?:\w+:)?item\b([^>]*)\/?>/g)].map(item => item[1]);
+  const items = [...(root as ModelFile).text.matchAll(/<(?:\w+:)?item\b([^>]*)\/?>/g)].map(item => item[1]);
   if (!plates.plates.some(plate => plate.parts.length)) fail("This 3MF has no printable part to draw.");
 
   const folder = await newFolder(args.out_dir, path.basename(source, path.extname(source)));

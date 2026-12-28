@@ -1,13 +1,26 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
+import type { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 import { ErrorCode, type CallToolResult, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import { exec, execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
+
+let cachedStlLoader: typeof import("three/examples/jsm/loaders/STLLoader.js")["STLLoader"] | undefined;
+async function loadStlLoader() {
+  if (!cachedStlLoader) cachedStlLoader = (await import("three/examples/jsm/loaders/STLLoader.js")).STLLoader;
+  return cachedStlLoader;
+}
+let cachedAjvValidator: AjvJsonSchemaValidator | undefined;
+async function getAjvValidator(): Promise<AjvJsonSchemaValidator> {
+  if (!cachedAjvValidator) {
+    const { AjvJsonSchemaValidator: Validator } = await import("@modelcontextprotocol/sdk/validation/ajv");
+    cachedAjvValidator = new Validator();
+  }
+  return cachedAjvValidator;
+}
 
 const execFileAsync = promisify(execFile);
 const execAsync = promisify(exec);
@@ -186,6 +199,7 @@ export async function regularStl(filePath: string, deadline: EditDeadline): Prom
     const buffer = Buffer.alloc(stat.size);
     await read(buffer, 0);
     if (!buffer.subarray(0, header.length).equals(header)) throw new Error("STL changed during validation");
+    const STLLoader = await loadStlLoader();
     geometry = new STLLoader().parse(buffer.buffer as ArrayBuffer);
     const positions = geometry.getAttribute("position");
     if (!positions || positions.count < 3 || positions.count % 3 !== 0 || !positions.array.every(Number.isFinite)) throw new Error("invalid vertices");
@@ -486,7 +500,7 @@ export class BlenderMcpBridge {
     const tool = session.tools.find((tool) => tool.name === name);
     if (!tool) throw new BlenderError("The requested tool is not advertised by Blender MCP. Call blender_mcp_status with connect:true to inspect available tools.");
     let valid: boolean;
-    try { valid = new AjvJsonSchemaValidator().getValidator(tool.inputSchema)(args).valid; }
+    try { valid = (await getAjvValidator()).getValidator(tool.inputSchema)(args).valid; }
     catch { throw new BlenderError("Blender MCP advertised an unsupported input schema for this tool."); }
     if (!valid) throw new BlenderError("Blender tool arguments do not match its advertised input schema. Call blender_mcp_status with connect: true and tool_names: [\"<tool>\"] to read the schema.");
     session.markDispatched();
