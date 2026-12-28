@@ -274,23 +274,171 @@ test("CAD setup proves a fresh installation and status uses the verified marker"
   }
 });
 
+/** An engine on a computer with nothing installed: `uv venv` makes the runtime, everything else answers as setup expects. */
+async function freshEngine(t, { uv = true, fetch, hold } = {}) {
+  const { CadEngine } = await import("../dist/cad-engine.js");
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "cad-first-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const data = path.join(root, "data"), calls = [];
+  const system = {
+    platform: "linux",
+    run: async (file, args) => {
+      calls.push({ file, args });
+      if (file === "uv" && !uv) throw Object.assign(new Error("spawn uv ENOENT"), { code: "ENOENT" });
+      if (args[0] === "venv") {
+        await hold;
+        const site = path.join(data, "runtime", "lib", "python3.12", "site-packages");
+        await fs.mkdir(path.join(data, "runtime", "bin"), { recursive: true });
+        await fs.writeFile(path.join(data, "runtime", "bin", "python"), "stub");
+        for (const file of ["scipy/stats/tests/test_a.py", "scipy/stats/kept.py", "OCP/gp/__init__.pyi", "skimage/__init__.pyi",
+          "threejs_materials/pbr_properties/_assets/felt/normal.png", "threejs_materials/pbr_properties/wood.py"]) {
+          await fs.mkdir(path.join(site, path.dirname(file)), { recursive: true });
+          await fs.writeFile(path.join(site, file), "x");
+        }
+      }
+      if (args[0] === "pip") {
+        await fs.mkdir(path.join(data, "cache", "wheels"), { recursive: true });
+        await fs.writeFile(path.join(data, "cache", "wheels", "kept"), "x".repeat(4096));
+      }
+      if (args.includes("smoke"))
+        return { stdout: JSON.stringify({ build123d: "0.13.0", watertight: true, manifold: true, step_valid: true, solid_count: 1 }) };
+      if (args.includes("parameters")) return { stdout: "{}" };
+      if (args.includes("build")) throw new Error("the script was reached");
+      return { stdout: "" };
+    },
+  };
+  const make = () => new CadEngine({ dataDir: data, outputRoots: [root], system, ...(fetch ? { fetch } : {}) });
+  return { root, data, calls, make, system, engine: make() };
+}
+const design = (root, more = {}) => ({ script: "P = {}\ndef build(): pass", output_dir: root, name: "part", ...more });
+const installs = (calls) => calls.filter((c) => c.args[0] === "venv").length;
+
+test("the engine is in by default: the first cad_run installs it once, keeps no downloads, and has its own time for the design", async (t) => {
+  let release;
+  const { root, data, calls, make } = await freshEngine(t, { hold: new Promise((resolve) => { release = resolve; }) });
+  // Two servers of the same computer start designing at once. Installing takes longer than the first call's own timeout,
+  // and that time is not the design's; the second waits for it like any queued run.
+  const start = (timeout_ms) => make().run(design(root, { timeout_ms })).catch((e) => e);
+  const runs = [start(900)];
+  while (!installs(calls)) await new Promise((resolve) => setTimeout(resolve, 10));
+  runs.push(start(20_000));
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  release();
+  for (const result of await Promise.all(runs)) assert.match(result.message, /the script was reached/);
+  assert.equal(installs(calls), 1);
+  const site = path.join(data, "runtime", "lib", "python3.12", "site-packages");
+  const left = (await fs.readdir(site, { recursive: true, withFileTypes: true })).filter((e) => e.isFile()).map((e) => path.relative(site, path.join(e.parentPath, e.name))).sort();
+  // lazy_loader reads skimage's stubs at run time: only the CAD kernel's own are dead weight.
+  assert.deepEqual(left, ["scipy/stats/kept.py", "skimage/__init__.pyi", "threejs_materials/pbr_properties/wood.py"]);
+  await assert.rejects(fs.stat(path.join(data, "cache")), { code: "ENOENT" });
+  assert.equal((await make().status()).ready, true);
+});
+
+test("an install that has no room or fails says so in a sentence, and a full disk gets its space back", async (t) => {
+  const { CadEngine } = await import("../dist/cad-engine.js");
+  const full = await freshEngine(t);
+  const small = new CadEngine({ dataDir: full.data, outputRoots: [full.root], system: { platform: "linux", run: async (file, args) => { full.calls.push({ file, args }); return { stdout: "" }; } }, freeBytes: async () => 600e6 });
+  await assert.rejects(small.run(design(full.root)), (e) => /^There isn't enough free space.*this disk has 600 MB free\. Nothing was downloaded\.$/.test(e.message));
+  assert.equal(full.calls.length, 0);
+  // uv's log is not the message: its own error and last cause are, without this computer's paths.
+  const uvSays = (cause) => `CAD process failed (1): Using Python 3.12.16 environment at: runtime\nResolved 54 packages in 551ms\nDownloading numpy (16.0MiB)\nerror: Failed to download \`numpy==2.5.4\`\n  cause: Failed to extract archive: numpy.whl\n  cause: ${cause}\n`;
+  const failing = async (cause) => {
+    const f = await freshEngine(t), run = f.system.run;
+    f.system.run = async (file, args, options) => {
+      if (args[0] !== "pip") return run(file, args, options);
+      await run(file, args, options);
+      throw new Error(uvSays(cause));
+    };
+    return { ...f, error: await f.engine.run(design(f.root)).catch((e) => e) };
+  };
+  const offline = await failing("error sending request for url (https://files.pythonhosted.org/numpy.whl) to /home/me/cache");
+  assert.equal(offline.error.message, "The design engine could not be installed: Failed to download `numpy==2.5.4`: error sending request for url (https://files.pythonhosted.org/numpy.whl) to …. If this computer is offline, connect it, then try again.");
+  await fs.stat(path.join(offline.data, "cache"));
+  const filled = await failing("failed to write to file `/home/me/cache/a.so`: No space left on device (os error 28)");
+  assert.match(filled.error.message, /^This disk filled up.*has been deleted\.$/);
+  for (const name of ["cache", "runtime", "python"]) await assert.rejects(fs.stat(path.join(filled.data, name)), { code: "ENOENT" });
+});
+
+test("looking and fit checks never install anything: they say which call does", async (t) => {
+  const { root, calls, engine } = await freshEngine(t);
+  const model = path.join(root, "a.stl");
+  await fs.writeFile(model, "x");
+  for (const call of [engine.view({ model }), engine.checkFit({ model, reference: model })])
+    await assert.rejects(call, (e) => e.code === "cad-not-ready" && /cad_setup with install: true/.test(e.message));
+  assert.equal((await engine.ensureReady()).ready, false);
+  assert.equal(calls.length, 0);
+});
+
+test("an engine that was taken out frees its disk space and stays out until it is asked for", async (t) => {
+  const { root, data, calls, engine } = await freshEngine(t);
+  await engine.setup({ install: true });
+  const gone = await engine.setup({ remove: true });
+  assert.equal(gone.removed, true);
+  assert.equal(gone.ready, false);
+  assert.equal(gone.storage.installed_bytes, 0);
+  await assert.rejects(fs.stat(path.join(data, "runtime")), { code: "ENOENT" });
+  await assert.rejects(engine.run(design(root)), (e) => e.code === "cad-not-ready" && /taken out/.test(e.message));
+  assert.equal(installs(calls), 1, "a design never puts it back");
+  await assert.rejects(engine.setup({ install: true, remove: true }), /not both/);
+  const back = await engine.setup({ install: true });
+  assert.equal(back.ready, true);
+  assert.equal(back.removed, undefined);
+});
+
+test("a computer without uv gets the pinned one, and only that one", async (t) => {
+  const asked = [];
+  const wrong = await freshEngine(t, { uv: false, fetch: async (url) => {
+    asked.push(url);
+    return { ok: true, status: 200, arrayBuffer: async () => new TextEncoder().encode("not uv").buffer };
+  } });
+  await assert.rejects(wrong.engine.setup({ install: true }), (e) => e.code === "cad-uv-missing" && /did not match its pinned hash/.test(e.message));
+  assert.match(asked[0], /^https:\/\/github\.com\/astral-sh\/uv\/releases\/download\/0\.14\.0\/uv-(x86_64|aarch64)-unknown-linux-musl\.tar\.gz$/);
+  assert.equal(wrong.calls.some((c) => c.file === "tar"), false, "nothing unverified is unpacked or run");
+  const offline = await freshEngine(t, { uv: false, fetch: async () => { throw new Error("getaddrinfo ENOTFOUND"); } });
+  await assert.rejects(offline.engine.run(design(offline.root)), (e) => e.code === "cad-uv-missing" && /internet connection/.test(e.message));
+});
+
+test("cad_view refuses what it cannot show before anything runs", async (t) => {
+  const { root, engine } = await freshEngine(t);
+  const model = path.join(root, "a.stl");
+  await fs.writeFile(model, "x");
+  for (const [args, said] of [
+    [{ model: path.join(root, "a.blend") }, /\.stl, \.obj/],
+    [{ model, views: [] }, /views must be/],
+    [{ model, views: ["sideways"] }, /views must be/],
+    [{ model, views: [{ azimuth: 0, elevation: 91 }] }, /views must be/],
+    [{ model, focus: { center_mm: [0, 0], radius_mm: 1 } }, /focus must be/],
+    [{ model, section: { axis: "w" } }, /section must be/],
+    [{ model, color: "teal" }, /color must be/],
+    [{ model, output_dir: "/" }, /allowed output/],
+    [{ model, spin: true }, /accepts only/],
+  ]) await assert.rejects(engine.view(args), said);
+});
+
 test("CAD setup does not mark a runtime ready when confinement cannot start", async (t) => {
   const { CadEngine } = await import("../dist/cad-engine.js");
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "cad-no-sandbox-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const calls = [];
+  let refusal = Error("bwrap denied user namespace");
   const e = new CadEngine({
     dataDir: root,
     outputRoots: [root],
     system: {
       platform: "linux",
       run: async (file) => {
-        if (file === "bwrap") throw Error("bwrap denied user namespace");
+        calls.push(file);
+        if (file === "bwrap") throw refusal;
         return { stdout: "" };
       },
     },
   });
-  await assert.rejects(e.setup({ install: true }), /bwrap denied/);
+  await assert.rejects(e.setup({ install: true }), (error) => error.code === "cad-confinement-unavailable" && /bwrap denied/.test(error.message));
   assert.equal((await e.status()).ready, false);
+  // The first design installs the engine by itself, so a computer without bubblewrap hears it before any download.
+  refusal = Object.assign(Error("spawn bwrap ENOENT"), { code: "ENOENT" });
+  await assert.rejects(e.run({ script: "P = {}\ndef build():\n    pass\n", output_dir: root, name: "x" }), (error) => error.code === "cad-confinement-unavailable" && /Install it.*Nothing was downloaded/.test(error.message));
+  assert.deepEqual([...new Set(calls)], ["bwrap"], "nothing was downloaded or installed");
 });
 
 test("CAD parameter edits retain the prior checkpoint and use separate build and inspection processes", async (t) => {

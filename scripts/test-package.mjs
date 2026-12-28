@@ -60,9 +60,9 @@ try {
   const others = (await fs.readdir(path.join(directory, "node_modules"))).filter((name) => !name.startsWith(".")).sort();
   assert.deepEqual(others.filter((name) => !["@img", "@emnapi", "detect-libc", "semver", "sharp", "tslib"].includes(name)), ["mcp-3d-printer-server"]);
   // CadEngine.fingerprint() reads these: a changed byte would make every user set the CAD engine up again.
-  for (const file of ["dist/cad-engine.js", ...["process", "storage", "serial", "refusal", "contracts"].map((name) => `dist/cad/${name}.js`)])
+  for (const file of ["dist/cad-engine.js", ...["process", "storage", "serial", "refusal", "contracts", "trim"].map((name) => `dist/cad/${name}.js`)])
     assert.deepEqual(await fs.readFile(path.join(installed, file)), await fs.readFile(path.join(root, file)), `${file} must ship unchanged`);
-  for (const file of ['src/cad/worker.py','src/cad/geometry.py','src/cad/requirements.lock','src/cad/requirements.in'])
+  for (const file of ['src/cad/worker.py','src/cad/geometry.py','src/cad/view.py','src/cad/requirements.lock','src/cad/requirements.in'])
     assert.equal(await fs.readFile(path.join(installed,file),'utf8'),await fs.readFile(path.join(root,file),'utf8'),`Packed CAD asset differs: ${file}`);
   for (const target of Object.values(pkg.bin)) await fs.access(path.join(installed, target));
   // Resolve the optional native processor from the installed tarball, not this checkout.
@@ -84,7 +84,7 @@ try {
     const names = (await client.listTools()).tools.map((tool) => tool.name);
     for (const name of ["get_printer_status", "print_3mf", "blender_mcp_status", "blender_mcp_call", "blender_mcp_edit_model"]) assert.ok(names.includes(name));
     for (const name of ["camera_stream_start", "camera_frame", "camera_stream_stop"]) assert.ok(names.includes(name));
-    for (const name of ['cad_status','cad_setup','cad_run','cad_check_fit']) assert.ok(names.includes(name));
+    for (const name of ['cad_status','cad_setup','cad_run','cad_check_fit','cad_view']) assert.ok(names.includes(name));
     assert.equal((await client.callTool({name:'cad_status',arguments:{}})).structuredContent.ready,false);
     assert.match((await client.getPrompt({name:'cad_design'})).messages[0].content.text,/load_scan/);
     const frame = await client.callTool({name: "camera_frame", arguments: {}});

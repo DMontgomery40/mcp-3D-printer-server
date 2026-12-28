@@ -1,0 +1,207 @@
+"""The engine's viewer: pictures of a model file, made for an agent to look at rather than a person to steer.
+
+One call answers one question about a shape: what it looks like from any side, what a detail looks like up close, what
+is inside it, or how far it is from another model. It draws with the engine's own depth-buffered renderer, so it needs
+no window, no graphics card and no design application.
+"""
+import json
+import math
+import zipfile
+from pathlib import Path
+
+import numpy as np
+import trimesh
+from PIL import Image, ImageDraw, ImageFont
+
+from geometry import _Proximity, manifold, perspective
+
+MAX_TRIANGLES = 2_000_000
+MODEL, OTHER, CUT = (79, 166, 186), (226, 132, 62), (222, 92, 70)
+NAMED = {'perspective': (35, 26), 'front': (0, 0), 'back': (180, 0), 'right': (90, 0), 'left': (-90, 0), 'top': (0, 90), 'bottom': (0, -90)}
+# The half nearest the eye of the matching view comes off, so the cut faces it.
+KEEP = {'x': 'below', 'y': 'above', 'z': 'below'}
+FACING = {('x', 'below'): (62, 20), ('x', 'above'): (-62, 20), ('y', 'above'): (28, 20), ('y', 'below'): (152, 20),
+          ('z', 'below'): (28, 58), ('z', 'above'): (28, -58)}
+
+
+def load(file):
+    """The file as one mesh in millimetres as stored, with a colour per triangle when it brings its own."""
+    kind = Path(file).suffix.lower()
+    colours = None
+    if kind in ('.step', '.stp'):
+        from build123d import import_step
+        shape = import_step(file)
+        size = shape.bounding_box().size
+        points, triangles = shape.tessellate(max(1e-3, 5e-4 * math.sqrt(size.X ** 2 + size.Y ** 2 + size.Z ** 2)), 0.2)
+        m = trimesh.Trimesh([(p.X, p.Y, p.Z) for p in points], triangles, process=False)
+    elif kind == '.3mf':
+        m, colours = _project(file)
+    else:
+        m = trimesh.load(file, force='mesh', process=False)
+        if not isinstance(m, trimesh.Trimesh):
+            raise ValueError('The file holds no triangle mesh.')
+        if m.visual.kind in ('vertex', 'face'):
+            colours = np.asarray(m.visual.face_colors)[:, :3]
+    if not len(m.faces) or len(m.faces) > MAX_TRIANGLES or not np.isfinite(m.vertices).all():
+        raise ValueError(f'The model must have finite vertices and 1 to {MAX_TRIANGLES} triangles.')
+    m = trimesh.Trimesh(m.vertices, m.faces, process=False)
+    m.merge_vertices()
+    return m, colours
+
+
+def _project(file):
+    """Every printable part of a 3MF where its plate puts it, in its filament's colour when the project names one."""
+    from project3mf import _read
+    objects, _ = _read(file)
+    try:
+        with zipfile.ZipFile(file) as archive:
+            named = json.loads(archive.read('Metadata/project_settings.config')).get('filament_colour') or []
+    except (KeyError, ValueError, AttributeError):
+        named = []
+    palette = []
+    for text in named:
+        try: palette.append(tuple(int(str(text).lstrip('#')[i:i + 2], 16) for i in (0, 2, 4)))
+        except ValueError: palette.append(MODEL)
+    meshes, colours = [], []
+    for item in objects:
+        for place in item.placements:
+            for part in item.parts:
+                mesh = part.mesh.copy()
+                mesh.apply_transform(place)
+                meshes.append(mesh)
+                colour = palette[part.filament - 1] if 0 < part.filament <= len(palette) else MODEL
+                colours.append(np.tile(np.array(colour, dtype=np.uint8), (len(mesh.faces), 1)))
+    if not meshes: raise ValueError('The 3MF has no printable part to show.')
+    return trimesh.util.concatenate(meshes), np.concatenate(colours) if palette else None
+
+
+def cut(m, axis, at, keep):
+    """The kept side of an axis plane. A closed solid gets its cut faces; an open scan is left open there."""
+    normal = np.zeros(3)
+    normal[axis] = 1.0 if keep == 'above' else -1.0
+    offset = float(at) * normal[axis]
+    solid = manifold(m) if m.is_volume else None
+    if solid is not None and solid.status().name == 'NoError':
+        kept = solid.trim_by_plane(normal.tolist(), offset).to_mesh()
+        out = trimesh.Trimesh(np.asarray(kept.vert_properties)[:, :3], np.asarray(kept.tri_verts), process=False)
+    else:
+        out = trimesh.intersections.slice_mesh_plane(m, normal, normal * offset, cap=False)
+    if out is None or not len(out.faces):
+        return None, None
+    on_plane = np.abs(out.triangles[:, :, axis] - at).max(axis=1) < max(1e-4 * float(max(m.extents)), 1e-4)
+    return out, on_plane & (np.abs(out.face_normals[:, axis]) > .999)
+
+
+def heat(values, top):
+    """Blue where the surfaces meet, through green and yellow, to red at `top` and beyond."""
+    stops = np.array([(52, 96, 190), (60, 170, 150), (236, 208, 70), (208, 52, 44)], dtype=float)
+    at = np.clip(values / top, 0, 1) * (len(stops) - 1)
+    low = np.minimum(at.astype(int), len(stops) - 2)
+    return stops[low] + (stops[low + 1] - stops[low]) * (at - low)[:, None]
+
+
+def distances(a, b):
+    """How far A's surface lies from B's: exact at points spread over A, and near enough per triangle for a picture."""
+    points = trimesh.sample.sample_surface(a, 4000, seed=1)[0]
+    exact = _Proximity(b).distances(points)
+    from scipy.spatial import cKDTree
+    cloud = np.vstack([trimesh.sample.sample_surface(b, 200_000, seed=1)[0], b.vertices])
+    return exact, cKDTree(cloud).query(a.triangles_center, workers=1)[0]
+
+
+def triad(draw, size, azimuth, elevation, font):
+    """Which way X, Y and Z point in this picture."""
+    az, el = math.radians(azimuth), math.radians(elevation)
+    right = np.array([math.cos(az), math.sin(az), 0])
+    up = np.array([-math.sin(az) * math.sin(el), math.cos(az) * math.sin(el), math.cos(el)])
+    arm, x0, y0 = size * .055, size * .085, size * .915
+    for name, axis, colour in (('X', 0, (196, 48, 48)), ('Y', 1, (40, 132, 60)), ('Z', 2, (44, 84, 190))):
+        x, y = x0 + arm * right[axis], y0 - arm * up[axis]
+        if abs(x - x0) + abs(y - y0) < arm * .12: continue       # it points at the eye
+        draw.line((x0, y0, x, y), fill=colour, width=max(2, size // 300))
+        draw.text((x + (x - x0) * .28, y + (y - y0) * .28), name, fill=colour, font=font, anchor='mm')
+
+
+def describe(m):
+    return {'size_mm': [round(float(v), 3) for v in m.extents], 'bounds_mm': [[round(float(v), 3) for v in row] for row in m.bounds],
+            'triangles': int(len(m.faces)), 'watertight': bool(m.is_watertight)}
+
+
+def view(request):
+    m, own = load(request['model'])
+    name = request['model_name']
+    result = {'model': describe(m)}
+    colour = request.get('color')
+    wanted = tuple(int(colour[i:i + 2], 16) for i in (1, 3, 5)) if colour and colour != 'own' else None
+    if colour == 'own' and own is None:
+        raise ValueError('This file has no colours of its own (textures are not read).')
+    # A layer is one mesh with a colour per triangle; a scene is what one picture shows.
+    paint = lambda mesh, rgb: np.tile(np.array(rgb, dtype=np.float32), (len(mesh.faces), 1))
+    base = paint(m, wanted) if wanted else own if own is not None else paint(m, MODEL)
+    scenes = [(name, [(m, base)])]
+    if 'compare' in request:
+        other, _ = load(request['compare'])
+        exact, each = distances(m, other)
+        back, _ = distances(other, m)
+        top = max(float(np.percentile(each, 98)), 0.05)
+        result['compare'] = {**describe(other), 'distance_mm': {
+            'model_to_compare': {'mean': round(float(exact.mean()), 4), 'p95': round(float(np.percentile(exact, 95)), 4), 'max': round(float(exact.max()), 4)},
+            'compare_to_model': {'mean': round(float(back.mean()), 4), 'p95': round(float(np.percentile(back, 95)), 4), 'max': round(float(back.max()), 4)},
+            'method': 'exact distance to the other surface at 4000 points spread over each model; neither model was moved or scaled'}}
+        scenes = [(f'{name} (teal) with {request["compare_name"]} (orange)', [(m, paint(m, MODEL)), (other, paint(other, OTHER))]),
+                  (f'{name} by distance to {request["compare_name"]}: blue 0, red {top:.2f} mm or more', [(m, heat(each, top))])]
+    if 'section' in request:
+        axis = 'xyz'.index(request['section']['axis'])
+        keep = request['section'].get('keep') or KEEP[request['section']['axis']]
+        at = request['section'].get('at_mm')
+        at = float(m.bounds[:, axis].mean()) if at is None else float(at)
+        parts, open_cut = [], False
+        for title, layers in scenes[:1]:                          # a cut shows the insides: no distance picture
+            kept = []
+            for index, (mesh, rgb) in enumerate(layers):
+                half, faces = cut(mesh, axis, at, keep)
+                if half is None: continue
+                open_cut |= not mesh.is_volume
+                shades = paint(half, wanted or MODEL if index == 0 else OTHER)
+                shades[faces] = CUT if index == 0 else (150, 84, 36)
+                kept.append((half, shades))
+            if not kept:
+                raise ValueError(f'Nothing is left {keep} {"xyz"[axis]} = {at:g} mm.')
+            parts.append((f'{title}, cut at {"xyz"[axis]} = {at:g} mm', kept))
+        scenes = parts
+        result['section'] = {'axis': 'xyz'[axis], 'at_mm': round(at, 4), 'keep': keep, 'capped': not open_cut}
+    default = [dict(zip(('azimuth', 'elevation'), FACING[('xyz'[axis], keep)]))] if 'section' in request else ['perspective']
+    angles = []
+    for item in request.get('views') or default:
+        angles.append((item, *NAMED[item]) if isinstance(item, str) else (f'azimuth {item["azimuth"]:g}, elevation {item["elevation"]:g}', item['azimuth'], item['elevation']))
+    focus = (np.asarray(request['focus']['center_mm'], dtype=float), float(request['focus']['radius_mm'])) if 'focus' in request else None
+
+    tiles = len(scenes) * len(angles)
+    columns = 1 if tiles == 1 else 2 if tiles <= 4 else 3
+    size = {1: 1100, 2: 800, 3: 600}[columns]
+    font, small = ImageFont.load_default(size=size // 42), ImageFont.load_default(size=size // 34)
+    sheet = Image.new('RGB', (columns * size, -(-tiles // columns) * size), '#f5f5f2')
+    pictured = []
+    for angle, azimuth, elevation in angles:
+        for title, layers in scenes:
+            whole = layers[0][0] if len(layers) == 1 else trimesh.util.concatenate([mesh for mesh, _ in layers])
+            shades = np.concatenate([rgb for _, rgb in layers])
+            # Drawn at twice the size and reduced: smooth edges without a graphics card.
+            tile = perspective(whole, size * 2, azimuth, elevation, focus, shades, creases=len(whole.faces) <= 250_000).resize((size, size), Image.LANCZOS)
+            if focus:                                 # up close, the model fills the picture: keep the words readable
+                light = Image.new('RGB', tile.size, '#f5f5f2')
+                plate = Image.new('L', tile.size, 0)
+                ImageDraw.Draw(plate).rectangle((0, 0, size, size * .085), fill=215)
+                ImageDraw.Draw(plate).rectangle((0, size * .83, size * .18, size), fill=215)
+                tile = Image.composite(light, tile, plate)
+            draw = ImageDraw.Draw(tile)
+            draw.text((size * .02, size * .016), f'{angle} | {title}', fill='black', font=font)
+            draw.text((size * .02, size * .05), ' x '.join(f'{v:.1f}' for v in m.extents) + ' mm' + (f', within {focus[1]:g} mm of {tuple(focus[0].tolist())}' if focus else ''), fill=(70, 70, 70), font=font)
+            triad(draw, size, azimuth, elevation, small)
+            place = len(pictured)
+            sheet.paste(tile, (place % columns * size, place // columns * size))
+            pictured.append(f'{angle}: {title}')
+    out = Path(request['output'])
+    sheet.save(out / 'view.png')
+    sheet.save(out / 'view.jpg', quality=88)
+    return {'units': 'mm', **result, 'pictures': pictured}

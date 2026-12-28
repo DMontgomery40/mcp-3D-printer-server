@@ -1,0 +1,96 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const data = process.env.CAD_E2E_DATA_DIR;
+const python = process.env.CAD_RENDER_PYTHON || (data && path.join(data, "runtime", "bin", "python"));
+const skip = !python && "set CAD_RENDER_PYTHON or CAD_E2E_DATA_DIR to a CAD runtime";
+const folder = fileURLToPath(new URL("../src/cad/", import.meta.url));
+const run = (body) => {
+  const result = spawnSync(python, ["-I", "-B", "-c", `import sys; sys.path.insert(0, ${JSON.stringify(folder)})\n${body}`], { encoding: "utf8", timeout: 60000 });
+  assert.equal(result.status, 0, result.stderr || String(result.error));
+  return result.stdout;
+};
+
+test("a cut shows the inside: capped in red on a closed part, left open on a scan", { skip }, () => {
+  run(String.raw`
+import numpy as np, trimesh
+from view import cut, CUT, MODEL
+box = trimesh.creation.box((20, 20, 20)); hole = trimesh.creation.box((10, 10, 10)); hole.invert()
+hollow = trimesh.util.concatenate([box, hole])
+half, faces = cut(hollow, 0, 2.0, 'below')
+assert half.is_volume and abs(half.bounds[1][0] - 2) < 1e-6 and abs(half.bounds[0][0] + 10) < 1e-6
+# The cut face is the 20 x 20 square less the 10 x 10 cavity.
+assert abs(half.area_faces[faces].sum() - 300) < 1e-3, half.area_faces[faces].sum()
+upper, _ = cut(hollow, 2, 2.0, 'above')
+assert abs(upper.bounds[0][2] - 2) < 1e-6
+scan = trimesh.Trimesh(box.vertices, box.faces[2:], process=False)
+half, faces = cut(scan, 1, 0.0, 'above')
+assert not half.is_watertight and not faces.any()
+assert cut(box, 0, -50, 'below') == (None, None)
+`);
+});
+
+test("a comparison measures both ways without moving either model", { skip }, () => {
+  run(String.raw`
+import numpy as np, trimesh
+from view import distances, heat
+a = trimesh.creation.box((20, 20, 20)); b = trimesh.creation.box((21, 20, 20))
+exact, each = distances(a, b)
+assert abs(exact.max() - .5) < 1e-6 and exact.min() < 1e-6
+assert len(each) == len(a.faces) and abs(each.max() - .5) < .1
+assert heat(np.array([0., 9.]), 1.0).round().tolist() == [[52, 96, 190], [208, 52, 44]]
+`);
+});
+
+test("a close-up draws what is in front of the eye, never what is behind it, from straight above too", { skip }, () => {
+  run(String.raw`
+import numpy as np, trimesh
+from geometry import perspective
+plate = trimesh.creation.box((400, 400, 2)); pin = trimesh.creation.box((4, 4, 4)); pin.apply_translation((0, 0, 3))
+m = trimesh.util.concatenate([plate, pin])
+red = np.tile([200, 0, 0], (len(m.faces), 1)); red[len(plate.faces):] = (0, 200, 0)
+for elevation in (90, 30):
+    picture = np.asarray(perspective(m, 200, 0, elevation, (np.array([0, 0, 5.0]), 5.0), red)).astype(int)
+    green = (picture[:, :, 1] > 2 * picture[:, :, 0]) & (picture[:, :, 1] > 40)
+    assert green[80:120, 80:120].mean() > .85, (elevation, green[80:120, 80:120].mean())
+# From below, the plate hides the pin, however close the eye is.
+picture = np.asarray(perspective(m, 200, 0, -90, (np.array([0, 0, 5.0]), 5.0), red)).astype(int)
+assert not ((picture[:, :, 1] > 2 * picture[:, :, 0]) & (picture[:, :, 1] > 40)).any()
+`);
+});
+
+test("cad_view reads STEP, 3MF, PLY and STL in confinement and returns one sheet", { skip: !data && "set CAD_E2E_DATA_DIR to an installed engine", timeout: 120000 }, async (t) => {
+  const { CadEngine } = await import("../dist/cad-engine.js");
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "cad-view-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  run(String.raw`
+import trimesh
+from build123d import Box, export_step
+out = ${JSON.stringify(root)}
+export_step(Box(30, 20, 10), out + '/part.step')
+m = trimesh.creation.box((30, 20, 10)); m.export(out + '/part.stl')
+m.visual.face_colors = [10, 200, 10, 255]; m.export(out + '/scan.ply')
+import zipfile
+v = ''.join('<vertex x="%g" y="%g" z="%g"/>' % tuple(p) for p in m.vertices); f = ''.join('<triangle v1="%d" v2="%d" v3="%d"/>' % tuple(p) for p in m.faces)
+with zipfile.ZipFile(out + '/plate.3mf', 'w') as z:
+    z.writestr('3D/3dmodel.model', '<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="1" type="model"><mesh><vertices>' + v + '</vertices><triangles>' + f + '</triangles></mesh></object></resources><build><item objectid="1"/></build></model>')
+`);
+  const engine = new CadEngine({ dataDir: data, outputRoots: [root] });
+  for (const file of ["part.step", "plate.3mf", "part.stl"]) {
+    const { receipt, jpeg } = await engine.view({ model: path.join(root, file) });
+    assert.deepEqual(receipt.model.size_mm, [30, 20, 10], file);
+    assert.equal(Buffer.from(jpeg, "base64").subarray(0, 2).toString("hex"), "ffd8", file);
+    assert.equal(receipt.image, undefined);
+  }
+  const { receipt } = await engine.view({ model: path.join(root, "scan.ply"), compare: path.join(root, "part.stl"), views: ["front", { azimuth: 120, elevation: 40 }], color: "own", output_dir: root });
+  assert.equal(receipt.pictures.length, 4);
+  assert.ok(receipt.compare.distance_mm.model_to_compare.max < 1e-6);
+  assert.equal((await fs.readFile(receipt.image)).subarray(1, 4).toString(), "PNG");
+  await assert.rejects(engine.view({ model: path.join(root, "part.stl"), color: "own" }), /no colours of its own/);
+  assert.deepEqual((await fs.readdir(data)).filter((name) => name.startsWith("view-")), []);
+});

@@ -145,12 +145,16 @@ test("CAD structured refusals pass the advertised output schema without wording 
   const dir = await mkdtemp(join(tmpdir(), "cad-codes-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const data = join(dir, "data");
+  // An installer that fails: nothing here may reach the network.
+  const { mkdir, writeFile, readdir } = await import("node:fs/promises");
+  await mkdir(join(dir, "bin"));
+  await writeFile(join(dir, "bin", "uv"), "#!/bin/sh\necho no wheels today >&2\nexit 1\n", { mode: 0o755 });
   const tr = new StdioClientTransport({
     command: process.execPath,
     args: [entry],
     cwd: dir,
     env: {
-      PATH: "/usr/bin:/bin",
+      PATH: `${join(dir, "bin")}:/usr/bin:/bin`,
       HOME: dir,
       MCP_TRANSPORT: "stdio",
       BAMBU_MODEL: "",
@@ -172,11 +176,11 @@ test("CAD structured refusals pass the advertised output schema without wording 
     arguments: { install: true },
   });
   assert.equal(result.isError, true);
-  assert.equal(result.structuredContent.code, "cad-uv-missing");
+  // macOS refuses the temporary volume first when it is not an internal disk with ownership.
+  assert.ok(["cad-failed", "cad-data-volume-refused"].includes(result.structuredContent.code), result.structuredContent.code);
   assert.equal(result.structuredContent.status, "error");
   assert.ok(result.structuredContent.message);
   assert.ok(result.structuredContent.storage.expected_download_bytes > 0);
-  const { writeFile, readdir } = await import("node:fs/promises");
   await writeFile(
     join(data, "operation.lock"),
     JSON.stringify({ pid: process.pid, operation: "setup" }),
@@ -197,7 +201,7 @@ test("CAD structured refusals pass the advertised output schema without wording 
   });
   assert.equal(expired.isError, true);
   assert.equal(expired.structuredContent.code, "cad-queue-timeout");
-  assert.deepEqual(await readdir(join(data, "queue")), []);
+  assert.deepEqual(await readdir(join(data, "queue")).catch(() => []), []);
 });
 
 test("cad_run's contract carries role and draft_reasons (scan-to-make #790)", async () => {

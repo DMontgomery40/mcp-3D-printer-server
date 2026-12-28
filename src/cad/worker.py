@@ -163,6 +163,9 @@ def main():
     elif mode == 'fit':
         from geometry import fit
         print(json.dumps(fit(request), allow_nan=False))
+    elif mode == 'view':
+        from view import view
+        print(json.dumps(view(request), allow_nan=False))
     elif mode == 'smoke':
         import socket
         import build123d as cad

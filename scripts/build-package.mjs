@@ -15,7 +15,7 @@ const SERVER = "dist/index.js";
 /** Installed by npm as an optional dependency, not bundled: it is a native library for the user's own platform. */
 const NATIVE = ["sharp"];
 /** CadEngine.fingerprint() reads these bytes. Shipping them unchanged keeps existing CAD setups valid. */
-const FINGERPRINTED = ["dist/cad-engine.js", ...["process", "storage", "serial", "refusal", "contracts"].map(name => `dist/cad/${name}.js`)];
+const FINGERPRINTED = ["dist/cad-engine.js", ...["process", "storage", "serial", "refusal", "contracts", "trim"].map(name => `dist/cad/${name}.js`)];
 /** The two HTTP commands only set the transport and then start dist/index.js. */
 const COMMANDS = ["dist/http-server.js", "dist/sse-server.js"];
 const COPIED = ["src", "docs/CAD.md", "README.md", "CHANGELOG.md", "CONTRIBUTORS.md", "LICENSE", "server.json",

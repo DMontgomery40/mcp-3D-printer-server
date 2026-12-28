@@ -1,6 +1,6 @@
 import { CAD_REFUSAL_CODES } from "./refusal.js";
 import { cadExampleLines } from "./examples.js";
-/** cad/1 is an optional engine owned by the printer MCP. Readiness comes from cad_status, not the capability. */
+/** cad/1 is the design engine owned by the printer MCP: in by default, left out with CAD_ENABLED=0. Readiness comes from cad_status, not the capability. */
 export function cadEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return !["0", "false", "off"].includes(
     env.CAD_ENABLED?.trim().toLowerCase() ?? "",
@@ -12,6 +12,7 @@ export const CAD_CAPABILITY = {
   setup: "cad_setup",
   run: "cad_run",
   checkFit: "cad_check_fit",
+  view: "cad_view",
   examples: "cad_examples",
   prompt: "cad_design",
 } as const;
@@ -39,6 +40,7 @@ const status = {
   build123d: { type: "string" },
   platform: { type: "string" },
   error: { type: "string" },
+  removed: { type: "boolean" },
   reverified: { type: "string" },
 };
 const failure = {
@@ -69,7 +71,7 @@ export const CAD_TOOLS = [
   {
     name: "cad_status",
     description:
-      "Read the optional code-CAD runtime's readiness and pinned version. Never installs or downloads anything. After an engine update or a macOS disk number change, an unchanged runtime can be verified again automatically. The check validates storage and repeats the confined build and STL and STEP round trip. A changed runtime still needs cad_setup with install: true.",
+      "Read the design engine's readiness and pinned version. Never installs or downloads anything: the first cad_run does that. removed means the person took the engine out. After an engine update or a macOS disk number change, an unchanged runtime can be verified again automatically. The check validates storage and repeats the confined build and STL and STEP round trip. A changed runtime still needs cad_setup with install: true.",
     inputSchema: {
       type: "object" as const,
       properties: {},
@@ -87,7 +89,7 @@ export const CAD_TOOLS = [
   {
     name: "cad_setup",
     description:
-      "Check the optional confined build123d runtime. With install: true, use uv to install pinned Python/packages in this MCP's data directory and prove a confined build plus STL/STEP round trip. On macOS, the data directory must be on an internal disk with file ownership enabled; external/network volumes are refused before installation. Native signatures are never modified. Never starts Blender, Fusion or a printer.",
+      "Check the design engine's confined build123d runtime. The first cad_run installs it by itself; install: true does it now, or repairs it: pinned Python and packages in this MCP's data directory, proved with a confined build plus STL/STEP round trip. It brings its own uv when the computer has none. remove: true takes the engine out and frees its disk space without touching saved designs; it then stays out until install: true. On macOS, the data directory must be on an internal disk with file ownership enabled; external/network volumes are refused before installation. Native signatures are never modified. Never starts Blender, Fusion or a printer.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -95,7 +97,13 @@ export const CAD_TOOLS = [
           type: "boolean",
           default: false,
           description:
-            "Install and verify the pinned optional runtime; false only checks it.",
+            "Install and verify the pinned runtime now; false only checks it.",
+        },
+        remove: {
+          type: "boolean",
+          default: false,
+          description:
+            "Take the engine out of this computer. Only when the person asks for it.",
         },
       },
       additionalProperties: false,
@@ -440,13 +448,83 @@ export const CAD_TOOLS = [
       ],
     ),
   },
+  {
+    name: "cad_view",
+    description:
+      "Look at a model file: returns a picture (and its measurements) of any STL, OBJ, PLY, GLB, 3MF or STEP, including a scan, from any side. Use it instead of opening a design application or writing a renderer. views picks up to 6 sides, by name or as azimuth/elevation. focus frames a detail. section cuts the model open and shows the cut faces in red. compare lays a second model over the first and adds a picture of the first coloured by its distance to the second, with the distances in mm; neither is moved or scaled, so give both the same frame. Units are the file's own, read as mm. cad_run already returns pictures of what it builds: use this for closer looks, insides, scans, files from elsewhere and before/after checks. Reads files only.",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        model: { type: "string", description: "Allowed model file: .stl, .obj, .ply, .glb, .3mf, .step or .stp." },
+        compare: { type: "string", description: "A second allowed model file in the same coordinates, such as the scan a part was made for." },
+        views: {
+          type: "array",
+          minItems: 1,
+          maxItems: 6,
+          description:
+            "Sides to picture, together on one sheet. Default: perspective, or the side that faces the cut.",
+          items: {
+            anyOf: [
+              { type: "string", enum: ["perspective", "front", "back", "left", "right", "top", "bottom"] },
+              {
+                type: "object",
+                properties: {
+                  azimuth: { type: "number", description: "Degrees around Z from the front (-Y) towards +X." },
+                  elevation: { type: "number", minimum: -90, maximum: 90, description: "Degrees above the horizon." },
+                },
+                required: ["azimuth", "elevation"],
+                additionalProperties: false,
+              },
+            ],
+          },
+        },
+        focus: {
+          type: "object",
+          description: "Frame only this ball of the model. What stands in front still hides it: pick a side with a clear line, or add a section.",
+          properties: {
+            center_mm: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3 },
+            radius_mm: { type: "number", exclusiveMinimum: 0 },
+          },
+          required: ["center_mm", "radius_mm"],
+          additionalProperties: false,
+        },
+        section: {
+          type: "object",
+          description: "Cut the model with an axis plane and look inside.",
+          properties: {
+            axis: { type: "string", enum: ["x", "y", "z"] },
+            at_mm: { type: "number", description: "Where to cut; the middle by default." },
+            keep: { type: "string", enum: ["below", "above"], description: "Which side stays. The default view faces the cut." },
+          },
+          required: ["axis"],
+          additionalProperties: false,
+        },
+        color: { type: "string", description: 'A #RRGGBB colour, or "own" to require the file\'s own colours (used by default when it has them; textures are not read).' },
+        output_dir: { type: "string", description: "Also save the sheet as a PNG in a new folder in this allowed directory." },
+        timeout_ms: timeout,
+      },
+      required: ["model"],
+      additionalProperties: false,
+    },
+    outputSchema: output(
+      {
+        units: { type: "string", const: "mm" },
+        model: { type: "object" },
+        compare: { type: "object" },
+        section: { type: "object" },
+        pictures: { type: "array", items: { type: "string" } },
+        image: { type: "string" },
+      },
+      ["units", "model", "pictures"],
+    ),
+  },
 ];
 export const CAD_DESIGN_PROMPT = {
   name: "cad_design",
   title: "Parametric code-CAD design",
   description:
     "MCP-owned rules for headless build123d designs and one-call parameter revisions.",
-  text: `Use code-CAD for dimensioned functional designs and parameter edits. Build in millimetres with build123d 0.13.0; the MCP owns the Python environment, execution, export, validation and rendering. Check cad_status and use cad_setup with install: true when needed. No Blender, Fusion, network or printer access is available to your script.
+  text: `Use code-CAD for dimensioned functional designs and parameter edits. Build in millimetres with build123d 0.13.0; the MCP owns the Python environment, execution, export, validation and rendering. The engine installs itself on the first cad_run; if cad_status says removed, the person took it out: ask before putting it back. No design application, network or printer access is available to your script. To look closer, inside, at a scan or at any other model file, use cad_view.
 Build early, in pieces. The first cad_run is a rough but complete model within your first few turns: each main body at about its size and place, in simple shapes. Then add one body, mechanism or detail per run, read what the run returns, and go on. Never write a whole multi-part script in your head, and never plan the full design in one long thought before the first run: build, look, then add. A wrong first guess costs one quick run; a long plan that was never built costs many minutes and is still unchecked. Every check below still applies; each runs as soon as the geometry it checks exists, not before the first build. Call cad_run once at a time: the engine runs one call at a time, so parallel calls only queue.
 A new design starts from the product, and each step before the first run is a sentence, not a study. First, name two or three products a person would buy for this request (search only when you are not sure what is sold) and say which one the design follows. Second, choose from the cookbook by purpose: the list below says what each example is for (cad_examples with no name returns it with each one's pattern and product). Read the one example whose use is nearest the request, with cad_examples and its name, and adapt its form and pattern, never its sizes. Third, and only then, choose the mechanism (a clamp, screw, spring, hinge or snap) and read a second example for it if you need one. A mechanism chosen before the product gives a bracket with the mechanism bolted on.
 State the purpose as data in the first build, as a short first version, and complete it as the design grows: a literal PURPOSE = {...} beside P (cad_run reads it from the source and resolves numeric references such as {"$param":"mass_g"} from P, with optional "scale"). "for": what it is for in the person's words (who uses it, where, doing what); "modelled_on": the bought product; "holds": [{"body": name, "mass_g": grams}] for what it carries; "mounts": [{"body": name, "by": "tape", "rests", "screw", "clamp", "hook" or "other"}] for each surface that takes the load; "user": [x, y, z], the eye of the person who uses it, in mm in the use() frame, when it shows them something; optional "jolt_g", "press_n", "reach_mm", "material" and "faces": {"body": name, "within_deg": 25}. Its words add requirements whatever you list: a holder, hook, stand, dock, mount, rack, bracket, cradle or organizer must name what it holds and what it mounts to; anything in a vehicle takes jolts of at least 1.5 g in every direction; a phone, tablet or screen it holds must face the user's eye within 25 degrees. Add use() beside build() once the main bodies exist, by the second or third run: return Compound(children=[...]) of the part as it is used, Z up and gravity along -Z, with each held object at its real size and pose labelled "held:<body>" and each surface it meets as a solid slab where it really is (a dash face at its real angle, a desk's underside, a wall) labelled "world:<body>", all touching the part where they really touch. cad_run computes the loads at each mount from that geometry (gravity on the part and what it holds, the jolts, a hand pressing the held object), checks tape against 3M VHB's published stresses and that a resting part neither tips, lifts nor slides, checks that a held screen faces the user, draws renders.use (from the user's eye when given) and reports it all in purpose. final: true is recorded only when ready is true; until then the result lists final_refused. A run that is not the design itself (a part exported only for cad_check_fit, a reference, a diagnostic) is a check: pass role: "check" to every cad_run that is not the design itself, so it is never mistaken for the model (it is never final and evaluates no PURPOSE). Every valid run that is not final carries draft_reasons, saying why. When a requirement fails, change the design the way the bought products solve it (a joint that aims it, a broader pad, a wider or heavier base), never the purpose.

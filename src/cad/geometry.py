@@ -667,26 +667,38 @@ def render(m, folder):
     return paths
 
 
-def perspective(m, size=1600, azimuth=35.0, elevation=26.0):
+def perspective(m, size=1600, azimuth=35.0, elevation=26.0, focus=None, colours=None, creases=True):
     """A three-quarter view in true perspective with a depth buffer (large flat faces defeat depth sorting at an
     angle). Seen from the front (-Y) turned `azimuth` degrees towards +X and raised `elevation` degrees, through a
     28 degree lens, framed to fill the picture. Smooth shading across facets that meet within 40 degrees, so a
     lofted or filleted surface reads as one surface and a real edge stays an edge; outlines where the surface steps
-    in depth or creases by more than 35 degrees. Every array operation is over all triangles at once."""
+    in depth or creases by more than 35 degrees. Every array operation is over all triangles at once.
+    `focus` (centre, radius) frames that ball instead of the whole mesh; `colours` gives each triangle its own RGB;
+    `creases` off leaves only the outlines, for a dense scan."""
     V, F, N = np.asarray(m.vertices, float), np.asarray(m.faces), np.asarray(m.face_normals, float)
-    centre, radius = m.bounds.mean(axis=0), max(float(np.linalg.norm(m.extents)) / 2, 1e-9)
+    centre, radius = focus or (m.bounds.mean(axis=0), max(float(np.linalg.norm(m.extents)) / 2, 1e-9))
     az, el = math.radians(azimuth), math.radians(elevation)
     to_eye = np.array([math.sin(az) * math.cos(el), -math.cos(az) * math.cos(el), math.sin(el)])
     d = -to_eye
-    r = np.cross(d, [0, 0, 1.0]); r /= np.linalg.norm(r)
+    r = np.cross(d, [0, 0, 1.0])
+    # Straight down or up, "right" is what it was on the way there.
+    r = r / np.linalg.norm(r) if np.linalg.norm(r) > 1e-6 else np.array([math.cos(az), math.sin(az), 0.0])
     u = np.cross(r, d)
     eye = centre + to_eye * radius / math.sin(math.radians(14)) * 1.06
     q = V - eye
     zc = q @ d
-    tx, ty = (q @ r) / zc, (q @ u) / zc
-    zoom = 0.86 * size / max(float(np.ptp(tx)), float(np.ptp(ty)), 1e-12)
-    X = size / 2 + zoom * (tx - (tx.min() + tx.max()) / 2)
-    Y = size / 2 - zoom * (ty - (ty.min() + ty.max()) / 2)
+    if focus is None:
+        tx, ty = (q @ r) / zc, (q @ u) / zc
+        zoom = 0.86 * size / max(float(np.ptp(tx)), float(np.ptp(ty)), 1e-12)
+        X = size / 2 + zoom * (tx - (tx.min() + tx.max()) / 2)
+        Y = size / 2 - zoom * (ty - (ty.min() + ty.max()) / 2)
+        ahead = np.ones(len(F), bool)
+    else:                                              # up close, part of the mesh can be beside or behind the eye
+        near = 0.05 * radius
+        ahead = (zc[F] > near).all(axis=1)
+        zc = np.maximum(zc, near)
+        zoom = 0.43 * size / math.tan(math.asin(min(1.0, radius / float(np.linalg.norm(eye - centre)))))
+        X, Y = size / 2 + zoom * (q @ r) / zc, size / 2 - zoom * (q @ u) / zc
     W = 1.0 / zc                                       # inverse depth is affine across a triangle on screen
     # light: key from the upper left of the viewer, a weaker fill from the right
     key = -0.55 * r + 0.75 * u - 0.45 * d; key /= np.linalg.norm(key)
@@ -703,11 +715,16 @@ def perspective(m, size=1600, azimuth=35.0, elevation=26.0):
         front = np.ones(len(F), bool)
         L = np.where(facing[:, None], L, np.where(smooth, lum(-corner.reshape(-1, 3)).reshape(-1, 3), lum(-N)[:, None]))
         N = np.where(facing[:, None], N, -N)
+    if focus is not None:                              # and only what reaches the picture is drawn
+        x, y = X[F], Y[F]
+        ahead &= (x.max(axis=1) > 0) & (x.min(axis=1) < size) & (y.max(axis=1) > 0) & (y.min(axis=1) < size)
+    front = front & ahead
     x, y, w, L = X[F][front], Y[F][front], W[F][front], L[front]
     Nf = N[front]
     det = (x[:, 1] - x[:, 0]) * (y[:, 2] - y[:, 0]) - (x[:, 2] - x[:, 0]) * (y[:, 1] - y[:, 0])
     ok = np.abs(det) > 1e-12
     x, y, w, L, Nf, det = x[ok], y[ok], w[ok], L[ok], Nf[ok], det[ok]
+    own = None if colours is None else np.asarray(colours, dtype=np.float32)[front][ok]
     if not len(x):                                     # nothing faces the eye (a mesh seen exactly edge-on)
         return Image.new('RGB', (size, size), '#f5f5f2')
     def plane(a):                                      # a(px, py) = a0 + gx (px - x0) + gy (py - y0)
@@ -732,7 +749,7 @@ def perspective(m, size=1600, azimuth=35.0, elevation=26.0):
     c0 = np.clip(np.ceil(np.where(np.isfinite(lo), lo, 0) - 0.5), 0, size - 1).astype(np.int64)
     c1 = np.clip(np.floor(np.where(np.isfinite(hi), hi, -1) - 0.5), -1, size - 1).astype(np.int64)
     cols = np.maximum(c1 - c0 + 1, 0)
-    cols[~np.isfinite(lo)] = 0
+    cols[~np.isfinite(lo) | (lo > size)] = 0
     k = np.repeat(np.arange(len(t), dtype=np.int32), cols)
     px = (c0[k] + (np.arange(len(k)) - np.repeat(np.cumsum(cols) - cols, cols))).astype(np.int32)
     tri, py = t[k].astype(np.int32), row[k].astype(np.int32)
@@ -760,7 +777,7 @@ def perspective(m, size=1600, azimuth=35.0, elevation=26.0):
     before, after = slice(None, -1), slice(1, None)
     for slope, a, b in ((wy, before, after), (wx, (slice(None), before), (slice(None), after))):
         gradient = slope[tid]
-        crease = np.einsum('ijk,ijk->ij', nrm[a], nrm[b]) < math.cos(math.radians(35))
+        crease = np.einsum('ijk,ijk->ij', nrm[a], nrm[b]) < (math.cos(math.radians(35)) if creases else -2)
         forward = np.abs(zbuf[b] - (zbuf[a] + gradient[a])) > threshold[a]
         backward = np.abs(zbuf[a] - (zbuf[b] - gradient[b])) > threshold[b]
         edge[a] |= solid[a] & (~solid[b] | crease | ((zbuf[b] < zbuf[a]) & forward))
@@ -770,6 +787,9 @@ def perspective(m, size=1600, azimuth=35.0, elevation=26.0):
     rgb = np.empty((size, size, 3), dtype=np.float32)
     ramp = np.linspace(0, 1, size)[:, None]
     for c, (base, dark, top, bottom) in enumerate(((79, 22, 247, 240), (166, 46, 247, 240), (186, 52, 244, 238))):
+        if own is not None:
+            base = own[tid, c]
+            dark = base * .28
         rgb[:, :, c] = np.where(solid, base * shade + dark * (1 - shade), top + (bottom - top) * ramp)
     rgb[edge] = (27, 62, 70)
     return Image.fromarray(rgb.clip(0, 255).astype(np.uint8), 'RGB')
