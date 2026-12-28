@@ -1,5 +1,6 @@
 import { normalize3mfMetadata, sanitizePartialStudio3mf } from "../slicer/3mf-xml.js";
 import type * as THREE from 'three';
+import { mergeVerticesTypedArray } from './merge-vertices.js';
 
 type ThreeBundle = {
   THREE: typeof import('three');
@@ -1695,9 +1696,13 @@ export class STLManipulator extends EventEmitter {
       if (!this.activeOperations.get(operationId)) throw new Error("Operation cancelled");
       if (progressCallback) progressCallback(60, "Merging vertices...");
 
-      const { BufferGeometryUtils } = await loadThree();
+      const { THREE, BufferGeometryUtils } = await loadThree();
       const originalVertexCount = geometry.attributes.position.count;
-      const mergedGeometry = BufferGeometryUtils.mergeVertices(geometry, tolerance);
+      const mergedGeometry = mergeVerticesTypedArray(geometry, tolerance, {
+        Uint16BufferAttribute: THREE.Uint16BufferAttribute,
+        Uint32BufferAttribute: THREE.Uint32BufferAttribute,
+        mergeVerticesFallback: BufferGeometryUtils.mergeVertices,
+      });
       const newVertexCount = mergedGeometry.attributes.position.count;
 
       console.error(`Merged vertices: ${originalVertexCount} -> ${newVertexCount} (Tolerance: ${tolerance}mm)`);
