@@ -87,15 +87,16 @@ class Object:
         return f'Object(id={self.id}, name={self.name!r}, plate={self.plate}, parts={self.parts!r})'
 
 
-def _read(path):
-    """The input 3MF's objects with their parts as trimesh meshes in each object's frame."""
+def _read(path, sliced=False):
+    """The input 3MF's objects with their parts as trimesh meshes in each object's frame. `sliced` allows a 3MF that
+    also holds G-code: its model can be looked at, never edited."""
     import numpy as np
     import trimesh
     with zipfile.ZipFile(path) as archive:
         names = set(archive.namelist())
         if ROOT_MODEL not in names:
             raise ValueError('The input 3MF has no 3D/3dmodel.model.')
-        if any(re.fullmatch(r'Metadata/plate_\d+\.gcode', n) for n in names):
+        if not sliced and any(re.fullmatch(r'Metadata/plate_\d+\.gcode', n) for n in names):
             raise ValueError('The input 3MF holds G-code: edit the project file, not a sliced .gcode.3mf.')
         # The input is a bounded snapshot (64 MiB): its model parts and settings are read once, here.
         raw = {n: archive.read(n) for n in names if n.endswith('.model') or n in ('Metadata/model_settings.config', 'Metadata/project_settings.config')}
@@ -186,7 +187,8 @@ def _read(path):
                 parts.append(part)
         objects.append(Object(int(object_id), meta.get('name', ''), plate_of.get(object_id, 1), parts, items))
     if not objects:
-        raise ValueError('The input 3MF has no object with a mesh.')
+        raise ValueError('The input 3MF has no object with a mesh.' + (
+            ' A sliced .gcode.3mf often holds only its G-code: open the project or model it came from.' if sliced else ''))
     return objects, min(declared, MAX_FILAMENT)
 
 

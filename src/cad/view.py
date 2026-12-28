@@ -53,7 +53,7 @@ def load(file):
 def _project(file):
     """Every printable part of a 3MF where its plate puts it, in its filament's colour when the project names one."""
     from project3mf import _read
-    objects, _ = _read(file)
+    objects, _ = _read(file, sliced=True)
     try:
         with zipfile.ZipFile(file) as archive:
             named = json.loads(archive.read('Metadata/project_settings.config')).get('filament_colour') or []

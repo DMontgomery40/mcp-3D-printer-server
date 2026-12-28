@@ -122,11 +122,15 @@ m = trimesh.creation.box((30, 20, 10)); m.export(out + '/part.stl')
 m.visual.face_colors = [10, 200, 10, 255]; m.export(out + '/scan.ply')
 import zipfile
 v = ''.join('<vertex x="%g" y="%g" z="%g"/>' % tuple(p) for p in m.vertices); f = ''.join('<triangle v1="%d" v2="%d" v3="%d"/>' % tuple(p) for p in m.faces)
-with zipfile.ZipFile(out + '/plate.3mf', 'w') as z:
-    z.writestr('3D/3dmodel.model', '<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="1" type="model"><mesh><vertices>' + v + '</vertices><triangles>' + f + '</triangles></mesh></object></resources><build><item objectid="1"/></build></model>')
+model = '<object id="1" type="model"><mesh><vertices>' + v + '</vertices><triangles>' + f + '</triangles></mesh></object></resources><build><item objectid="1"/></build></model>'
+# A slicer's own file holds G-code too, with the model or without it.
+for name, body, gcode in (('plate.3mf', model, False), ('sliced.gcode.3mf', model, True), ('only.gcode.3mf', '</resources><build/></model>', True)):
+    with zipfile.ZipFile(out + '/' + name, 'w') as z:
+        z.writestr('3D/3dmodel.model', '<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources>' + body)
+        if gcode: z.writestr('Metadata/plate_1.gcode', 'G28')
 `);
   const engine = new CadEngine({ dataDir: data, outputRoots: [root] });
-  for (const file of ["part.step", "plate.3mf", "part.stl"]) {
+  for (const file of ["part.step", "plate.3mf", "sliced.gcode.3mf", "part.stl"]) {
     const { receipt, jpeg } = await engine.view({ model: path.join(root, file) });
     assert.deepEqual(receipt.model.size_mm, [30, 20, 10], file);
     assert.equal(Buffer.from(jpeg, "base64").subarray(0, 2).toString("hex"), "ffd8", file);
@@ -137,5 +141,6 @@ with zipfile.ZipFile(out + '/plate.3mf', 'w') as z:
   assert.ok(receipt.compare.distance_mm.model_to_compare.max < 1e-6);
   assert.equal((await fs.readFile(receipt.image)).subarray(1, 4).toString(), "PNG");
   await assert.rejects(engine.view({ model: path.join(root, "part.stl"), color: "own" }), /no colours of its own/);
+  await assert.rejects(engine.view({ model: path.join(root, "only.gcode.3mf") }), /holds only its G-code/);
   assert.deepEqual((await fs.readdir(data)).filter((name) => name.startsWith("view-")), []);
 });
