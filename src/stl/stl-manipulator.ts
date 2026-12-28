@@ -1,8 +1,27 @@
 import { normalize3mfMetadata, sanitizePartialStudio3mf } from "../slicer/3mf-xml.js";
-import * as THREE from 'three';
-import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
-import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js';
-import * as BufferGeometryUtils from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import type * as THREE from 'three';
+
+type ThreeBundle = {
+  THREE: typeof import('three');
+  STLLoader: typeof import('three/examples/jsm/loaders/STLLoader.js')['STLLoader'];
+  STLExporter: typeof import('three/examples/jsm/exporters/STLExporter.js')['STLExporter'];
+  BufferGeometryUtils: typeof import('three/examples/jsm/utils/BufferGeometryUtils.js');
+};
+let threeBundlePromise: Promise<ThreeBundle> | undefined;
+function loadThree(): Promise<ThreeBundle> {
+  if (!threeBundlePromise) {
+    threeBundlePromise = Promise.all([
+      import('three'),
+      import('three/examples/jsm/loaders/STLLoader.js'),
+      import('three/examples/jsm/exporters/STLExporter.js'),
+      import('three/examples/jsm/utils/BufferGeometryUtils.js'),
+    ]).then(([THREE, { STLLoader }, { STLExporter }, BufferGeometryUtils]) => ({
+      THREE, STLLoader, STLExporter, BufferGeometryUtils,
+    }));
+    threeBundlePromise.catch(() => { threeBundlePromise = undefined; });
+  }
+  return threeBundlePromise;
+}
 import fs from 'fs';
 import path from 'path';
 import { promisify } from 'util';
@@ -359,6 +378,7 @@ export class STLManipulator extends EventEmitter {
    * places the result on the plate.
    */
   private async transformMeshForCli(stlFilePath: string, options: BambuSliceOptions, outputDir: string): Promise<string> {
+    const { THREE } = await loadThree();
     const { geometry, boundingBox } = await this.loadSTL(stlFilePath);
     const center = new THREE.Vector3();
     boundingBox.getCenter(center);
@@ -390,6 +410,7 @@ export class STLManipulator extends EventEmitter {
       if (progressCallback) progressCallback(30, "Parsing STL data...");
       
       // Load the STL data into a Three.js geometry
+      const { THREE, STLLoader } = await loadThree();
       const loader = new STLLoader();
       const rawArrayBuffer = stlData.buffer.slice(
         stlData.byteOffset,
@@ -424,6 +445,7 @@ export class STLManipulator extends EventEmitter {
       if (progressCallback) progressCallback(80, "Exporting to STL...");
       
       // Create mesh for export
+      const { THREE, STLExporter } = await loadThree();
       const material = new THREE.MeshStandardMaterial();
       const mesh = new THREE.Mesh(geometry, material);
       
@@ -455,6 +477,7 @@ export class STLManipulator extends EventEmitter {
     faceCount: number;
   }> {
     try {
+      const { THREE } = await loadThree();
       const { geometry, boundingBox } = await this.loadSTL(stlFilePath);
       const fileStats = fs.statSync(stlFilePath);
       
@@ -522,6 +545,7 @@ export class STLManipulator extends EventEmitter {
         [scaleX, scaleY, scaleZ] = scaleFactors;
       }
       
+      const { THREE } = await loadThree();
       const scaleMatrix = new THREE.Matrix4().makeScale(scaleX, scaleY, scaleZ);
       geometry.applyMatrix4(scaleMatrix);
       
@@ -584,6 +608,7 @@ export class STLManipulator extends EventEmitter {
       const [rotX, rotY, rotZ] = rotationAngles.map(angle => angle * Math.PI / 180);
       
       // Get the center of the model
+      const { THREE } = await loadThree();
       const center = new THREE.Vector3();
       boundingBox.getCenter(center);
       
@@ -655,6 +680,7 @@ export class STLManipulator extends EventEmitter {
       if (progressCallback) progressCallback(60, "Applying translation transformation...");
       
       // Apply translation
+      const { THREE } = await loadThree();
       const [translateX, translateY, translateZ] = translationValues;
       const translationMatrix = new THREE.Matrix4().makeTranslation(translateX, translateY, translateZ);
       geometry.applyMatrix4(translationMatrix);
@@ -733,6 +759,7 @@ export class STLManipulator extends EventEmitter {
       if (progressCallback) progressCallback(50, "Setting up 3D scene...");
       
       // Create a scene
+      const { THREE } = await loadThree();
       const scene = new THREE.Scene();
       scene.add(mesh);
       
@@ -888,6 +915,7 @@ export class STLManipulator extends EventEmitter {
       if (progressCallback) progressCallback(40, "Identifying section to modify...");
       
       // Convert named sections to actual bounding boxes
+      const { THREE } = await loadThree();
       let selectionBox: THREE.Box3;
       if (selection === 'top') {
         // Select top third of the model
@@ -1078,6 +1106,7 @@ export class STLManipulator extends EventEmitter {
       const extensionMm = extensionInches * 25.4;
       
       // Raise the model by the extension amount
+      const { THREE, STLExporter } = await loadThree();
       const matrix = new THREE.Matrix4().makeTranslation(0, 0, extensionMm);
       geometry.applyMatrix4(matrix);
       
@@ -1666,6 +1695,7 @@ export class STLManipulator extends EventEmitter {
       if (!this.activeOperations.get(operationId)) throw new Error("Operation cancelled");
       if (progressCallback) progressCallback(60, "Merging vertices...");
 
+      const { BufferGeometryUtils } = await loadThree();
       const originalVertexCount = geometry.attributes.position.count;
       const mergedGeometry = BufferGeometryUtils.mergeVertices(geometry, tolerance);
       const newVertexCount = mergedGeometry.attributes.position.count;
@@ -1709,6 +1739,7 @@ export class STLManipulator extends EventEmitter {
       if (!this.activeOperations.get(operationId)) throw new Error("Operation cancelled");
       if (progressCallback) progressCallback(60, "Calculating center...");
 
+      const { THREE } = await loadThree();
       const center = new THREE.Vector3();
       boundingBox.getCenter(center);
 
@@ -1786,6 +1817,7 @@ export class STLManipulator extends EventEmitter {
         areas: new Float64Array(faceCount),
         volume: 0,
       };
+      const { THREE } = await loadThree();
       const center = new THREE.Vector3();
       boundingBox.getCenter(center);
       const vA = new THREE.Vector3();

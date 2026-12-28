@@ -488,9 +488,9 @@ export class CadEngine {
     }
     return { interpreter, lock_sha256: createHash("sha256").update(lock).digest("hex"), matchesLock };
   }
+  private fingerprintCache?: { sig: string; digest: string };
   private async fingerprint(): Promise<string> {
-    const hash = createHash("sha256");
-    for (const file of [
+    const assetFiles = [
       "requirements.lock",
       "worker.py",
       "geometry.py",
@@ -506,21 +506,22 @@ export class CadEngine {
       "serial.ts",
       "refusal.ts",
       "contracts.ts",
-    ])
-      hash.update(await fs.readFile(path.join(ASSETS, file)));
-    hash.update(
-      await fs.readFile(new URL("../src/cad-engine.ts", import.meta.url)),
-    );
-    for (const file of [
-      "process.js",
-      "storage.js",
-      "serial.js",
-      "refusal.js",
-      "contracts.js",
-    ])
-      hash.update(await fs.readFile(new URL(`./cad/${file}`, import.meta.url)));
-    hash.update(await fs.readFile(new URL("./cad-engine.js", import.meta.url)));
-    return hash.digest("hex");
+    ].map(file => path.join(ASSETS, file));
+    const urlFiles = [
+      new URL("../src/cad-engine.ts", import.meta.url),
+      ...["process.js", "storage.js", "serial.js", "refusal.js", "contracts.js"].map(file => new URL(`./cad/${file}`, import.meta.url)),
+      new URL("./cad-engine.js", import.meta.url),
+    ];
+    const allTargets: (string | URL)[] = [...assetFiles, ...urlFiles];
+    const stats = await Promise.all(allTargets.map(target => fs.stat(target)));
+    const sig = stats.map(s => `${s.mtimeMs}:${s.ctimeMs}:${s.size}`).join("|");
+    if (this.fingerprintCache && this.fingerprintCache.sig === sig) return this.fingerprintCache.digest;
+    const contents = await Promise.all(allTargets.map(target => fs.readFile(target)));
+    const hash = createHash("sha256");
+    for (const bytes of contents) hash.update(bytes);
+    const digest = hash.digest("hex");
+    this.fingerprintCache = { sig, digest };
+    return digest;
   }
   private async requireSupportedStorage(
     env: NodeJS.ProcessEnv,

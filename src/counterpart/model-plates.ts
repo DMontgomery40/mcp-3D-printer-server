@@ -7,7 +7,7 @@
  * holds) and, for a sliced file, from Metadata/plate_N.json and plate_N.gcode. A plain 3MF with no plate metadata
  * is one plate. Only bounded metadata is read; nothing is extracted or run.
  */
-import { readSafe3mfArchive } from "../safety/archive.js";
+import { inspectSafe3mfFile, type Safe3mfInspector } from "../safety/archive.js";
 import { PAINT_LIMITS, plateFilaments, type PaintLimits, type PlateFilament, type PlateLayout, type PlatePart } from "./plate-filaments.js";
 
 export interface ModelPlate {
@@ -69,17 +69,19 @@ const words = (value: string) => value
   .replace(/&(?:amp|lt|gt|quot|apos);/g, entity => ({ "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&apos;": "'" }[entity]!))
   .replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 256);
 
-export async function listModelPlates(filePath: string, options: { thumbnails?: boolean; paintLimits?: PaintLimits } = {}): Promise<ModelPlates> {
-  const { zip } = await readSafe3mfArchive(filePath);
+export async function listModelPlates(filePath: string, options: { thumbnails?: boolean; paintLimits?: PaintLimits; archive?: Safe3mfInspector } = {}): Promise<ModelPlates> {
+  const archive = options.archive ?? (await inspectSafe3mfFile(filePath)).archive;
   const text = async (name: string) => {
-    const file = zip.file(name);
-    if (!file) return "";
-    const bytes = await file.async("nodebuffer");
+    if (!archive.has(name)) return "";
+    const declared = archive.sizeOf(name);
+    if (declared !== undefined && declared > MAX_METADATA_BYTES) throw new Error(`${name} is too large to read.`);
+    const bytes = await archive.read(name);
+    if (!bytes) return "";
     if (bytes.length > MAX_METADATA_BYTES) throw new Error(`${name} is too large to read.`);
     return bytes.toString("utf8");
   };
   // The model file can hold the whole mesh (a plain 3MF): scanned as bytes, never made one string.
-  const modelBytes = await zip.file("3D/3dmodel.model")?.async("nodebuffer");
+  const modelBytes = await archive.read("3D/3dmodel.model");
   const head = modelBytes?.subarray(0, 1024 * 1024).toString("utf8") ?? "";
   if (!/<(?:\w+:)?model\b/.test(head)) throw new Error("That file is not a 3MF model.");
   // An element named `tag`, plain or with a namespace prefix (<item …>, <p:item …>).
@@ -120,7 +122,7 @@ export async function listModelPlates(filePath: string, options: { thumbnails?: 
     plates.set(number, { index: number - 1, name: words(name?.[1] ?? "") || `Plate ${number}`, sliced: false, instances, filaments: [], filaments_complete: true, build_items: [], parts: [],
       objects: [...match[1].matchAll(/<metadata\s+key="object_id"\s+value="(\d+)"/g)].flatMap(item => objects.get(item[1]) ? [objects.get(item[1])!] : []) });
   }
-  for (const name of Object.keys(zip.files)) {
+  for (const name of archive.names()) {
     const match = /^Metadata\/plate_([1-9]\d*)\.(json|gcode)$/.exec(name);
     if (!match) continue;
     const number = Number(match[1]);
@@ -134,7 +136,7 @@ export async function listModelPlates(filePath: string, options: { thumbnails?: 
         const value = JSON.parse(await text(name)) as { bbox_objects?: { name?: unknown }[]; filament_ids?: unknown };
         // Studio's record of the filaments this plate's slice uses (0-based project positions).
         // Studio 2.9 also writes plate_N.json on unsliced plates with filament_ids: []; only a sliced plate replaces derivation.
-        if (zip.file(`Metadata/plate_${number}.gcode`) && Array.isArray(value.filament_ids)) {
+        if (archive.has(`Metadata/plate_${number}.gcode`) && Array.isArray(value.filament_ids)) {
           layout.slicedFilamentIds = value.filament_ids.filter((id): id is number => Number.isInteger(id) && id >= 0 && id < 64);
         }
         if (Array.isArray(value.bbox_objects)) plate.objects = value.bbox_objects
@@ -160,7 +162,7 @@ export async function listModelPlates(filePath: string, options: { thumbnails?: 
   // A model file too large to read whole: its resources come first and its build items last (a plain 3MF).
   const modelText = !modelBytes ? "" : modelBytes.length <= 128 * 1024 * 1024 ? modelBytes.toString("utf8")
     : `${head}${modelBytes.subarray(-1024 * 1024).toString("utf8")}`;
-  const filaments = await plateFilaments(zip, settings, modelText,
+  const filaments = await plateFilaments(archive, settings, modelText,
     result.plates.map(plate => layouts.get(plate.index + 1) ?? { number: plate.index + 1, objectIds: [] }), options.paintLimits ?? PAINT_LIMITS);
   for (const plate of result.plates) {
     plate.filaments = filaments.plates.get(plate.index + 1) ?? [];
@@ -175,10 +177,12 @@ export async function listModelPlates(filePath: string, options: { thumbnails?: 
   }
   result.project_filaments = filaments.project;
   if (options.thumbnails) for (const plate of result.plates) {
-    const file = zip.file(`Metadata/plate_${plate.index + 1}.png`);
-    if (!file) continue;
-    const bytes = await file.async("nodebuffer");
-    if (bytes.length <= MAX_THUMBNAIL_BYTES && bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])))
+    const thumbName = `Metadata/plate_${plate.index + 1}.png`;
+    if (!archive.has(thumbName)) continue;
+    const declared = archive.sizeOf(thumbName);
+    if (declared !== undefined && declared > MAX_THUMBNAIL_BYTES) continue;
+    const bytes = await archive.read(thumbName);
+    if (bytes && bytes.length <= MAX_THUMBNAIL_BYTES && bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])))
       plate.thumbnail_png_base64 = bytes.toString("base64");
   }
   result.plate_count = result.plates.length;

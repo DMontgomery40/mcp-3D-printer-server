@@ -18,7 +18,7 @@ let camera;
 try {
   const packed = JSON.parse(execFileSync("npm", ["pack", "--json", "--pack-destination", directory], { cwd: root, encoding: "utf8" }))[0];
   for (const file of ["dist/index.js", "dist/http-server.js", "dist/sse-server.js", "dist/blender-mcp-bridge.js", "dist/3mf_parser.js",
-    "dist/cad-engine.js", "dist/cad/process.js", "dist/cad/contracts.js", "src/cad/worker.py", "src/cad/geometry.py", "src/cad/requirements.lock", "src/cad/requirements.in", "docs/CAD.md",
+    "dist/cad-engine.js", "dist/cad/process.js", "dist/cad/contracts.js", "dist/safety/hms-messages.json.gz", "src/cad/worker.py", "src/cad/geometry.py", "src/cad/requirements.lock", "src/cad/requirements.in", "docs/CAD.md",
     "dist/counterpart/camera-stream.js", "dist/counterpart/camera-sources.js", "dist/counterpart/camera-tools.js"]) {
     assert.ok(packed.files.some((entry) => entry.path === file), `Package must contain ${file}`);
   }

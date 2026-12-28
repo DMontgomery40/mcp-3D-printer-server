@@ -12,7 +12,13 @@ import os from "node:os";
 import path from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
 import crypto from "node:crypto";
-import JSZip from "jszip";
+import type JSZip from "jszip";
+
+let cachedJSZip: typeof JSZip | undefined;
+async function loadJSZip(): Promise<typeof JSZip> {
+  if (!cachedJSZip) cachedJSZip = (await import("jszip")).default;
+  return cachedJSZip;
+}
 import { parse3MF, SLICER_SETTINGS_FILES } from "../3mf_parser.js";
 
 export type TemplateSourceType = "3mf" | "json" | "config";
@@ -153,6 +159,7 @@ export function saveTemplate(sourcePath: string, templateName?: string, template
 /** Whether a 3MF carries its own Bambu Studio/Orca process (a designer's project, not a bare mesh archive). */
 export async function hasBambuProjectSettings(filePath: string): Promise<boolean> {
   try {
+    const JSZip = await loadJSZip();
     const zip = await JSZip.loadAsync(await fs.promises.readFile(filePath));
     const settings = zip.file("Metadata/project_settings.config");
     if (!settings) return false;
@@ -177,6 +184,7 @@ export async function withExtractedSettingsCleanup<T>(operation: () => Promise<T
 
 /** Whether a 3MF carries a slicer settings file at all (readable or not). */
 export async function hasSlicerSettingsFile(filePath: string): Promise<boolean> {
+  const JSZip = await loadJSZip();
   const zip = await JSZip.loadAsync(await fs.promises.readFile(filePath));
   return SLICER_SETTINGS_FILES.some(name => zip.file(name));
 }
@@ -187,6 +195,7 @@ export async function hasSlicerSettingsFile(filePath: string): Promise<boolean> 
  * it is named by content, so repeat calls reuse one file, and written whole before it is renamed into place.
  */
 export async function extractBambuTemplateSettings(filePath: string, outputDir: string, options: { keep?: boolean } = {}): Promise<string> {
+  const JSZip = await loadJSZip();
   const zip = await JSZip.loadAsync(await fs.promises.readFile(filePath));
   for (const name of SLICER_SETTINGS_FILES) {
     const file = zip.file(name);

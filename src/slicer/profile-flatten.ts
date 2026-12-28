@@ -104,6 +104,51 @@ type NameIndex = Map<string, IndexedProfile> & { malformed?: string[] };
 /* Indexing                                                                    */
 /* -------------------------------------------------------------------------- */
 
+interface CachedJsonFile {
+  mtimeMs: number;
+  ctimeMs: number;
+  size: number;
+  data: Record<string, unknown> | null;
+}
+
+const MAX_PARSED_PROFILE_CACHE = 8_000;
+const parsedProfileCache = new Map<string, CachedJsonFile>();
+
+async function readProfileJsonCached(
+  filePath: string
+): Promise<{ status: "ok"; data: Record<string, unknown> } | { status: "malformed" } | { status: "unreadable" }> {
+  let stat;
+  try {
+    stat = await fs.stat(filePath);
+  } catch {
+    parsedProfileCache.delete(filePath);
+    return { status: "unreadable" };
+  }
+  const cached = parsedProfileCache.get(filePath);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.ctimeMs === stat.ctimeMs && cached.size === stat.size) {
+    return cached.data ? { status: "ok", data: cached.data } : { status: "malformed" };
+  }
+  let raw: string;
+  try {
+    raw = await fs.readFile(filePath, "utf8");
+  } catch {
+    parsedProfileCache.delete(filePath);
+    return { status: "unreadable" };
+  }
+  let data: Record<string, unknown> | null = null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      data = parsed as Record<string, unknown>;
+    }
+  } catch {
+    data = null;
+  }
+  if (parsedProfileCache.size >= MAX_PARSED_PROFILE_CACHE) parsedProfileCache.clear();
+  parsedProfileCache.set(filePath, { mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, size: stat.size, data });
+  return data ? { status: "ok", data } : { status: "malformed" };
+}
+
 /**
  * Build a name -> {filePath, data} map for every JSON in
  * <profilesRoot>/<vendor>/{machine,process,filament}/.
@@ -116,51 +161,41 @@ type NameIndex = Map<string, IndexedProfile> & { malformed?: string[] };
 async function buildNameIndex(
   profilesRoot: string,
   vendor: string,
-  userProfileRoots: string[] = []
+  userProfileRoots: string[] = [],
+  kinds: readonly ProfileKind[] = ["machine", "process", "filament"]
 ): Promise<NameIndex> {
   const index: NameIndex = new Map();
   index.malformed = [];
-  const subdirs: ProfileKind[] = ["machine", "process", "filament"];
 
   const directories = [
-    ...subdirs.map(sub => path.join(profilesRoot, vendor, sub)),
-    ...userProfileRoots.flatMap(root => ['process', 'filament'].map(sub => path.join(root, sub))),
+    ...kinds.map(sub => path.join(profilesRoot, vendor, sub)),
+    ...userProfileRoots.flatMap(root => kinds.filter(sub => sub !== "machine").map(sub => path.join(root, sub))),
   ];
+  const filePaths: string[] = [];
   for (const dir of directories) {
-    let files: string[];
     try {
-      files = profileJsonFiles(dir);
+      filePaths.push(...profileJsonFiles(dir));
     } catch {
       // Vendor or subdir missing -- skip silently; flatten will fail later
       // with a precise "name not found" error.
-      continue;
     }
-    for (const filePath of files) {
-      let raw: string;
-      try {
-        raw = await fs.readFile(filePath, "utf8");
-      } catch {
-        continue;
-      }
-      let data: Record<string, unknown>;
-      try {
-        data = JSON.parse(raw) as Record<string, unknown>;
-      } catch {
-        // Malformed profile -- skip, don't poison the index. A reference to
-        // it still fails, and the error names the skipped file.
+  }
+  const CHUNK_SIZE = 64;
+  for (let start = 0; start < filePaths.length; start += CHUNK_SIZE) {
+    const batch = filePaths.slice(start, start + CHUNK_SIZE);
+    const results = await Promise.all(batch.map(filePath => readProfileJsonCached(filePath)));
+    for (let i = 0; i < batch.length; i++) {
+      const filePath = batch[i];
+      const result = results[i];
+      if (result.status === "unreadable") continue;
+      if (result.status === "malformed") {
         index.malformed!.push(filePath);
         continue;
       }
-      if (!data || typeof data !== 'object' || Array.isArray(data)) {
-        index.malformed!.push(filePath);
-        continue;
-      }
-      const name = data["name"];
+      const name = result.data["name"];
       if (typeof name !== "string" || name.length === 0) continue;
-      // First-write wins. BBL doesn't have name collisions in practice;
-      // log if it ever does so we notice.
       if (!index.has(name)) {
-        index.set(name, { filePath, data });
+        index.set(name, { filePath, data: result.data });
       }
     }
   }
@@ -180,21 +215,34 @@ async function buildNameIndex(
  *   - Unknown name (broken `inherits` reference).
  *   - Cycles (A -> B -> A).
  */
+function cloneProfile(obj: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    out[k] = v !== null && typeof v === "object" ? structuredClone(v) : v;
+  }
+  return out;
+}
+
 export function flattenByName(
   leafName: string,
   index: NameIndex,
-  visiting = new Set<string>()
+  visiting = new Set<string>(),
+  memo?: Map<string, Record<string, unknown>>
 ): Record<string, unknown> {
   if (visiting.has(leafName)) {
     throw new Error(`Profile inheritance cycle detected (inherits/include): ${[...visiting, leafName].join(" -> ")}`);
   }
+  const memoized = memo?.get(leafName);
+  if (memoized) return cloneProfile(memoized);
   const entry = index.get(leafName);
   if (!entry) {
     throw new Error(`Profile "${leafName}" not found in index. The profile tree is incomplete or the name is misspelled.${describeMalformed(index)}`);
   }
   visiting.add(leafName);
   try {
-    return flattenData(entry.data, index, visiting);
+    const flat = flattenData(entry.data, index, visiting, memo);
+    if (memo) memo.set(leafName, cloneProfile(flat));
+    return flat;
   } finally {
     visiting.delete(leafName);
   }
@@ -210,16 +258,19 @@ function describeMalformed(index: NameIndex): string {
 function flattenData(
   data: Record<string, unknown>,
   index: NameIndex,
-  visiting = new Set<string>()
+  visiting = new Set<string>(),
+  memo?: Map<string, Record<string, unknown>>
 ): Record<string, unknown> {
   const parent = data["inherits"];
   const merged = typeof parent === "string" && parent.length > 0
-    ? flattenByName(parent, index, visiting)
+    ? flattenByName(parent, index, visiting, memo)
     : {};
   // Includes may themselves inherit or include templates. Each level wins
   // over its parent, then the including profile's own settings win last.
-  applyIncludes(merged, data, index, visiting);
-  Object.assign(merged, data);
+  applyIncludes(merged, data, index, visiting, memo);
+  for (const [key, value] of Object.entries(data)) {
+    merged[key] = value !== null && typeof value === "object" ? structuredClone(value) : value;
+  }
   delete merged["include"];
   return merged;
 }
@@ -229,6 +280,10 @@ export async function resolveBblMachineProfile(
   profilesRoot: string,
   machineLeaf: string
 ): Promise<Record<string, unknown>> {
+  const machineOnly = await buildNameIndex(profilesRoot, 'BBL', [], ['machine']);
+  if (machineOnly.has(machineLeaf)) {
+    try { return flattenByName(machineLeaf, machineOnly); } catch { /* fall through */ }
+  }
   return flattenByName(machineLeaf, await buildNameIndex(profilesRoot, 'BBL'));
 }
 
@@ -240,6 +295,11 @@ export async function resolveBblFilamentProfile(
   profilesRoot: string,
   filamentName: string
 ): Promise<Record<string, unknown>> {
+  const filamentOnly = await buildNameIndex(profilesRoot, 'BBL', [], ['filament']);
+  const fastEntry = filamentOnly.get(filamentName);
+  if (fastEntry && fastEntry.data["type"] === "filament") {
+    try { return flattenByName(filamentName, filamentOnly); } catch { /* fall through */ }
+  }
   const index = await buildNameIndex(profilesRoot, 'BBL');
   const entry = index.get(filamentName);
   if (!entry) {
@@ -266,7 +326,8 @@ function applyIncludes(
   target: Record<string, unknown>,
   profile: Record<string, unknown>,
   index: NameIndex,
-  visiting: Set<string>
+  visiting: Set<string>,
+  memo?: Map<string, Record<string, unknown>>
 ): void {
   const raw = profile["include"];
   if (raw === undefined || raw === null) return;
@@ -285,7 +346,7 @@ function applyIncludes(
           `Refusing to fall back to inherited defaults (wrong G-code for this printer).${describeMalformed(index)}`
       );
     }
-    for (const [key, value] of Object.entries(flattenByName(name, index, visiting))) {
+    for (const [key, value] of Object.entries(flattenByName(name, index, visiting, memo))) {
       if (!INCLUDE_METADATA_KEYS.has(key)) target[key] = value;
     }
   }
@@ -562,7 +623,7 @@ function ensureMachineInCompatList(
     return;
   }
   if (!list.includes(machineLeaf)) {
-    list.push(machineLeaf);
+    flat["compatible_printers"] = [...list, machineLeaf];
   }
 }
 

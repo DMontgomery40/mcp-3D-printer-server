@@ -21,8 +21,8 @@ import { GenericPrinterImplementation, missingIdentityEndpoint, type SnapshotCan
 import {CameraStreams, cameraNativeAvailable, type FrameOptions} from "./camera-stream.js";
 import {openHttpCameraSource} from "./camera-sources.js";
 import {cameraNumber} from "./camera-tools.js";
-import { BambuImplementation } from "../printers/bambu.js";
-import { octoPrintBaseUrl } from "../printers/octoprint.js";
+import type { BambuImplementation } from "../printers/bambu.js";
+import { octoPrintBaseUrl } from "../printers/octoprint-address.js";
 import {
   COUNTERPART_CONTRACT,
   PRINTER_KINDS,
@@ -151,7 +151,7 @@ export class CounterpartService {
   private readonly generations = new Map<string, number>();
   private closed = false;
   constructor(
-    private readonly implementation: (type: string) => PrinterImplementation,
+    private readonly implementation: (type: string) => PrinterImplementation | Promise<PrinterImplementation>,
     private readonly http: AxiosInstance,
     private readonly server: { name: string; version: string },
     /** The slicer filament profile for a slot's material (undefined: the configured default). */
@@ -160,8 +160,8 @@ export class CounterpartService {
     private readonly bambuProfileSource: () => FilamentProfileSource = () => ({})
   ) {}
 
-  private generic(target: PrinterTarget): GenericPrinterImplementation | undefined {
-    const implementation = this.implementation(target.type);
+  private async generic(target: PrinterTarget): Promise<GenericPrinterImplementation | undefined> {
+    const implementation = await this.implementation(target.type);
     return implementation instanceof GenericPrinterImplementation ? implementation : undefined;
   }
 
@@ -172,11 +172,11 @@ export class CounterpartService {
   async printerFeed(target: PrinterTarget, model: string | undefined): Promise<PrinterFeed> {
     const dual = isDualNozzleModel(model);
     const unknown = (source: string) => UNKNOWN_FEED(source, dual);
-    if (this.generic(target)) return unknown("this printer type doesn't report a multi-material unit");
+    if (await this.generic(target)) return unknown("this printer type doesn't report a multi-material unit");
     const [serial, token] = target.apiKey.split(":");
     if (!serial || !token) return unknown("no printer is configured to ask");
     try {
-      const bambu = this.bambu(target);
+      const bambu = await this.bambu(target);
       let status = await bambu.getStatus(target.host, target.port, target.apiKey);
       const readFeed = () => {
         const name = statusOnlyPrinterName(serial, status?.model);
@@ -184,8 +184,13 @@ export class CounterpartService {
           : feedFromBambuReport(status?.raw, status?.connected === true, dual);
       };
       let feed = readFeed();
-      // An idle printer's first push can be sparse; its AMS block follows. A printer that isn't connected isn't asked twice.
-      if (status?.connected === true && !statusOnlyPrinterName(serial, status.model) && (!feed.known || feed.ams_slots === 0)) {
+      // An idle printer's first push can carry only an empty vt_tray before the AMS block arrives.
+      // Skip the 1.5 s wait when the report already has an AMS block or a populated external spool.
+      const rawReport = status?.raw ?? {};
+      const vtType = typeof rawReport.vt_tray?.tray_type === "string" ? rawReport.vt_tray.tray_type.trim() : "";
+      const hasPopulatedExternal = vtType.length > 0 && vtType.toLowerCase() !== "none";
+      const hasAmsBlock = Boolean(rawReport.ams && (Array.isArray(rawReport.ams.ams) || rawReport.ams.ams_exist_bits !== undefined));
+      if (status?.connected === true && !statusOnlyPrinterName(serial, status.model) && (!feed.known || (feed.ams_slots === 0 && !hasAmsBlock && !hasPopulatedExternal))) {
         await new Promise(resolve => setTimeout(resolve, 1500));
         status = await bambu.getStatus(target.host, target.port, target.apiKey);
         feed = readFeed();
@@ -196,35 +201,41 @@ export class CounterpartService {
     }
   }
 
-  private bambu(target: PrinterTarget): BambuImplementation {
-    const implementation = this.implementation(target.type);
-    if (!(implementation instanceof BambuImplementation)) throw new Error(`Unsupported printer type: ${target.type}`);
-    return implementation;
+  private async bambu(target: PrinterTarget): Promise<BambuImplementation> {
+    const implementation = await this.implementation(target.type);
+    if (
+      implementation instanceof GenericPrinterImplementation ||
+      typeof (implementation as Partial<BambuImplementation>).getSafetyStatus !== "function"
+    ) {
+      throw new Error(`Unsupported printer type: ${target.type}`);
+    }
+    return implementation as BambuImplementation;
   }
 
-  printRecord(target:PrinterTarget,options:ReadRecordOptions={}) {
-    const implementation=this.implementation(target.type),generic=this.generic(target);
+  async printRecord(target:PrinterTarget,options:ReadRecordOptions={}) {
+    const implementation=await this.implementation(target.type),generic=implementation instanceof GenericPrinterImplementation?implementation:undefined;
     const serial=target.apiKey.split(':')[0];
     return implementation.flightRecords.read(generic?generic.flightRecordKey(target.host,target.port):flightKey(target.host,serial),options);
   }
 
-  assessPrintRecord(target:PrinterTarget,input:VisualSubmission){
-    const implementation=this.implementation(target.type),generic=this.generic(target);
+  async assessPrintRecord(target:PrinterTarget,input:VisualSubmission){
+    const implementation=await this.implementation(target.type),generic=implementation instanceof GenericPrinterImplementation?implementation:undefined;
     const key=generic?generic.flightRecordKey(target.host,target.port):flightKey(target.host,target.apiKey.split(':')[0]);
     return implementation.flightRecords.submitVisual(key,input);
   }
 
-  private physicalSample(target:PrinterTarget) {
-    const implementation=this.implementation(target.type),generic=this.generic(target);
+  private physicalSample(target:PrinterTarget, implementation: PrinterImplementation) {
+    const generic=implementation instanceof GenericPrinterImplementation?implementation:undefined;
     const key=generic?generic.flightRecordKey(target.host,target.port):flightKey(target.host,target.apiKey.split(':')[0]);
     void implementation.flightRecords.sample(key,after=>this.cameraSnapshot(target,{timeoutMs:8000,capturedAfter:after})).catch(()=>undefined);
   }
 
   async printProgress(target: PrinterTarget, options: { connectionMode?: string } = {}): Promise<CounterpartProgress> {
-    const generic = this.generic(target);
+    const generic = await this.generic(target);
     if (!generic) {
-      const status = await this.bambu(target).getStatus(target.host, target.port, target.apiKey, true);
-      this.physicalSample(target);
+      const bambu = await this.bambu(target);
+      const status = await bambu.getStatus(target.host, target.port, target.apiKey, true);
+      this.physicalSample(target, bambu);
       const serial = target.apiKey.split(":")[0];
       const model = status?.raw?.model?.trim?.() || modelFromSerial(serial);
       const isStatusOnly = Boolean(statusOnlyPrinterName(serial, target.bambuModel ?? model));
@@ -236,14 +247,14 @@ export class CounterpartService {
         connectionMode: isStatusOnly ? undefined : options.connectionMode,
         messageFor: (kind, code) => studioMessage(kind, code, serial),
       });
-      const physical = this.bambu(target).flightRecords.physicalForReport(
+      const physical = bambu.flightRecords.physicalForReport(
         flightKey(target.host, serial), status?.connected === true ? status.raw : undefined,
       );
       return {...progress,physical,problems:[...physicalProblems(physical, progress.state === "finished"),...progress.problems]};
     }
     try {
       const progress=await generic.observedProgress(target.host,target.port,target.apiKey);
-      this.physicalSample(target);
+      this.physicalSample(target, generic);
       const physical=generic.flightRecords.physicalForReport(generic.flightRecordKey(target.host,target.port),{subtask_name:progress.job?.name,gcode_state:progress.state});
       return {...progress,physical,problems:[...physicalProblems(physical, progress.state === "finished"),...progress.problems]};
     } catch (error) {
@@ -279,7 +290,7 @@ export class CounterpartService {
    * printer; a failed, late, stale or mismatched read leaves the inventory unknown. Never authorizes printing.
    */
   async designContext(target: PrinterTarget, configuredOnly = false): Promise<DesignContext> {
-    const generic = this.generic(target);
+    const generic = await this.generic(target);
     return generic ? this.genericDesignContext(generic, target, configuredOnly) : this.bambuDesignContext(target, configuredOnly);
   }
 
@@ -294,7 +305,8 @@ export class CounterpartService {
     // H3C stays read-only for design context (print/control remain blocked everywhere else).
     if ((statusOnly && !isH3c) || configuredOnly || !target.host || !serial || !token) return configured;
     try {
-      const status = await bounded(this.bambu(target).getSafetyStatus(target.host, serial, token));
+      const bambu = await this.bambu(target);
+      const status = await bounded(bambu.getSafetyStatus(target.host, serial, token));
       const receivedAt = status?.observation?.receivedAt;
       const now = Date.now();
       if (status?.connected === false || status?.observation?.source !== "mqtt" || !Number.isSafeInteger(receivedAt) ||
@@ -365,7 +377,7 @@ export class CounterpartService {
   /** The answer from configuration alone: no printer traffic. */
   private async configuredPrinterInfo(target: PrinterTarget): Promise<CounterpartPrinterInfo> {
     const kind = kindOf(target.type);
-    const generic = this.generic(target);
+    const generic = await this.generic(target);
     let identity: PrinterIdentity = {};
     let capabilities: CounterpartCapabilities;
     if (!generic) {
@@ -400,11 +412,11 @@ export class CounterpartService {
 
   private async livePrinterInfo(target: PrinterTarget): Promise<CounterpartPrinterInfo> {
     const kind = kindOf(target.type);
-    const generic = this.generic(target);
+    const generic = await this.generic(target);
     let identity: PrinterIdentity = {};
     let capabilities: CounterpartCapabilities;
     if (!generic) {
-      const status = await this.bambu(target).getStatus(target.host, target.port, target.apiKey);
+      const status = await (await this.bambu(target)).getStatus(target.host, target.port, target.apiKey);
       if (status?.connected !== true || status.status === "UNKNOWN") throw new Error("No live Bambu report.");
       const model = typeof status?.model === "string" && status.model !== "Unknown" ? status.model : target.bambuModel;
       const serial = typeof status?.serial === "string" && status.serial ? status.serial : target.apiKey.split(":")[0] || undefined;
@@ -467,7 +479,7 @@ export class CounterpartService {
    * modules); AMS data follows, so an empty live inventory is read once more.
    */
   async bambuFilaments(target: PrinterTarget, options: BambuFilamentOptions = {}): Promise<PrinterFilamentInventory & { slots: FilamentSlot[]; verifiedModel?: string }> {
-    const bambu = this.bambu(target);
+    const bambu = await this.bambu(target);
     const source = this.bambuProfileSource();
     // Resolve the selected slicer's profiles once per inventory, so a changed profile tree is seen on the next read.
     const profiles = bambuFilamentProfiles(source);
@@ -482,7 +494,11 @@ export class CounterpartService {
       return { status, model, inventory: normalizePrinterFilamentInventory(status, profiles, model, options.nozzleDiameter, target.apiKey.split(":")[0]) };
     };
     let { status, model, inventory } = await read();
-    if (inventory.trays.length === 0) {
+    const rawReport = status?.raw ?? {};
+    const vtType = typeof rawReport.vt_tray?.tray_type === "string" ? rawReport.vt_tray.tray_type.trim() : "";
+    const hasPopulatedExternal = vtType.length > 0 && vtType.toLowerCase() !== "none";
+    const hasAmsBlock = Boolean(rawReport.ams && (Array.isArray(rawReport.ams.ams) || rawReport.ams.ams_exist_bits !== undefined));
+    if (inventory.trays.length === 0 && !hasAmsBlock && !hasPopulatedExternal) {
       await new Promise((resolve) => setTimeout(resolve, 1500));
       ({ status, model, inventory } = await read());
     }
@@ -492,7 +508,7 @@ export class CounterpartService {
   }
 
   async filaments(target: PrinterTarget, options: BambuFilamentOptions = {}): Promise<{ slots: FilamentSlot[]; verifiedModel?: string; current_slot?: number | null; current_source?: "ams" | "external" | null }> {
-    const generic = this.generic(target);
+    const generic = await this.generic(target);
     if (!generic) return this.bambuFilaments(target, options);
     const slots = await generic.counterpartFilaments(target.host, target.port, target.apiKey);
     const profiled = await Promise.all(slots.map(async (slot) => {
@@ -506,16 +522,16 @@ export class CounterpartService {
 
   /** Bambu: over the route that printed (route), else LAN MQTT. */
   async pause(target: PrinterTarget, route?: BambuControlRoute) {
-    const generic = this.generic(target);
-    if (!generic) return this.bambu(target).pauseJob(target.host, target.port, target.apiKey, route?.("pause"));
+    const generic = await this.generic(target);
+    if (!generic) return (await this.bambu(target)).pauseJob(target.host, target.port, target.apiKey, route?.("pause"));
     return generic.pauseJob(target.host, target.port, target.apiKey);
   }
 
   async resume(target: PrinterTarget, route?: BambuControlRoute) {
-    const generic = this.generic(target);
+    const generic = await this.generic(target);
     if (!generic) {
       const dispatch = route?.("resume");
-      return this.bambu(target).resumeJob(target.host, target.port, target.apiKey, dispatch);
+      return (await this.bambu(target)).resumeJob(target.host, target.port, target.apiKey, dispatch);
     }
     return generic.resumeJob(target.host, target.port, target.apiKey);
   }
@@ -541,7 +557,7 @@ export class CounterpartService {
     if (override) {
       candidates = [{ url: override, source: "env-override", configured: true }];
     } else {
-      const generic = this.generic(target);
+      const generic = await this.generic(target);
       if (!generic) throw new Error("Unsupported: this server has no Bambu camera path. Use bambu-printer-mcp's camera_snapshot, or set PRINTER_CAMERA_SNAPSHOT_URL.");
       candidates = await generic.snapshotCandidates(target.host, target.port, target.apiKey);
       if (!candidates.length) {
@@ -578,7 +594,7 @@ export class CounterpartService {
     const override = overrideSnapshotUrl();
     if (configuredOnly && !override) return [];
     const candidates: CameraCandidate[] = override ? [{url: override, source: "env-override", configured: true, transport: "http-snapshot"}]
-      : await this.generic(target)?.cameraCandidates(target.host, target.port, target.apiKey) ?? [];
+      : await (await this.generic(target))?.cameraCandidates(target.host, target.port, target.apiKey) ?? [];
     // Choose one configured camera; unsupported formats cannot select another camera.
     const candidate = candidates[0];
     if (!candidate) return [];

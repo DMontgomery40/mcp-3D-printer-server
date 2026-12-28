@@ -1,11 +1,5 @@
 import { PrinterImplementation } from "../types.js";
-import { OctoPrintImplementation } from "./octoprint.js";
-import { KlipperImplementation } from "./klipper.js";
-import { DuetImplementation } from "./duet.js";
-import { RepetierImplementation } from "./repetier.js";
-import { BambuImplementation, defaultResumeStateDir } from "./bambu.js";
-import { PrusaImplementation } from "./prusa.js";
-import { CrealityImplementation } from "./creality.js";
+import type { BambuImplementation } from "./bambu.js";
 import type { ConfirmHardware } from "../safety/confirmation.js";
 import type { PrintSafetyOptions } from "../safety/expected-peaks.js";
 import axios from "axios";
@@ -18,33 +12,73 @@ export type GuardedPrinterImplementation = PrinterImplementation & {
 };
 
 export class PrinterFactory {
-  private implementations: Map<string, PrinterImplementation> = new Map();
+  private implementations = new Map<string, Promise<GuardedPrinterImplementation>>();
   private apiClient = axios.create({ timeout: 10000 });
+  private readonly confirm?: ConfirmHardware;
 
   /** confirm is the human (MCP elicitation) confirmation for physical checks software cannot make, such as resuming a job that cannot be re-read. */
   constructor(confirm?: ConfirmHardware) {
-    this.implementations.set("octoprint", new OctoPrintImplementation(this.apiClient, confirm));
-    this.implementations.set("klipper", new KlipperImplementation(this.apiClient, confirm));
-    this.implementations.set("duet", new DuetImplementation(this.apiClient, confirm));
-    this.implementations.set("repetier", new RepetierImplementation(this.apiClient, confirm));
-    this.implementations.set("bambu", new BambuImplementation(this.apiClient, confirm, { resumeStateDir: defaultResumeStateDir() }));
-    this.implementations.set("prusa", new PrusaImplementation(this.apiClient, confirm));
-    this.implementations.set("creality", new CrealityImplementation(this.apiClient, confirm));
+    this.confirm = confirm;
   }
 
-  getImplementation(type: string): GuardedPrinterImplementation {
-    const implementation = this.implementations.get(type.toLowerCase());
-    if (!implementation) {
-      throw new Error(`Unsupported printer type: ${type}`);
+  async getImplementation(type: string): Promise<GuardedPrinterImplementation> {
+    const key = type.toLowerCase();
+    let pending = this.implementations.get(key);
+    if (!pending) {
+      pending = this.loadImplementation(key, type);
+      this.implementations.set(key, pending);
+      pending.catch(() => {
+        if (this.implementations.get(key) === pending) {
+          this.implementations.delete(key);
+        }
+      });
     }
-    return implementation as GuardedPrinterImplementation;
+    return pending;
+  }
+
+  private async loadImplementation(key: string, rawType: string): Promise<GuardedPrinterImplementation> {
+    switch (key) {
+      case "octoprint": {
+        const { OctoPrintImplementation } = await import("./octoprint.js");
+        return new OctoPrintImplementation(this.apiClient, this.confirm) as GuardedPrinterImplementation;
+      }
+      case "klipper": {
+        const { KlipperImplementation } = await import("./klipper.js");
+        return new KlipperImplementation(this.apiClient, this.confirm) as GuardedPrinterImplementation;
+      }
+      case "duet": {
+        const { DuetImplementation } = await import("./duet.js");
+        return new DuetImplementation(this.apiClient, this.confirm) as GuardedPrinterImplementation;
+      }
+      case "repetier": {
+        const { RepetierImplementation } = await import("./repetier.js");
+        return new RepetierImplementation(this.apiClient, this.confirm) as GuardedPrinterImplementation;
+      }
+      case "bambu": {
+        const { BambuImplementation, defaultResumeStateDir } = await import("./bambu.js");
+        return new BambuImplementation(this.apiClient, this.confirm, { resumeStateDir: defaultResumeStateDir() }) as GuardedPrinterImplementation;
+      }
+      case "prusa": {
+        const { PrusaImplementation } = await import("./prusa.js");
+        return new PrusaImplementation(this.apiClient, this.confirm) as GuardedPrinterImplementation;
+      }
+      case "creality": {
+        const { CrealityImplementation } = await import("./creality.js");
+        return new CrealityImplementation(this.apiClient, this.confirm) as GuardedPrinterImplementation;
+      }
+      default:
+        throw new Error(`Unsupported printer type: ${rawType}`);
+    }
   }
 
   async disconnectAll(): Promise<void> {
-    // Disconnect all printers if needed
-    const bambuImpl = this.implementations.get("bambu") as BambuImplementation;
-    if (bambuImpl) {
-      await bambuImpl.disconnectAll();
+    // Disconnect only adapters that were actually loaded.
+    const bambuPending = this.implementations.get("bambu");
+    if (bambuPending) {
+      const bambuImpl = await bambuPending.catch(() => undefined) as BambuImplementation | undefined;
+      if (bambuImpl) {
+        await bambuImpl.disconnectAll();
+      }
     }
   }
 }

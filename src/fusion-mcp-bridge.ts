@@ -10,8 +10,17 @@
  */
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { getDefaultEnvironment } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
+import type { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 import { ErrorCode, type CallToolResult, type Tool } from "@modelcontextprotocol/sdk/types.js";
+
+let cachedAjvValidator: AjvJsonSchemaValidator | undefined;
+async function getAjvValidator(): Promise<AjvJsonSchemaValidator> {
+  if (!cachedAjvValidator) {
+    const { AjvJsonSchemaValidator: Validator } = await import("@modelcontextprotocol/sdk/validation/ajv");
+    cachedAjvValidator = new Validator();
+  }
+  return cachedAjvValidator;
+}
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
@@ -252,7 +261,7 @@ export class FusionMcpBridge {
     const tool = session.tools.find((entry) => entry.name === name);
     if (!tool) throw new FusionError("The requested tool is not advertised by Fusion MCP. Call fusion_mcp_status to list the available tools.");
     let valid: boolean;
-    try { valid = new AjvJsonSchemaValidator().getValidator(tool.inputSchema)(args).valid; }
+    try { valid = (await getAjvValidator()).getValidator(tool.inputSchema)(args).valid; }
     catch { throw new FusionError("Fusion MCP advertised an unsupported input schema for this tool."); }
     if (!valid) throw new FusionError("Fusion tool arguments do not match its advertised input schema. Call fusion_mcp_status with tool_names: [\"<tool>\"] to read the schema.");
     try {

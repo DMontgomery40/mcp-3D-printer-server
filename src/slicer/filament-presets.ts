@@ -290,15 +290,40 @@ type IndexedFilament = {
   source: "system" | "user";
 };
 
+interface CachedFilamentJson {
+  mtimeMs: number;
+  ctimeMs: number;
+  size: number;
+  data: Record<string, unknown> | null;
+}
+const MAX_FILAMENT_JSON_CACHE = 6_000;
+const filamentJsonCache = new Map<string, CachedFilamentJson>();
+
+function readFilamentJsonSyncCached(filePath: string): Record<string, unknown> | null {
+  let stat: fs.Stats;
+  try { stat = fs.statSync(filePath); }
+  catch { filamentJsonCache.delete(filePath); return null; }
+  const cached = filamentJsonCache.get(filePath);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.ctimeMs === stat.ctimeMs && cached.size === stat.size) {
+    return cached.data;
+  }
+  let data: Record<string, unknown> | null = null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      data = parsed as Record<string, unknown>;
+    }
+  } catch { data = null; }
+  if (filamentJsonCache.size >= MAX_FILAMENT_JSON_CACHE) filamentJsonCache.clear();
+  filamentJsonCache.set(filePath, { mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, size: stat.size, data });
+  return data;
+}
+
 function loadJsonDir(dir: string, source: "system" | "user", index: Map<string, IndexedFilament>, entries: IndexedFilament[]): void {
   for (const filePath of profileJsonFiles(dir)) {
     if (path.basename(filePath) === "filaments_color_codes.json") continue;
-    let data: Record<string, unknown>;
-    try {
-      const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
-      data = parsed as Record<string, unknown>;
-    } catch { continue; }
+    const data = readFilamentJsonSyncCached(filePath);
+    if (!data) continue;
     const name = typeof data.name === "string" && data.name.trim() ? data.name.trim() : path.basename(filePath, ".json");
     const entry: IndexedFilament = { filePath, data: { ...data, name }, source };
     entries.push(entry);
@@ -345,10 +370,14 @@ function matchesPrinter(flat: Record<string, unknown>, targetPreset?: string, pr
   return -1;
 }
 
-function flattenEntry(entry: IndexedFilament, index: Map<string, IndexedFilament>): Record<string, unknown> {
+function flattenEntry(
+  entry: IndexedFilament,
+  index: Map<string, IndexedFilament>,
+  memo?: Map<string, Record<string, unknown>>
+): Record<string, unknown> {
   const parentName = typeof entry.data.inherits === "string" && entry.data.inherits.trim() ? entry.data.inherits.trim() : "";
   if (!parentName) return { ...entry.data };
-  const base = flattenByName(parentName, index);
+  const base = flattenByName(parentName, index, new Set(), memo);
   return { ...base, ...entry.data };
 }
 
@@ -488,6 +517,7 @@ export function discoverFilamentPresets(options: {
 
   const bestSystem = new Map<string, { rank: number; modelBonus: number; preset: FilamentPresetSummary }>();
   const userPresets: FilamentPresetSummary[] = [];
+  const flattenMemo = new Map<string, Record<string, unknown>>();
 
   for (const entry of entries) {
     const isSystem = entry.source === "system";
@@ -498,7 +528,7 @@ export function discoverFilamentPresets(options: {
       if (entry.data.type && entry.data.type !== "filament") continue;
     }
     let flat: Record<string, unknown>;
-    try { flat = flattenEntry(entry, index); }
+    try { flat = flattenEntry(entry, index, flattenMemo); }
     catch { continue; }
 
     const rank = isSystem && printerName ? matchesPrinter(flat, targetPreset, printerName) : 0;
@@ -840,17 +870,20 @@ export async function compileCustomFilamentProfile(
   const nozzleDiameter = options.nozzleDiameter?.trim() || "0.4";
   const targetPreset = printerName ? `${printerName} ${nozzleDiameter} nozzle` : undefined;
 
-  const isCompatibleSystem = (entry: IndexedFilament): { ok: boolean; rank: number; flat?: Record<string, unknown> } => {
-    if (entry.source !== "system") return { ok: false, rank: 99 };
-    if (String(entry.data.instantiation ?? "true").toLowerCase() === "false") return { ok: false, rank: 99 };
+  const flattenMemo = new Map<string, Record<string, unknown>>();
+  const compatibleSystemLeaves: Array<{ entry: IndexedFilament; flat: Record<string, unknown>; rank: number; nameLen: number }> = [];
+  for (const entry of entries) {
+    if (entry.source !== "system") continue;
+    if (String(entry.data.instantiation ?? "true").toLowerCase() === "false") continue;
     const name = String(entry.data.name ?? "");
-    if (name.startsWith("fdm_") || /@base$/i.test(name)) return { ok: false, rank: 99 };
+    if (name.startsWith("fdm_") || /@base$/i.test(name)) continue;
     let flat: Record<string, unknown>;
-    try { flat = flattenByName(name, index); } catch { return { ok: false, rank: 99 }; }
+    try { flat = flattenByName(name, index, new Set(), flattenMemo); } catch { continue; }
     const rank = printerName ? matchesPrinter(flat, targetPreset, printerName) : 0;
-    if (rank < 0) return { ok: false, rank: 99 };
-    return { ok: true, rank, flat };
-  };
+    if (rank < 0) continue;
+    compatibleSystemLeaves.push({ entry, flat, rank, nameLen: name.length });
+  }
+  compatibleSystemLeaves.sort((a, b) => a.rank - b.rank || a.nameLen - b.nameLen || String(a.entry.data.name).localeCompare(String(b.entry.data.name)));
 
   let userPresetOverrides: Record<string, unknown> | undefined;
   let searchBase = spec.basePreset?.trim();
@@ -880,15 +913,10 @@ export async function compileCustomFilamentProfile(
   }
 
   const pickSystemLeaf = (predicate: (entry: IndexedFilament, flat: Record<string, unknown>) => boolean): { entry: IndexedFilament; flat: Record<string, unknown> } | undefined => {
-    const candidates: Array<{ entry: IndexedFilament; flat: Record<string, unknown>; rank: number; nameLen: number }> = [];
-    for (const entry of entries) {
-      const check = isCompatibleSystem(entry);
-      if (!check.ok || !check.flat) continue;
-      if (!predicate(entry, check.flat)) continue;
-      candidates.push({ entry, flat: check.flat, rank: check.rank, nameLen: String(entry.data.name).length });
+    for (const candidate of compatibleSystemLeaves) {
+      if (predicate(candidate.entry, candidate.flat)) return candidate;
     }
-    candidates.sort((a, b) => a.rank - b.rank || a.nameLen - b.nameLen || String(a.entry.data.name).localeCompare(String(b.entry.data.name)));
-    return candidates[0];
+    return undefined;
   };
 
   let resolved: { entry: IndexedFilament; flat: Record<string, unknown> } | undefined;
