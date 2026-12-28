@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.2.115] – 2026-12-28
+
+- A cleaned-up scan in several colours is no longer reported as an invalid design. A scanned body often touches itself along an edge, which leaves four faces on that edge. The engine took that for a hole: it stacked the colour parts instead of fusing them, answered `valid: false` with no volume, and the Counterpart app threw the finished model away. Such a body now counts as watertight, is fused with its other colours, and has a volume and a correct piece count.
+  - A missing face, a face turned over and separate bodies that touch each other still fail, as before.
+  - `cad_view` reports these bodies as watertight and fills their cut faces, and `cad_check_fit` accepts them.
+
 ## [1.2.114] – 2026-12-28
 
 - The design engine is in by default. The first `cad_run` sets it up by itself, once, and then runs the design; the install's time is added to that call's own deadline. Nobody has to call `cad_setup` first, and installing the server still downloads nothing until a design is asked for. On a clean Linux computer the first finished design took 21 seconds, install included, and on a Mac without `uv` 35 seconds.

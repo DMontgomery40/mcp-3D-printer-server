@@ -254,6 +254,60 @@ def manifold(m, face_id=None):
     return mf.Manifold(mf.Mesh(np.asarray(m.vertices, dtype=np.float32), np.asarray(m.faces, dtype=np.uint32), face_id=face_id))
 
 
+# A piece that touches a body along an edge is a chip of it, not a second body, when its surface is under this share of
+# the body's, or under this many mm2: a cube as wide as a 0.4 mm nozzle has that much.
+CHIP, SPECK = .01, 1.0
+
+
+def _edges(m):
+    """Each face's three directed edges, which undirected edge each is, and how many faces use that one."""
+    ends = np.asarray(m.edges, dtype=np.int64)
+    _, edge, uses = np.unique(ends.min(axis=1) * len(m.vertices) + ends.max(axis=1), return_inverse=True, return_counts=True)
+    return ends, edge, uses
+
+
+def _surfaces(m, edge):
+    """Which separate surface each face is part of, a surface that touches itself being one."""
+    count = len(m.faces)
+    links = np.stack([np.repeat(np.arange(count), 3), count + edge], axis=1)
+    labels = trimesh.graph.connected_component_labels(links, node_count=count + int(edge.max()) + 1)
+    return np.unique(labels[:count], return_inverse=True)[1]
+
+
+def closed(m):
+    """Whether the surface is watertight, and whether its faces agree on which side is out. trimesh wants exactly two
+    faces on every edge, which refuses a sound body that touches itself along an edge (four faces there, as a fused scan
+    has) or whose thinnest triangles the STL's rounding folded flat. Here an edge may have more, as many running one way
+    as the other. A hole still leaves an edge with an odd face, and two bodies that touch still do not close."""
+    if m.is_watertight:
+        return True, bool(m.is_winding_consistent)
+    flat = (m.faces == np.roll(m.faces, 1, axis=1)).any(axis=1)
+    if flat.any():
+        m = trimesh.Trimesh(m.vertices, m.faces[~flat], process=False)
+        if not len(m.faces) or m.is_watertight:
+            return bool(len(m.faces)), bool(m.is_winding_consistent)
+    ends, edge, uses = _edges(m)
+    if (uses % 2).any():
+        return False, bool(m.is_winding_consistent)
+    agree = bool((2 * np.bincount(edge, ends[:, 0] < ends[:, 1]) == uses).all())
+    # Which piece each face is part of, going over the edges with two faces only: an edge with more may join two bodies.
+    piece = trimesh.graph.connected_component_labels(m.face_adjacency, node_count=len(m.faces))
+    area, surface = np.bincount(piece, m.area_faces)[piece], _surfaces(m, edge)
+    largest = np.zeros(surface.max() + 1)
+    np.maximum.at(largest, surface, area)
+    of = np.repeat(piece, 3)
+    crowded = (uses[edge] > 2) & np.repeat(area > np.maximum(CHIP * largest[surface], SPECK), 3)
+    low, high = np.full(len(uses), len(m.faces)), np.full(len(uses), -1)
+    np.minimum.at(low, edge[crowded], of[crowded])
+    np.maximum.at(high, edge[crowded], of[crowded])
+    return not (low < high).any(), agree
+
+
+def solid(m):
+    """Whether the mesh encloses a volume, its faces outward."""
+    return all(closed(m)) and float(m.volume) > 0
+
+
 def inspect(request):
     base = Path(request['output']) / request['name']
     m = mesh(str(base) + '.stl')
@@ -266,7 +320,11 @@ def inspect(request):
     bounds = m.bounds.tolist()
     sb = step.bounding_box() if step is not None else None
     step_bounds = [list(sb.min), list(sb.max)] if sb is not None else None
-    checks = {'watertight': bool(m.is_watertight), 'winding_consistent': bool(m.is_winding_consistent), 'positive_volume': bool(m.is_volume),
+    watertight, consistent = closed(m)
+    encloses = watertight and consistent and float(m.volume) > 0
+    # A sound body that touches itself has edges trimesh's own piece counts stop at.
+    touching = int(_surfaces(m, _edges(m)[1]).max()) + 1 if watertight and not m.is_watertight else None
+    checks = {'watertight': watertight, 'winding_consistent': consistent, 'positive_volume': encloses,
               'manifold': mm.status() == mf.Error.NoError, 'step_valid': bool(step.is_valid) if step is not None else None,
               # A solid design whose STEP holds only shells (seen after rounding a sketch by offsetting it out and
               # back) is not the B-rep it claims to be, however good its mesh looks.
@@ -312,9 +370,9 @@ def inspect(request):
         found['checked'].append('what PURPOSE says it is for, compiled into requirements and evaluated on use(): the held objects, the mounts, the loads at each mount and whether it faces its user (purpose; anything not passing is in purpose.blocked)')
         found['not_checked'] += purpose['not_checked']
     return {'valid': all(v for v in checks.values() if v is not None), 'units': 'mm', 'bounds_mm': bounds,
-            'size_mm': m.extents.tolist(), 'volume_mm3': float(m.volume) if m.is_volume else None,
-            'step_volume_mm3': float(step.volume) if step is not None else None, 'solid_count': len(step_solids) if step is not None else len(m.split(only_watertight=True)),
-            'mesh_components': len(trimesh.graph.connected_components(m.face_adjacency, nodes=np.arange(len(m.faces)))), 'checks': checks,
+            'size_mm': m.extents.tolist(), 'volume_mm3': float(m.volume) if encloses else None,
+            'step_volume_mm3': float(step.volume) if step is not None else None, 'solid_count': len(step_solids) if step is not None else touching or len(m.split(only_watertight=True)),
+            'mesh_components': touching or len(trimesh.graph.connected_components(m.face_adjacency, nodes=np.arange(len(m.faces)))), 'checks': checks,
             **found, 'manufacturability': mfg, 'renders': renders,
             **({'_part_stl_sha256': part_stl_hashes} if part_stl_hashes is not None else {}),
             **({'_part_stls_verified': part_stls_verified} if part_stls_verified is not None else {}),
@@ -878,7 +936,7 @@ def fit(request):
     matrix = trimesh.transformations.euler_matrix(*np.radians(rotation), axes='sxyz'); matrix[:3, 3] = translation
     b.apply_transform(matrix)
     ma, mb = manifold(a), manifold(b)
-    if not a.is_volume or not b.is_volume or ma.status() != mf.Error.NoError or mb.status() != mf.Error.NoError:
+    if not solid(a) or not solid(b) or ma.status() != mf.Error.NoError or mb.status() != mf.Error.NoError:
         raise ValueError('Fit checks require positively wound watertight manifold STL meshes; repair open scans explicitly before checking.')
     overlap = ma ^ mb
     if overlap.status() != mf.Error.NoError: raise ValueError('Mesh interference Boolean failed.')

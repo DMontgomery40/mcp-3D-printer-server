@@ -36,6 +36,24 @@ assert cut(scan, 0, -50, 'below') == (None, None, None)
 `);
 });
 
+test("a body that touches itself along an edge is watertight and its cut is filled", { skip }, () => {
+  run(String.raw`
+import os, tempfile, trimesh
+from geometry import manifold
+from view import cut, describe, load
+import numpy as np
+blocks = [manifold(trimesh.creation.box(bounds=b)) for b in ([[0, 0, 0], [20, 20, 3]], [[0, 0, 3], [10, 10, 8]], [[10, 10, 3], [20, 20, 8]])]
+body = (blocks[0] + blocks[1] + blocks[2]).to_mesh()
+with tempfile.TemporaryDirectory() as folder:
+    file = os.path.join(folder, 'body.stl')
+    trimesh.Trimesh(np.asarray(body.vert_properties)[:, :3], np.asarray(body.tri_verts), process=False).export(file)
+    m, _ = load(file)
+assert not m.is_watertight and describe(m)['watertight']
+half, faces, _ = cut(m, 1, 5.0, 'above')
+assert abs(half.area_faces[faces].sum() - (20 * 3 + 10 * 5)) < 1e-3, half.area_faces[faces].sum()
+`);
+});
+
 test("a cut keeps every triangle's own colour, on a closed part and on a scan", { skip }, () => {
   run(String.raw`
 import numpy as np, trimesh

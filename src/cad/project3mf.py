@@ -336,20 +336,26 @@ def _fused(meshes):
     import numpy as np
     import trimesh
     import manifold3d as mf
+    from geometry import manifold, solid
     if len(meshes) < 2:
         return meshes
-    solids, open_parts = [], []
+    bodies, open_parts = [], []
     for m in meshes:
         part = m.copy()
         part.merge_vertices()
-        solid = mf.Manifold(mf.Mesh(np.asarray(part.vertices, dtype=np.float32), np.asarray(part.faces, dtype=np.uint32))) if part.is_volume else None
-        if solid is None or solid.status() != mf.Error.NoError:
+        body = manifold(part) if solid(part) else None
+        if body is None or body.status() != mf.Error.NoError:
             open_parts.append(m)
         else:
-            solids.append(solid)
-    if len(solids) < 2:
+            bodies.append(body)
+    if len(bodies) < 2:
         return meshes
-    union = mf.Manifold.batch_boolean(solids, mf.OpType.Add)
+    union = mf.Manifold.batch_boolean(bodies, mf.OpType.Add)
+    # Where two parts' shared surfaces differ by a rounding, the union has voids thinner than a hair: not the design's.
+    shells = union.decompose()
+    kept = [shell for shell in shells if not -1e-2 < shell.volume() <= 0]
+    if kept and len(kept) < len(shells):
+        union = mf.Manifold.compose(kept)
     body = union.to_mesh()
     if union.status() != mf.Error.NoError or not len(body.tri_verts):
         return meshes
