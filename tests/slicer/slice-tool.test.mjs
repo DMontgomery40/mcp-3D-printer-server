@@ -1164,11 +1164,14 @@ test("slice_stl returns Bambu Studio's result.json, warnings and errors included
   assert.ok(text(result).startsWith(`${plain}\nThe slicer said: ${failed.error_string}\n`), text(result));
   assert.match(text(result), /exited with code 0, but its result\.json reports return_code -100\./);
 
-  // No result.json: the path alone; a refusal without one still leads with its plain sentence (exit 206 is -50, the empty plate).
+  // No result.json: the path + exact-artifact manufacturing_report, with no slicer_result/slicer_report; a refusal without one still leads with its plain sentence (exit 206 is -50, the empty plate).
   await install.setMode("ok");
   result = await slice();
   assert.equal(result.isError, undefined, text(result));
-  assert.deepEqual(result.structuredContent, { path: text(result) });
+  assert.equal(result.structuredContent.path, text(result));
+  assert.equal(result.structuredContent.slicer_result, undefined);
+  assert.equal(result.structuredContent.slicer_report, undefined);
+  assert.equal(result.structuredContent.manufacturing_report?.schema, "manufacturing-report/1");
   await install.setMode("exit206");
   result = await slice();
   const empty = "Nothing on this plate can be printed: no part sits fully on the bed. A part is off the plate or across its edge, or the model is bigger than the bed.";

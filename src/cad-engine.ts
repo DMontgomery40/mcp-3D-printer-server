@@ -494,6 +494,7 @@ export class CadEngine {
       "requirements.lock",
       "worker.py",
       "geometry.py",
+      "manufacturability.py",
       "scan_touchup.py",
       "scan_measure.py",
       "project3mf.py",
@@ -853,6 +854,7 @@ export class CadEngine {
               : args.final === true && checked.ready === false
               ? (Array.isArray(checked.purpose?.blocked) && checked.purpose.blocked.length ? checked.purpose.blocked : ["the engine did not find this design ready"])
               : undefined;
+          const mfgIssues: string[] = Array.isArray(checked.manufacturability?.issues) ? checked.manufacturability.issues : [];
           const result = {
             ...checked,
             ...project,
@@ -862,6 +864,9 @@ export class CadEngine {
               : "Read renders.perspective before the next cad_run or any other change: say what it shows is wrong against what you are making (the bought product you named, or the object in the photos), then fix that." +
                 (checked.purpose && checked.ready === false && Array.isArray(checked.purpose.blocked)
                   ? ` Not ready yet, so final: true would be refused. To make it ready: ${checked.purpose.blocked.slice(0, 3).join(" ")}`
+                  : "") +
+                (mfgIssues.length
+                  ? ` Printability warning: ${mfgIssues.slice(0, 2).join(" ")} Fix the geometry, or plan supports and verify the actual toolpaths with slice_stl.`
                   : ""),
             // The script's own print() output: its words, not a measurement by this engine.
             ...(printed ? { printed: printed.length > 4000 ? printed.slice(0, 4000) + "\n[cut at 4000 characters; build.log has the rest]" : printed } : {}),

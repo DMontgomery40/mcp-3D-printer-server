@@ -811,6 +811,9 @@ export class BambuImplementation extends PrinterImplementation {
     const inspection = await inspectPrintFile(options.filePath, {
       model, nozzleDiameters: options.nozzleDiameters, plateIndex: options.plateIndex ?? 0, bedType: options.bedType,
     });
+    if (inspection.manufacturing_report?.verdict === "refused") {
+      throw new Error(inspection.manufacturing_report.summary || "Refused to print: sliced file contains an isolated floating extrusion.");
+    }
     assertExpectedPeaks(options.expectedPeaks, { nozzle: inspection.maxNozzleTemperature, bed: inspection.maxBedTemperature });
     const studio = resolveStudioPrintOptions(model, options, { usedNozzles: usedNozzleCount(inspection) });
     const { archive: snapshotArchive } = await inspectSafe3mfFile(options.filePath);
@@ -1378,6 +1381,9 @@ export class BambuImplementation extends PrinterImplementation {
     signal?: AbortSignal
   ) {
     const inspection = await inspectPrintFile(filePath, { model });
+    if (inspection.manufacturing_report?.verdict === "refused") {
+      throw new Error(inspection.manufacturing_report.summary || "Refused to print: sliced file contains an isolated floating extrusion.");
+    }
     assertExpectedPeaks(expectedPeaks, { nozzle: inspection.maxNozzleTemperature, bed: inspection.maxBedTemperature });
     if (inspection.selectsAms) {
       throw new Error("Raw G-code with AMS selection requires a .3mf project export with verified physical slot mappings.");

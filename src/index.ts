@@ -86,6 +86,7 @@ import { annotateTools } from "./tool-annotations.js";
 import { withRemote } from "./counterpart/remote.js";
 import { refusalReport, slicedFileFacts, slicerReport } from "./counterpart/sliced-file.js";
 import { floatingWarningFacts } from "./slicer/floating-regions.js";
+import { analyzeSlicedArtifact, mergeManufacturingIntoSlicerReport, type FilamentProvenanceHint } from "./slicer/manufacturing-check.js";
 import { feedVerdict, sliceColours, UNKNOWN_FEED } from "./slicer/filament-feed.js";
 import { listModelPlates } from "./counterpart/model-plates.js";
 
@@ -1239,7 +1240,7 @@ class ThreeDPrinterMCPServer {
   }
 
   /** Shared slice_stl / slice_with_template implementation. */
-  private async runSliceTool(toolName: string, args: Record<string, unknown> | undefined, signal: AbortSignal): Promise<SliceOutput> {
+  private async runSliceTool(toolName: string, args: Record<string, unknown> | undefined, signal: AbortSignal, provenanceOut?: FilamentProvenanceHint[]): Promise<SliceOutput> {
     if (!args?.stl_path) {
       throw new Error("Missing required parameter: stl_path");
     }
@@ -1332,6 +1333,7 @@ class ThreeDPrinterMCPServer {
       const customDir = path.join(TEMP_DIR, "custom-filaments");
       const resolvedPaths: string[] = [];
       const compiledColours: (string | undefined)[] = [];
+      const provenance: FilamentProvenanceHint[] = [];
       for (let i = 0; i < rawCustom.length; i++) {
         const entry = rawCustom[i];
         if (entry === null) {
@@ -1346,10 +1348,12 @@ class ThreeDPrinterMCPServer {
           slicerType,
           model: sliceModel,
           nozzleDiameter,
+          filamentIndex: i,
           tempDir: customDir,
         });
         resolvedPaths.push(compiled.filePath);
         compiledColours.push(compiled.colour);
+        provenance.push(compiled.provenance);
       }
       const joined = resolvedPaths.join(";");
       filamentProfile = joined;
@@ -1360,6 +1364,7 @@ class ThreeDPrinterMCPServer {
           options.filamentColours = mergedColours;
         }
       }
+      if (provenanceOut) provenanceOut.push(...provenance);
     }
 
     // A filament chosen for this call replaces the default riding in "machine;process|filament",
@@ -1492,6 +1497,9 @@ class ThreeDPrinterMCPServer {
 
     return withPrinterOperation(devIp, devId, (assertActive) => withPrintSnapshot(options.threeMFPath, async (snapshot, retainForDispatchedUpload) => {
       const inspection = await inspectPrintFile(snapshot, { model, nozzleDiameters: options.nozzleDiameters, plateIndex, bedType });
+      if (inspection.manufacturing_report?.verdict === "refused") {
+        throw new Error(inspection.manufacturing_report.summary || "Refused to print: sliced file contains an isolated floating extrusion.");
+      }
       const resumeFile = await checkedFile(inspection, snapshot);
       // The options Bambu Studio's Send dialog would send; explicit ones win.
       const studio = resolveStudioPrintOptions(model, callerPrintOptions(args), { usedNozzles: usedNozzleCount(inspection) });
@@ -3878,7 +3886,8 @@ class ThreeDPrinterMCPServer {
             break;
             
           case "slice_stl": {
-            const sliced = await this.runSliceTool("slice_stl", args as Record<string, unknown> | undefined, extra.signal);
+            const customFilamentProvenance: FilamentProvenanceHint[] = [];
+            const sliced = await this.runSliceTool("slice_stl", args as Record<string, unknown> | undefined, extra.signal, customFilamentProvenance);
             // The text stays the sliced file's path; slicer_result is the slicer's own result.json, verbatim, and
             // slicer_report its verdict and words, so clients don't read the slicer's format. A warning about floating
             // regions comes with where they are and the rule that bounds chasing it (scan-to-make #859).
@@ -3887,6 +3896,13 @@ class ThreeDPrinterMCPServer {
             const turned = Boolean(args?.orient) || [args?.rotate, args?.rotate_x, args?.rotate_y].some(r => r !== undefined && Number(r) !== 0)
               || (args?.scale !== undefined && Number(args.scale) !== 1);
             const located = await floatingWarningFacts(reported.slicer_report, String(args?.stl_path), turned);
+            const slicePlateIdx = typeof args?.slice_plate === "number" && args.slice_plate > 0 ? args.slice_plate - 1 : 0;
+            const manufacturing_report = await analyzeSlicedArtifact(sliced.path, {
+              plateIndex: slicePlateIdx,
+              allPlates: typeof args?.slice_plate !== "number" || args.slice_plate === 0,
+              filamentProvenance: customFilamentProvenance.length ? customFilamentProvenance : undefined,
+            });
+            reported.slicer_report = mergeManufacturingIntoSlicerReport(reported.slicer_report, manufacturing_report);
             // A slice in several colours on a printer that can't feed them is refused or flagged, never sent on
             // silently (beta 8 DAD replay: 85 manual changes on a P1S with no AMS). See src/slicer/filament-feed.ts.
             let feedFacts: Record<string, unknown> = {};
@@ -3900,15 +3916,25 @@ class ThreeDPrinterMCPServer {
               if (verdict.note && reported.slicer_report)
                 reported.slicer_report = { ...reported.slicer_report, message: reported.slicer_report.message ? `${reported.slicer_report.message}\n${verdict.note}` : verdict.note };
             }
-            return { content: [{ type: "text", text: sliced.path }], structuredContent: { ...reported, ...located, ...feedFacts } };
+            return { content: [{ type: "text", text: sliced.path }], structuredContent: { ...reported, ...located, ...feedFacts, manufacturing_report } };
           }
 
-          case "slice_with_template":
+          case "slice_with_template": {
             if (!args?.template_name || !String(args.template_name).trim()) {
               throw new Error("Missing required parameter: template_name");
             }
-            result = (await this.runSliceTool("slice_with_template", args as Record<string, unknown> | undefined, extra.signal)).path;
-            break;
+            const customFilamentProvenance: FilamentProvenanceHint[] = [];
+            const sliced = await this.runSliceTool("slice_with_template", args as Record<string, unknown> | undefined, extra.signal, customFilamentProvenance);
+            const reported = withSlicerReport(sliced);
+            const slicePlateIdx = typeof args?.slice_plate === "number" && args.slice_plate > 0 ? args.slice_plate - 1 : 0;
+            const manufacturing_report = await analyzeSlicedArtifact(sliced.path, {
+              plateIndex: slicePlateIdx,
+              allPlates: typeof args?.slice_plate !== "number" || args.slice_plate === 0,
+              filamentProvenance: customFilamentProvenance.length ? customFilamentProvenance : undefined,
+            });
+            reported.slicer_report = mergeManufacturingIntoSlicerReport(reported.slicer_report, manufacturing_report);
+            return { content: [{ type: "text", text: sliced.path }], structuredContent: { ...reported, manufacturing_report } };
+          }
 
           case "list_templates":
             result = listTemplateRegistry(typeof args?.template_dir === "string" ? args.template_dir : undefined);
@@ -3954,18 +3980,21 @@ class ThreeDPrinterMCPServer {
             break;
           }
 
-          case "confirm_temperatures":
+          case "confirm_temperatures": {
             if (!args?.gcode_path) {
               throw new Error("Missing required parameter: gcode_path");
             }
-            result = await this.stlManipulator.confirmTemperatures(
+            const temps = await this.stlManipulator.confirmTemperatures(
               String(args.gcode_path),
               {
                 extruder: args.extruder_temp !== undefined ? Number(args.extruder_temp) : undefined,
                 bed: args.bed_temp !== undefined ? Number(args.bed_temp) : undefined
               }
             );
+            const manufacturing_report = await analyzeSlicedArtifact(String(args.gcode_path));
+            result = { ...temps, manufacturing_report };
             break;
+          }
             
           case "process_and_print_stl":
             if (!args?.stl_path || args?.extension_inches === undefined) {
