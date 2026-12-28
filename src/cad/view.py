@@ -16,6 +16,7 @@ from PIL import Image, ImageDraw, ImageFont
 from geometry import _Proximity, manifold, perspective
 
 MAX_TRIANGLES = 2_000_000
+MEASURED = 40_000                   # exact distances behind one distance picture: about a second
 MODEL, OTHER, CUT = (79, 166, 186), (226, 132, 62), (222, 92, 70)
 NAMED = {'perspective': (35, 26), 'front': (0, 0), 'back': (180, 0), 'right': (90, 0), 'left': (-90, 0), 'top': (0, 90), 'bottom': (0, -90)}
 # The half nearest the eye of the matching view comes off, so the cut faces it.
@@ -101,12 +102,46 @@ def heat(values, top):
 
 
 def distances(a, b):
-    """How far A's surface lies from B's: exact at points spread over A, and near enough per triangle for a picture."""
-    points = trimesh.sample.sample_surface(a, 4000, seed=1)[0]
-    exact = _Proximity(b).distances(points)
+    """How far A's surface lies from B's, exactly, at points spread over A."""
+    return _Proximity(b).distances(trimesh.sample.sample_surface(a, 4000, seed=1)[0])
+
+
+def pieces(m, longest, extra):
+    """The same surface with long edges halved, so that one colour per triangle shows where on a large face a
+    difference is. Both triangles on an edge halve it at the same point, so a closed surface stays closed. Pieces
+    twice as long are used when these would add more than `extra` triangles."""
+    tri = np.asarray(m.triangles)
+    while True:
+        length = np.linalg.norm(np.roll(tri, -1, axis=1) - tri, axis=2)
+        long = length.max(axis=1) > longest
+        if not long.any(): break
+        if len(tri) + long.sum() > len(m.faces) + extra: return pieces(m, 2 * longest, extra)
+        at, first = np.arange(long.sum()), length[long].argmax(axis=1)
+        a, b, c = (tri[long][at, (first + i) % 3] for i in range(3))
+        middle = (a + b) / 2
+        tri = np.concatenate([tri[~long], np.stack([a, middle, c], axis=1), np.stack([middle, b, c], axis=1)])
+    if len(tri) == len(m.faces): return m
+    out = trimesh.Trimesh(tri.reshape(-1, 3), np.arange(3 * len(tri)).reshape(-1, 3), process=False)
+    out.merge_vertices()
+    return out
+
+
+def distance_map(a, b):
+    """A in small enough triangles, and how far the middle of each lies from B's surface. Exact up to MEASURED
+    triangles. A denser scan has the likeliest differences and an even spread measured; the rest take the value of the
+    nearest measured triangle, so where the surfaces meet it never shows a gap that is not there."""
+    fine = pieces(a, float(np.linalg.norm(a.extents)) / 100, MEASURED)
+    index, middles = _Proximity(b), fine.triangles.mean(axis=1)
+    if len(middles) <= MEASURED:
+        return fine, index.distances(middles)
     from scipy.spatial import cKDTree
-    cloud = np.vstack([trimesh.sample.sample_surface(b, 200_000, seed=1)[0], b.vertices])
-    return exact, cKDTree(cloud).query(a.triangles_center, workers=1)[0]
+    most = np.concatenate([index._bounds(middles[i:i + 65536]) for i in range(0, len(middles), 65536)])
+    chosen = np.union1d(np.argpartition(-most, MEASURED // 2)[:MEASURED // 2],
+                        np.random.default_rng(1).choice(len(middles), MEASURED // 2, replace=False))
+    exact = index.distances(middles[chosen])
+    each = np.minimum(most, exact[cKDTree(middles[chosen]).query(middles)[1]])
+    each[chosen] = exact
+    return fine, each
 
 
 def triad(draw, size, azimuth, elevation, font):
@@ -141,22 +176,23 @@ def view(request):
     scenes = [(name, [(m, base)])]
     if 'compare' in request:
         other, _ = load(request['compare'])
-        exact, each = distances(m, other)
-        back, _ = distances(other, m)
-        top = max(float(np.percentile(each, 98)), 0.05)
+        exact, back = distances(m, other), distances(other, m)
         result['compare'] = {**describe(other), 'distance_mm': {
             'model_to_compare': {'mean': round(float(exact.mean()), 4), 'p95': round(float(np.percentile(exact, 95)), 4), 'max': round(float(exact.max()), 4)},
             'compare_to_model': {'mean': round(float(back.mean()), 4), 'p95': round(float(np.percentile(back, 95)), 4), 'max': round(float(back.max()), 4)},
             'method': 'exact distance to the other surface at 4000 points spread over each model; neither model was moved or scaled'}}
-        scenes = [(f'{name} (teal) with {request["compare_name"]} (orange)', [(m, paint(m, MODEL)), (other, paint(other, OTHER))]),
-                  (f'{name} by distance to {request["compare_name"]}: blue 0, red {top:.2f} mm or more', [(m, heat(each, top))])]
+        scenes = [(f'{name} (teal) with {request["compare_name"]} (orange)', [(m, paint(m, MODEL)), (other, paint(other, OTHER))])]
+        if 'section' not in request:                           # a cut shows the insides: no distance picture
+            fine, each = distance_map(m, other)
+            top = max(float(np.percentile(each, 98)), 0.05)
+            scenes.append((f'{name} by distance to {request["compare_name"]}: blue 0, red {top:.2f} mm or more', [(fine, heat(each, top))]))
     if 'section' in request:
         axis = 'xyz'.index(request['section']['axis'])
         keep = request['section'].get('keep') or KEEP[request['section']['axis']]
         at = request['section'].get('at_mm')
         at = float(m.bounds[:, axis].mean()) if at is None else float(at)
         parts, open_cut = [], False
-        for title, layers in scenes[:1]:                          # a cut shows the insides: no distance picture
+        for title, layers in scenes:
             kept = []
             for index, (mesh, rgb) in enumerate(layers):
                 half, faces = cut(mesh, axis, at, keep)

@@ -40,10 +40,55 @@ test("a comparison measures both ways without moving either model", { skip }, ()
 import numpy as np, trimesh
 from view import distances, heat
 a = trimesh.creation.box((20, 20, 20)); b = trimesh.creation.box((21, 20, 20))
-exact, each = distances(a, b)
+exact = distances(a, b)
 assert abs(exact.max() - .5) < 1e-6 and exact.min() < 1e-6
-assert len(each) == len(a.faces) and abs(each.max() - .5) < .1
 assert heat(np.array([0., 9.]), 1.0).round().tolist() == [[52, 96, 190], [208, 52, 44]]
+`);
+});
+
+test("a distance picture shows no gap where two surfaces meet, and only the changed spot where they do not", { skip }, () => {
+  run(String.raw`
+import numpy as np, trimesh, view
+from view import distance_map, pieces
+box = trimesh.creation.box((400, 300, 4))
+other = box.copy()
+for _ in range(3): other = other.subdivide()
+for limit in (view.MEASURED, 2000):                  # measured everywhere, then as a scan too dense for that
+    view.MEASURED = limit
+    for a, b in ((box, box), (box, other), (other, box)):
+        fine, each = distance_map(a, b)
+        assert len(each) == len(fine.faces) and each.max() < 1e-9, (limit, each.max())
+view.MEASURED = 40_000
+fine = pieces(box, 8, 40_000)
+assert fine.is_volume and abs(fine.volume - box.volume) < 1e-3 and abs(fine.area - box.area) < 1e-3
+assert fine.edges_unique_length.max() <= 8
+# Long thin faces get longer pieces rather than too many, and the rod is still closed.
+rod = pieces(trimesh.creation.cylinder(.5, 400, sections=64), 4, 40_000)
+assert rod.is_volume and len(rod.faces) <= 40_256 and rod.edges_unique_length.max() <= 16
+# One small boss on the other plate: that spot is far, the rest of the same flat face is not.
+boss = trimesh.creation.box((20, 20, 6)); boss.apply_translation((0, 0, 3))
+raised = trimesh.boolean.union([box, boss], engine='manifold')
+fine, each = distance_map(raised, box)
+at = fine.triangles_center
+assert abs(each[np.abs(at[:, 2] - 6) < 1e-6].min() - 4) < 1e-6
+assert each[np.abs(at[:, :2]).max(axis=1) > 11].max() < 1e-9
+`);
+});
+
+test("a close-up keeps a large face that runs from the detail to behind the eye", { skip }, () => {
+  run(String.raw`
+import numpy as np, trimesh
+from geometry import perspective
+plate = trimesh.creation.box((400, 400, 2)); fine = plate.copy()
+while len(fine.faces) < 40000: fine = fine.subdivide()
+focus = (np.array([0, 0, 1.0]), 5.0)
+paint = lambda m: np.tile([200, 60, 60], (len(m.faces), 1))
+for azimuth, elevation in ((0, 30), (35, 26), (200, 60), (10, 8)):
+    # Small triangles never reach behind the eye far enough to matter: they are what the two large ones must look like.
+    coarse, dense = (np.asarray(perspective(m, 240, azimuth, elevation, focus, paint(m))).astype(int) for m in (plate, fine))
+    face = (dense[:, :, 0] > 2 * dense[:, :, 1])
+    assert face.mean() > .5, (azimuth, elevation, face.mean())
+    assert (np.abs(coarse - dense).max(axis=2) > 12).mean() < .01, (azimuth, elevation, (np.abs(coarse - dense).max(axis=2) > 12).mean())
 `);
 });
 

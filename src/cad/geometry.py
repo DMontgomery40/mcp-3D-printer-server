@@ -667,6 +667,24 @@ def render(m, folder):
     return paths
 
 
+def _ahead_of(corners, near):
+    """The parts beyond the near plane of triangles that cross it. Each corner is (right, up, depth, light); every
+    row comes back with the triangle it is part of."""
+    beyond = corners[:, :, 2] > near
+    pieces, sources = [], []
+    for ahead in (1, 2):
+        ids = np.flatnonzero(beyond.sum(axis=1) == ahead)
+        # Turn each triangle, keeping its winding, until its odd corner out comes first.
+        first = (beyond[ids] == (ahead == 1)).argmax(axis=1)
+        a, b, c = (corners[ids, (first + i) % 3] for i in range(3))
+        ab, ac = (a + ((near - a[:, 2]) / (o[:, 2] - a[:, 2]))[:, None] * (o - a) for o in (b, c))
+        ab[:, 2] = ac[:, 2] = near
+        for piece in ([(a, ab, ac)] if ahead == 1 else [(ab, b, c), (ab, c, ac)]):
+            pieces.append(np.stack(piece, axis=1))
+            sources.append(ids)
+    return np.concatenate(pieces), np.concatenate(sources)
+
+
 def perspective(m, size=1600, azimuth=35.0, elevation=26.0, focus=None, colours=None, creases=True):
     """A three-quarter view in true perspective with a depth buffer (large flat faces defeat depth sorting at an
     angle). Seen from the front (-Y) turned `azimuth` degrees towards +X and raised `elevation` degrees, through a
@@ -695,7 +713,8 @@ def perspective(m, size=1600, azimuth=35.0, elevation=26.0, focus=None, colours=
         ahead = np.ones(len(F), bool)
     else:                                              # up close, part of the mesh can be beside or behind the eye
         near = 0.05 * radius
-        ahead = (zc[F] > near).all(axis=1)
+        beyond = zc[F] > near
+        ahead, crosses = beyond.all(axis=1), beyond.any(axis=1) & ~beyond.all(axis=1)
         zc = np.maximum(zc, near)
         zoom = 0.43 * size / math.tan(math.asin(min(1.0, radius / float(np.linalg.norm(eye - centre)))))
         X, Y = size / 2 + zoom * (q @ r) / zc, size / 2 - zoom * (q @ u) / zc
@@ -715,22 +734,33 @@ def perspective(m, size=1600, azimuth=35.0, elevation=26.0, focus=None, colours=
         front = np.ones(len(F), bool)
         L = np.where(facing[:, None], L, np.where(smooth, lum(-corner.reshape(-1, 3)).reshape(-1, 3), lum(-N)[:, None]))
         N = np.where(facing[:, None], N, -N)
-    if focus is not None:                              # and only what reaches the picture is drawn
-        x, y = X[F], Y[F]
-        ahead &= (x.max(axis=1) > 0) & (x.min(axis=1) < size) & (y.max(axis=1) > 0) & (y.min(axis=1) < size)
-    front = front & ahead
-    x, y, w, L = X[F][front], Y[F][front], W[F][front], L[front]
-    Nf = N[front]
+    drawn = np.flatnonzero(front & ahead)
+    x, y, w, light = X[F][drawn], Y[F][drawn], W[F][drawn], L[drawn]
+    if focus is not None:
+        cut = np.flatnonzero(front & crosses)          # a large face can run from the detail to behind the eye
+        if len(cut):
+            corners = q[F[cut]]
+            part, source = _ahead_of(np.dstack([corners @ r, corners @ u, corners @ d, L[cut]]), near)
+            x = np.concatenate([x, size / 2 + zoom * part[:, :, 0] / part[:, :, 2]])
+            y = np.concatenate([y, size / 2 - zoom * part[:, :, 1] / part[:, :, 2]])
+            w, light = np.concatenate([w, 1.0 / part[:, :, 2]]), np.concatenate([light, part[:, :, 3]])
+            drawn = np.concatenate([drawn, cut[source]])
+        # and only what reaches the picture is drawn
+        seen = (x.max(axis=1) > 0) & (x.min(axis=1) < size) & (y.max(axis=1) > 0) & (y.min(axis=1) < size)
+        x, y, w, light, drawn = x[seen], y[seen], w[seen], light[seen], drawn[seen]
     det = (x[:, 1] - x[:, 0]) * (y[:, 2] - y[:, 0]) - (x[:, 2] - x[:, 0]) * (y[:, 1] - y[:, 0])
     ok = np.abs(det) > 1e-12
-    x, y, w, L, Nf, det = x[ok], y[ok], w[ok], L[ok], Nf[ok], det[ok]
-    own = None if colours is None else np.asarray(colours, dtype=np.float32)[front][ok]
+    x, y, w, L, drawn, det = x[ok], y[ok], w[ok], light[ok], drawn[ok], det[ok]
+    Nf = N[drawn]
+    own = None if colours is None else np.asarray(colours, dtype=np.float32)[drawn]
     if not len(x):                                     # nothing faces the eye (a mesh seen exactly edge-on)
         return Image.new('RGB', (size, size), '#f5f5f2')
+    # Up close a corner can lie a million pixels outside the picture: measure from the middle, where they are small.
+    x0, y0 = (x[:, 0], y[:, 0]) if focus is None else (np.full(len(x), size / 2), np.full(len(y), size / 2))
     def plane(a):                                      # a(px, py) = a0 + gx (px - x0) + gy (py - y0)
         gx = ((a[:, 1] - a[:, 0]) * (y[:, 2] - y[:, 0]) - (a[:, 2] - a[:, 0]) * (y[:, 1] - y[:, 0])) / det
         gy = ((a[:, 2] - a[:, 0]) * (x[:, 1] - x[:, 0]) - (a[:, 1] - a[:, 0]) * (x[:, 2] - x[:, 0])) / det
-        return a[:, 0], gx, gy
+        return a[:, 0] + gx * (x0 - x[:, 0]) + gy * (y0 - y[:, 0]), gx, gy
     w0, wx, wy = plane(w)
     l0, lx, ly = plane(L)
     # rows each triangle covers (pixel centres at +0.5), then the columns of each row
@@ -754,7 +784,7 @@ def perspective(m, size=1600, azimuth=35.0, elevation=26.0, focus=None, colours=
     px = (c0[k] + (np.arange(len(k)) - np.repeat(np.cumsum(cols) - cols, cols))).astype(np.int32)
     tri, py = t[k].astype(np.int32), row[k].astype(np.int32)
     del k
-    dx, dy = (px + 0.5 - x[tri, 0]).astype(np.float32), (py + 0.5 - y[tri, 0]).astype(np.float32)
+    dx, dy = (px + 0.5 - x0[tri]).astype(np.float32), (py + 0.5 - y0[tri]).astype(np.float32)
     wv = w0[tri] + wx[tri] * dx + wy[tri] * dy
     pix = py.astype(np.int64) * size + px
     del px, py
