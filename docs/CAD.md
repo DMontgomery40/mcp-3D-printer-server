@@ -1,33 +1,39 @@
-# Optional code-CAD engine
+# Code-CAD design engine
 
-Code-CAD makes dimensioned functional parts without starting a design app. It uses build123d 0.13.0 (OpenCascade), with pinned trimesh, Manifold3D and Pillow for mesh checks and rendering. Blender and Fusion integrations remain available and unchanged. The same environment supports captured-mesh scripts. A separate prototype completed three cleanup workers in roughly 350–380 seconds with closed/manifold, byte-reproducible output scripts; its organic comparison used different rules, so this is not a universal quality/speed claim. This release supplies the libraries and coordinate preparation, not cleanup policy or algorithms.
+This is the server's own engine for designing, repairing, checking and looking at models. It uses build123d 0.13.0 (OpenCascade), with pinned trimesh, Manifold3D and Pillow for meshes and rendering, and needs no design application. It is in by default and sets itself up on first use. The same environment supports captured-mesh scripts. A separate prototype completed three cleanup workers in roughly 350–380 seconds with closed/manifold, byte-reproducible output scripts; its organic comparison used different rules, so this is not a universal quality/speed claim. This release supplies the libraries and coordinate preparation, not cleanup policy or algorithms.
 
-A local prototype made a holder cavity at 65.800 × 28.800 mm, performed an exact +1 mm height edit in 137 seconds, and produced a valid articulated-unicorn mesh and STEP in 657 seconds after two historical Blender attempts timed out at 901 seconds with no model. The unicorn had actual endpoint errors and joint collisions in a claimed pose; the holders met calipers but collided with the inflated raw scan. Initial holder worker passes took 238–893 seconds, including the cold native-import stall; code-CAD is not uniformly fast. The sample is small, the environments differed, and no physical print or fit was verified. These results justify an optional tool for measured parts, not a promise that every design works.
+A local prototype made a holder cavity at 65.800 × 28.800 mm, performed an exact +1 mm height edit in 137 seconds, and produced a valid articulated-unicorn mesh and STEP in 657 seconds after two historical Blender attempts timed out at 901 seconds with no model. The unicorn had actual endpoint errors and joint collisions in a claimed pose; the holders met calipers but collided with the inflated raw scan. Initial holder worker passes took 238–893 seconds, including the cold native-import stall; code-CAD is not uniformly fast. The sample is small, the environments differed, and no physical print or fit was verified. These results are no promise that every design works.
 
-## Leave it out or remove it
+## First use
 
-Nothing downloads or runs Python merely because this MCP is installed. `cad_setup` without arguments checks only; installation requires `{"install":true}`.
+There is nothing to set up. The first `cad_run` downloads the engine's private Python and packages, proves them with a confined build, and then runs your design; the time this takes is added to that call's own deadline. On a clean Linux computer the first finished design took 21 seconds, install included; on a Mac without `uv`, 35 seconds. A first `cad_run` that waits for another call's install stops at its own timeout (`cad-queue-timeout`) and can be sent again. `cad_setup` with `{"install":true}` does the same install ahead of time, or repairs it.
 
-Set **`CAD_ENABLED=0`** in the MCP's environment and restart it to leave the engine out. No `cad_*` tools, `cad_design` prompt or `capabilities.cad` are registered. This does not disable printing, mesh tools, Blender or Fusion, and does not remove files.
+Installing this MCP downloads nothing and starts no Python by itself. `cad_status`, `cad_setup` without arguments, `cad_check_fit` and `cad_view` never install anything: the last two answer that the engine is not set up yet.
 
-To remove a downloaded runtime, first stop MCP instances using it, then move its CAD data folder to Trash with your file manager:
+## Take it out
+
+`cad_setup` with **`{"remove":true}`** deletes the private Python environment, its interpreter and its working files, and leaves your saved designs alone. The engine then stays out: `cad_status` returns `removed: true`, `cad_run` refuses instead of installing again, and an update of this server does not bring it back. `cad_setup` with `{"install":true}` puts it back.
+
+Set **`CAD_ENABLED=0`** in the MCP's environment and restart it to hide the engine too. No `cad_*` tools, `cad_design` prompt or `capabilities.cad` are registered. This does not disable printing or mesh tools, and does not remove files.
+
+The engine lives in one folder:
 
 - macOS: `~/Library/Application Support/mcp-3d-printer-server/cad`.
 - Linux: `${XDG_DATA_HOME:-~/.local/share}/mcp-3d-printer-server/cad`.
-- A custom **`CAD_DATA_DIR`** replaces that location; remove that folder instead.
+- A custom **`CAD_DATA_DIR`** replaces that location.
 
-This folder contains the private Python environment, managed interpreter, package cache and setup/fit working files. Saved designs are under the `output_dir` chosen for `cad_run`, so removing the environment leaves those outputs alone. Keep input snapshots with a saved input-dependent design. Re-enable by removing `CAD_ENABLED=0`, restarting the MCP and running setup again when you want it.
+This folder contains the private Python environment, managed interpreter and setup/fit working files. Saved designs are under the `output_dir` chosen for `cad_run`. Keep input snapshots with a saved input-dependent design.
 
-Allow about **1.5 GiB**, including the download cache; platform wheels and cache state affect the exact size. Set `CAD_DATA_DIR` to a different private folder **before** setup if needed. On macOS it must be on an internal disk with file ownership enabled; USB/external and network volumes are refused. If internal space is tight, leave this engine disabled. Cache and temporary installer files stay under that data folder, not the system temporary directory. `uv` must already be on the MCP's PATH. Setup downloads a managed Python 3.12 and only binary wheels from the complete pins shipped in `src/cad/requirements.lock`; it never uses the system/site Python environment or passes printer/provider credentials to subprocesses.
+It takes about **500 MB** on macOS and **850 MB** on Linux. Setup deletes the downloaded archives, and files the engine never reads, when it finishes. Set `CAD_DATA_DIR` to a different private folder **before** setup if needed. On macOS it must be on an internal disk with file ownership enabled; USB/external and network volumes are refused. Temporary installer files stay under that data folder, not the system temporary directory. Setup uses the `uv` on the MCP's PATH; when there is none, it downloads uv 0.14.0 from its GitHub release, checks its SHA-256 before unpacking it, and deletes it afterwards. Setup downloads a managed Python 3.12 and only binary wheels from the complete pins shipped in `src/cad/requirements.lock`; it never uses the system/site Python environment or passes printer/provider credentials to subprocesses.
 
 ## Readiness and isolation
 
-`cad_status` returns `{configured, ready, python, build123d, platform, error?, reverified?}` from local files and a verification marker. Readiness means the installed runtime last passed the setup checks for these bundled helpers/pins, not that arbitrary generated CAD is correct. Moving the runtime to a different filesystem, or a runtime that no longer matches `requirements.lock` exactly (or a different interpreter), requires `cad_setup` with `install: true`. macOS can renumber a mounted volume (its `st_dev`) without moving anything. On macOS a marker that records a complete runtime identity matching the lock is then rechecked instead: setup's internal-storage and file-ownership checks run on the current volume, followed by the confined round trip below, before readiness is reported. When only this MCP's own engine files changed (an update), or after such a renumbering, `cad_status`, `cad_setup` without `install`, and the first `cad_run` or `cad_check_fit` re-run setup's confined build, STL and STEP round trip by themselves, which imports the runtime's libraries inside the confinement, with nothing installed or downloaded (about 15 to 20 seconds). The marker records the lock's hash and the interpreter; a change to either needs `cad_setup` with `install: true`. After the re-check these calls report ready, with `reverified` saying so; a call that finds another CAD operation holding the engine waits up to 25 s for it and tries again. A failed re-check is reported and not retried until the engine changes again or setup runs.
+`cad_status` returns `{configured, ready, python, build123d, platform, error?, reverified?}` from local files and a verification marker. Readiness means the installed runtime last passed the setup checks for these bundled helpers/pins, not that arbitrary generated CAD is correct. Moving the runtime to a different filesystem, or a runtime that no longer matches `requirements.lock` exactly (or a different interpreter), is installed again by the next `cad_run` or `cad_setup` with `install: true`. macOS can renumber a mounted volume (its `st_dev`) without moving anything. On macOS a marker that records a complete runtime identity matching the lock is then rechecked instead: setup's internal-storage and file-ownership checks run on the current volume, followed by the confined round trip below, before readiness is reported. When only this MCP's own engine files changed (an update), or after such a renumbering, `cad_status`, `cad_setup` without `install`, and the first `cad_run` or `cad_check_fit` re-run setup's confined build, STL and STEP round trip by themselves, which imports the runtime's libraries inside the confinement, with nothing installed or downloaded (about 15 to 20 seconds). The marker records the lock's hash and the interpreter; a change to either needs `cad_setup` with `install: true`. After the re-check these calls report ready, with `reverified` saying so; a call that finds another CAD operation holding the engine waits up to 25 s for it and tries again. A failed re-check is reported and not retried until the engine changes again or setup runs.
 
 `cad_setup {install:true}` serializes against other CAD operations, checks supported storage, installs or synchronizes the private environment, verifies imports, then performs a confined build and STL/STEP round trip and denial probes. Native files are never re-signed. On macOS, setup checks that the data volume is internal and has file ownership enabled before downloading anything. The observed stalls occurred on an external USB APFS volume mounted `noowners,nosuid`; a fresh internal-disk environment completed setup in 56.88 seconds with the full CAD/cleanup pins (first import 28.08 seconds, confined smoke 15.07 seconds; an earlier smaller environment took 39.30 seconds), without signature or provenance changes. This storage comparison does not prove every external drive is affected, but only the internal configuration has acceptance evidence. Import and smoke deadlines remain bounded; a failure leaves readiness false and reports its cause.
 
 - **macOS:** Seatbelt (`sandbox-exec`) denies network, Apple events, Mach service lookup, other-process inspection/environment reads, signals, hard links and process forking. Personal home, volume and temporary data (including macOS Data-volume aliases) are unreadable except the private environment, bundled helpers, this job and explicit input snapshots. Public OS runtime files remain readable. Only the job folder is writable; source, parameters, request and input snapshots are protected read-only. macOS temporary-directory APIs return `/var/folders/...` and `/tmp/...` paths while Seatbelt checks the `/private/var` and `/private/tmp` spellings, so each rule is written under both spellings (and the Data-volume alias). Read-only protection holds under every spelling, and the enclosing temporary directory is never granted.
-- **Linux:** `bubblewrap` (`bwrap`) creates fresh user, mount, PID and network namespaces with an empty filesystem, read-only system/runtime mounts, only the job writable, and protected checkpoints/input mounts. Install bubblewrap with your distribution's package manager. If user namespaces or bubblewrap are missing/blocked, setup/run fails closed; it never retries unconfined. Network namespace isolation prevents reaching the host/network; it is not a general seccomp syscall filter.
+- **Linux:** `bubblewrap` (`bwrap`) creates fresh user, mount, PID and network namespaces with an empty filesystem, read-only system/runtime mounts, only the job writable, and protected checkpoints/input mounts. Install bubblewrap with your distribution's package manager. If user namespaces or bubblewrap are missing/blocked, setup/run fails closed, and says so before it downloads anything; it never retries unconfined. Network namespace isolation prevents reaching the host/network; it is not a general seccomp syscall filter.
 - Other platforms fail closed. No Windows confinement is implemented.
 
 Subprocesses have wall deadlines, bounded diagnostics, inherited-hard-limit-aware CPU/file/descriptor caps (plus an address-space cap on Linux; macOS does not support the finite data-memory limit used on other hosts), and cancellation kills their dispatched process group. CAD code is not allowed to spawn other applications on macOS; Linux descendants stay in the PID namespace. An engine-valid model is not a print-safety approval: printer operations retain their existing gates.
@@ -116,6 +122,25 @@ def build():
 ```
 
 Call with `mode: "mesh"` and `inputs: [{"name": "scan", "path": "/allowed/scan.stl"}]`. A mesh-mode `build()` returns `trimesh.Trimesh`; the MCP exports STL, independently checks it and creates the same renders. It reports **`step: null`** with `step_unavailable`, since a mesh edit has no parametric B-rep. It does not create a misleading faceted STEP. STEP-specific checks/volume are null, and `valid` refers to the mesh checks. This input/mesh path runs cleanup scripts without embedding regularization or inference policy in the MCP.
+
+## Look at a model
+
+`cad_view` returns a picture and the measurements of a model file: `.stl`, `.obj`, `.ply`, `.glb`, `.3mf`, `.step` or `.stp`, scans included. It is made for agents that need to check their own work and for people who ask to see it, runs inside the same confinement, and takes about one to four seconds. It never changes the file.
+
+```json
+{"model":"/allowed/bracket.stl","views":["front",{"azimuth":35,"elevation":20}]}
+{"model":"/allowed/bracket.stl","section":{"axis":"x","at_mm":12}}
+{"model":"/allowed/part.stl","compare":"/allowed/scan.ply"}
+```
+
+- `views`: up to six sides on one sheet, by name (`perspective`, `front`, `back`, `left`, `right`, `top`, `bottom`) or as an azimuth and elevation in degrees. The default is `perspective`, or the side that faces the cut.
+- `focus`: frames only a ball around a point (`center_mm`, `radius_mm`). What stands in front still hides it, so pick a side with a clear line or add a section.
+- `section`: cuts the model with an axis plane and shows the cut faces in red. `keep` says which side stays.
+- `compare`: lays a second model over the first, and adds a picture of the first coloured by its distance to the second, with the distances in millimetres. Neither model is moved or scaled, so both must use the same coordinates.
+- `color`: a `#RRGGBB` colour, or `own` to require the file's own colours. A file's own colours are used by default when it has them; textures are not read.
+- `output_dir`: also saves the sheet as a PNG in a new folder there.
+
+Lengths are the file's own units, read as millimetres. `cad_run` already returns pictures of what it builds.
 
 ## Multi-colour 3MF projects
 
@@ -220,13 +245,13 @@ The OCP wrapper is Apache-2.0; its OpenCascade kernel is LGPL-2.1 with the OCCT 
 
 ## Sizes and stable failures
 
-`storage.expected_download_bytes` and `expected_installed_bytes` are maintained budget estimates for a fresh pinned installation: currently 350 MiB download and 1.5 GiB installed, including managed Python and retained uv cache. Platform wheels and existing caches change the actual transfer/footprint. After setup, `storage.installed_bytes` reports allocated filesystem bytes of runtime/python/cache, deduplicating hardlinks and not following symlinks. It excludes scan inputs, models and working files. `measured_at` records the measurement; `measurement: "allocated-last-setup"` makes clear that fast status reads the cached value, with no Python/du process or recursive walk. Null means an existing environment has not yet been measured; zero means no environment is present.
+`storage.expected_download_bytes` and `expected_installed_bytes` are maintained budget estimates for a fresh pinned installation: currently 320 MB download and 850 MB installed on Linux, and 280 MB and 550 MB on macOS, including managed Python. After setup, `storage.installed_bytes` reports allocated filesystem bytes of the runtime and its Python, deduplicating hardlinks and not following symlinks. It excludes scan inputs, models and working files. `measured_at` records the measurement; `measurement: "allocated-last-setup"` makes clear that fast status reads the cached value, with no Python/du process or recursive walk. Null means an existing environment has not yet been measured; zero means no environment is present.
 
 All CAD failures use the normal tool refusal envelope: `isError: true`, with `structuredContent: {status:"error", code, message, tool, retryable:false, suggestion, storage}`. The output schema explicitly accepts this failure shape. Display the provided sentence/suggestion and carry the code; never match wording. Known conditions:
 
 | Code | Condition |
 |---|---|
-| `cad-uv-missing` | uv is absent from the MCP's PATH |
+| `cad-uv-missing` | the computer has no uv and the pinned one could not be downloaded or did not match its hash |
 | `cad-data-volume-refused` | macOS storage is external/network/ownership-disabled or cannot be verified |
 | `cad-setup-busy` | setup was not dispatched because another operation is running/queued |
 | `cad-operation-busy` | no longer returned: a fit check now waits for the engine like a run |

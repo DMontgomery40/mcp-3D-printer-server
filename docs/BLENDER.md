@@ -2,6 +2,10 @@
 
 [Back to README](../README.md)
 
+This server designs, repairs, checks and shows models with
+[its own engine](./CAD.md) and never needs Blender. This guide is for people who
+already work in Blender and want to connect it.
+
 Your agent can edit or model a part in Blender, export a verified STL, and hand
 it to the slicer and printer tools in this server. No Blender knowledge needed:
 ask for the result ("make this case fit my phone") and the agent does the

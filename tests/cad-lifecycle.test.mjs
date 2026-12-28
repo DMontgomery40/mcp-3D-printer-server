@@ -126,9 +126,11 @@ test("setup failures expose stable codes for missing uv, volume and busy operati
   const e = new CadEngine({
     dataDir: path.join(f.root, "no-uv"),
     outputRoots: [f.root],
+    fetch: async () => { throw new Error("offline"); },
     system: {
       platform: "linux",
-      run: async () => {
+      run: async (file) => {
+        if (file === "bwrap") return { stdout: "" };
         throw Object.assign(Error("spawn uv ENOENT"), { code: "ENOENT" });
       },
     },

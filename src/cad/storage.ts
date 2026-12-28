@@ -3,10 +3,10 @@ import { createReadStream } from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 
-// Budget estimates for the shipped pins, including managed Python and retained uv cache.
+// Measured for the shipped pins, with their own Python and room for uv: Linux wheels are larger than macOS ones.
 export const CAD_SIZE_ESTIMATE = {
-  expected_download_bytes: 350 * 1024 ** 2,
-  expected_installed_bytes: 1536 * 1024 ** 2,
+  expected_download_bytes: (process.platform === "darwin" ? 280 : 320) * 1000 ** 2,
+  expected_installed_bytes: (process.platform === "darwin" ? 550 : 850) * 1000 ** 2,
 };
 export interface CadStorage {
   expected_download_bytes: number;

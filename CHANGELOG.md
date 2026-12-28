@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.2.114] – 2026-12-28
+
+- The design engine is in by default. The first `cad_run` sets it up by itself, once, and then runs the design; the install's time is added to that call's own deadline. Nobody has to call `cad_setup` first, and installing the server still downloads nothing until a design is asked for. On a clean Linux computer the first finished design took 21 seconds, install included, and on a Mac without `uv` 35 seconds.
+  - It brings its own `uv` when the computer has none: a pinned release, checked against its SHA-256 before it is unpacked, and deleted afterwards. Linux still needs `bubblewrap`; setup says so, and checks for free space, before it downloads anything. A failed install answers with its reason in a sentence, and a disk that filled up gets its space back.
+  - It takes about 500 MB on macOS and 850 MB on Linux, instead of up to 1.5 GB: setup deletes the download cache and files the engine never reads, and 13 packages that nothing loaded are gone from the pins. An existing setup is brought up to date by the next `cad_run`.
+  - `cad_setup` with `remove: true` takes it out, frees the space and leaves saved designs alone. It then stays out, across updates too, until `cad_setup` with `install: true`. `cad_status` reports `removed`. `CAD_ENABLED=0` still hides its tools.
+  - A remote client with the "design" scope can now cause that first pinned install through `cad_run`. `cad_setup` with `install` or `remove` still needs the "raw" scope.
+- Add `cad_view`, a small viewer made for agents. It returns a picture and the measurements of an STL, OBJ, PLY, GLB, 3MF or STEP file, scans included: up to six sides, a close-up, a cutaway with the cut faces in red, or a second model laid over the first with the distance between them in colour and millimetres. It reads files only, runs in the engine's sandbox and takes one to four seconds.
+- The design prompt, tool descriptions and documentation no longer send anyone to Blender or Fusion. The `blender_mcp_*` and Fusion bridges are unchanged for people who already use them.
+- A 3MF that carries Studio's name but no print settings slices once and is then found in the slice cache. Its cleaned copy held the current time, so the same model could be sliced again.
+
 ## [1.2.113] – 2026-12-28
 
 - Ship the server as one bundle instead of a checkout. The npm package now contains what `npm run build:package` makes: the server and its JavaScript dependencies in a few shared files, and a `dist/index.js` that keeps V8's compiled code beside them (`dist/.compile-cache`, removed with the install; Node.js 22.1 or later). On Node 24.22.2 for Linux, median time to the first `initialize` answer drops from 226–232 ms to 103–104 ms, and idle memory from 62–64 MB to 48 MB (PSS). A global install goes from 7,352 files and 106 MB to 318 files and 28 MB, 20 MB of it `sharp`.

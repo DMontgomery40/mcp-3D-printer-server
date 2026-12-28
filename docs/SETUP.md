@@ -107,7 +107,7 @@ API_KEY=your_api_key              # OctoPrint, authenticated Moonraker, Repetier
 # MCP_HTTP_PORT=3000
 # MCP_HTTP_PATH=/mcp
 
-# --- Optional standard Blender MCP server ---
+# --- Bridge to a Blender MCP server you already run (this server never needs Blender) ---
 # BLENDER_MCP_COMMAND=/full/path/to/uvx
 # BLENDER_MCP_ARGS=["mcp-for-blender"]
 # BLENDER_MCP_TIMEOUT_MS=120000
@@ -420,7 +420,7 @@ Bambu `resume_print` re-reads the uploaded 3MF over FTPS (else the plate G-code 
 
 ## Blender MCP (optional)
 
-Blender MCP lets your agent model or refit parts in Blender, for example refitting a downloaded model before slicing, and export a verified STL. Printer tools work without it. The [Blender guide](./BLENDER.md) covers setup, units, and a worked phone-case example.
+This server designs, repairs, checks and shows models with [its own engine](./CAD.md) and never needs Blender. If you already work in Blender, this bridge lets your agent model there and export a verified STL. The [Blender guide](./BLENDER.md) covers setup, units, and a worked phone-case example.
 
 1. Install [Blender](https://www.blender.org/download/), [uv](https://docs.astral.sh/uv/), and the [mcp-for-blender](https://github.com/ahujasid/mcp-for-blender) Blender addon (`uvx mcp-for-blender install-addon`, or install its `addon.py` in Blender's add-on preferences). Enable the addon and keep Blender open: the addon does not run in background mode.
 2. Set `BLENDER_MCP_COMMAND` to the full path of `uvx` and `BLENDER_MCP_ARGS` to `["mcp-for-blender"]`. The project was formerly published as `blender-mcp`; `uvx blender-mcp` still works as a compatibility wrapper.

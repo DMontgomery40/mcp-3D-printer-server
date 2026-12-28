@@ -17,6 +17,16 @@ test('valid model settings are byte-identical; unexpected malformed XML is rejec
  assert.equal(await escapedModelSettings(valid),valid);
  for(const xml of ['', '   ', '<config/><other/>','<config/>garbage','<config/>\n<other', '<other/>', '<config><object></config>','<config>\n<metadata key="name" value="unterminated\n</config>'])await assert.rejects(escapedModelSettings(xml),/malformed/);
 });
+// Node 18 cannot mock Date.
+async function anHourLater(run){
+ const Real=Date;
+ globalThis.Date=class extends Real{
+  constructor(...args){if(args.length)super(...args);else super(Real.now()+3_600_000)}
+  static now(){return Real.now()+3_600_000}
+ };
+ try{return await run()}finally{globalThis.Date=Real}
+}
+
 test('sanitizePartialStudio3mf strips stale Studio headers only when project_settings.config is absent',async(t)=>{
  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'3mf-sanitize-'));
  t.after(()=>fs.rm(dir,{recursive:true,force:true}));
@@ -48,7 +58,7 @@ test('sanitizePartialStudio3mf strips stale Studio headers only when project_set
   'Metadata/slice_info.config':'<config/>',
  });
  const outA=await sanitizePartialStudio3mf(partial,path.join(dir,'out3'));
- const outB=await sanitizePartialStudio3mf(partial,path.join(dir,'out4'));
+ const outB=await anHourLater(()=>sanitizePartialStudio3mf(partial,path.join(dir,'out4')));
  assert.notEqual(outA,partial);
  assert.deepEqual(await fs.readFile(outA),await fs.readFile(outB),'deterministic sanitized bytes preserve slice caching');
  const sanitized=await JSZip.loadAsync(await fs.readFile(outA));

@@ -647,7 +647,7 @@ const BAMBU_WRITE_TOOLS = new Set([
 
 /** Tools that declare an outputSchema: their errors carry no structuredContent, which clients would validate. */
 const OUTPUT_SCHEMA_TOOLS = new Set([
-  "cad_status", "cad_setup", "cad_run", "cad_check_fit", "cad_examples",
+  "cad_status", "cad_setup", "cad_run", "cad_check_fit", "cad_view", "cad_examples",
   "counterpart_discover_printers", "counterpart_setup_fields", "counterpart_propose_filaments", "counterpart_filament_presets",
   "counterpart_printer_info", "counterpart_design_context", "counterpart_self_check", "counterpart_diagnostics", "counterpart_print_progress", "counterpart_make_3mf", "counterpart_part_meshes", "camera_snapshot", "get_printer_filaments", "pause_print", "resume_print",
   "camera_stream_start", "camera_frame", "camera_stream_stop",
@@ -4607,7 +4607,8 @@ class ThreeDPrinterMCPServer {
             return structured(await this.cad.ensureReady(extra.signal));
           case "cad_setup":
           case "cad_run":
-          case "cad_check_fit": {
+          case "cad_check_fit":
+          case "cad_view": {
             const started = Date.now();
             let sequence = 0;
             const heartbeat = progressToken === undefined ? undefined : setInterval(() => {
@@ -4618,8 +4619,13 @@ class ThreeDPrinterMCPServer {
             try {
               result = name === "cad_setup" ? await this.cad.setup(args ?? {}, extra.signal)
                 : name === "cad_run" ? await this.cad.run(args ?? {}, extra.signal)
+                : name === "cad_view" ? await this.cad.view(args ?? {}, extra.signal)
                 : await this.cad.checkFit(args ?? {}, extra.signal);
             } finally { if (heartbeat) clearInterval(heartbeat); }
+            if (name === "cad_view") {
+              const { receipt, jpeg } = result as unknown as Awaited<ReturnType<CadEngine["view"]>>;
+              return { content: [...structured(receipt).content, { type: "image" as const, data: jpeg, mimeType: "image/jpeg" }], structuredContent: receipt };
+            }
             return structured(result);
           }
 
