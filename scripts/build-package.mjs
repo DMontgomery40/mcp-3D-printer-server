@@ -8,6 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
+import { checkPackageDirLimits } from "./size-limits.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SERVER = "dist/index.js";
@@ -178,6 +179,7 @@ export async function buildPackage({ root = ROOT, out = path.join(root, "package
     scripts: { start: scripts.start, "start:stdio": scripts["start:stdio"], "start:http": scripts["start:http"] },
     files: ["dist", "!dist/.compile-cache", "src", "docs/CAD.md", "THIRD-PARTY-NOTICES.md", "CHANGELOG.md", "CONTRIBUTORS.md", "server.json"],
   }, null, 2)}\n`);
+  checkPackageDirLimits(out);
   return { out, metafile, bundled };
 }
 

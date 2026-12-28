@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { checkInstalledTreeLimits, checkTarballLimits } from "./size-limits.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 // What npm publishes: the folder scripts/build-package.mjs makes, not the checkout.
@@ -42,6 +43,7 @@ async function checkDamageIsReported(installed, env) {
 
 try {
   const packed = JSON.parse(execFileSync("npm", ["pack", "--json", "--pack-destination", directory], { cwd: release, encoding: "utf8" }))[0];
+  checkTarballLimits(path.join(directory, packed.filename));
   for (const file of ["dist/index.js", "dist/http-server.js", "dist/sse-server.js", "dist/bundle/server.js", "dist/bundle.json",
     "THIRD-PARTY-NOTICES.md", "README.md", "LICENSE", "CHANGELOG.md", "server.json", "src/counterpart/camera-stream.ts", "dist/cad-engine.js", "dist/cad/process.js", "dist/cad/contracts.js", "dist/safety/hms-messages.json.gz", "src/cad/worker.py", "src/cad/geometry.py", "src/cad/requirements.lock", "src/cad/requirements.in", "docs/CAD.md"]) {
     assert.ok(packed.files.some((entry) => entry.path === file), `Package must contain ${file}`);
@@ -49,6 +51,7 @@ try {
   assert.equal(packed.files.some((entry) => /(^|\/)\.env($|\.)|fixtures\/ftps|\.compile-cache|^src\/test\//.test(entry.path)), false);
   await fs.writeFile(path.join(directory, "package.json"), '{"private":true}');
   execFileSync("npm", ["install", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", path.join(directory, packed.filename)], { cwd: directory, stdio: "pipe" });
+  checkInstalledTreeLimits(path.join(directory, "node_modules"));
   const installed = path.join(directory, "node_modules", "mcp-3d-printer-server");
   const pkg = JSON.parse(await fs.readFile(path.join(installed, "package.json"), "utf8"));
   // The JavaScript dependencies are in the bundle, so npm installs only sharp, a native library for the user's platform.
