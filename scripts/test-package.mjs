@@ -4,29 +4,64 @@ import { once } from "node:events";
 import fs from "node:fs/promises";
 import net from "node:net";
 import { createServer } from "node:http";
-import { createRequire } from "node:module";
+import module, { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { checkInstalledTreeLimits, checkTarballLimits } from "./size-limits.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
+// What npm publishes: the folder scripts/build-package.mjs makes, not the checkout.
+const release = path.join(root, "package");
 const directory = await fs.mkdtemp(path.join(os.tmpdir(), "printer-package-test-"));
 let camera;
+
+/** A cut-short or missing file must fail the self-check, which Counterpart runs on an update before it switches to it. */
+async function checkDamageIsReported(installed, env) {
+  const { files } = JSON.parse(await fs.readFile(path.join(installed, "dist/bundle.json"), "utf8"));
+  // Files the check itself doesn't need, so it can still answer.
+  for (const [name, damage] of [["dist/safety/hms-messages.json.gz", (file) => fs.rm(file)], ["dist/cad/serial.js", (file) => fs.truncate(file, 10)],
+    ["src/cad/worker.py", (file) => fs.truncate(file, 100)], ["src/cad/geometry.py", (file) => fs.rm(file)]]) {
+    assert.ok(files[name], name);
+    const file = path.join(installed, name), whole = await fs.readFile(file);
+    await damage(file);
+    const client = new Client({ name: "package-damage", version: "1" });
+    try {
+      await client.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(installed, "dist/index.js")], cwd: directory, env, stderr: "pipe" }));
+      const self = (await client.callTool({ name: "counterpart_self_check", arguments: {} })).structuredContent;
+      assert.equal(self.ok, false);
+      assert.match(self.checks.find((entry) => entry.name === "bundle").message, new RegExp(`damaged \\(${name.replaceAll(".", "\\.")}\\)`));
+    } finally {
+      await client.close();
+      await fs.writeFile(file, whole);
+    }
+  }
+}
+
 try {
-  const packed = JSON.parse(execFileSync("npm", ["pack", "--json", "--pack-destination", directory], { cwd: root, encoding: "utf8" }))[0];
-  for (const file of ["dist/index.js", "dist/http-server.js", "dist/sse-server.js", "dist/blender-mcp-bridge.js", "dist/3mf_parser.js",
-    "dist/cad-engine.js", "dist/cad/process.js", "dist/cad/contracts.js", "dist/safety/hms-messages.json.gz", "src/cad/worker.py", "src/cad/geometry.py", "src/cad/requirements.lock", "src/cad/requirements.in", "docs/CAD.md",
-    "dist/counterpart/camera-stream.js", "dist/counterpart/camera-sources.js", "dist/counterpart/camera-tools.js"]) {
+  const packed = JSON.parse(execFileSync("npm", ["pack", "--json", "--pack-destination", directory], { cwd: release, encoding: "utf8" }))[0];
+  checkTarballLimits(path.join(directory, packed.filename));
+  for (const file of ["dist/index.js", "dist/http-server.js", "dist/sse-server.js", "dist/bundle/server.js", "dist/bundle.json",
+    "THIRD-PARTY-NOTICES.md", "README.md", "LICENSE", "CHANGELOG.md", "server.json", "src/counterpart/camera-stream.ts", "dist/cad-engine.js", "dist/cad/process.js", "dist/cad/contracts.js", "dist/safety/hms-messages.json.gz", "src/cad/worker.py", "src/cad/geometry.py", "src/cad/requirements.lock", "src/cad/requirements.in", "docs/CAD.md"]) {
     assert.ok(packed.files.some((entry) => entry.path === file), `Package must contain ${file}`);
   }
-  assert.equal(packed.files.some((entry) => /(^|\/)\.env($|\.)|fixtures\/ftps/.test(entry.path)), false);
+  assert.equal(packed.files.some((entry) => /(^|\/)\.env($|\.)|fixtures\/ftps|\.compile-cache|^src\/test\//.test(entry.path)), false);
   await fs.writeFile(path.join(directory, "package.json"), '{"private":true}');
   execFileSync("npm", ["install", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", path.join(directory, packed.filename)], { cwd: directory, stdio: "pipe" });
+  checkInstalledTreeLimits(path.join(directory, "node_modules"));
   const installed = path.join(directory, "node_modules", "mcp-3d-printer-server");
   const pkg = JSON.parse(await fs.readFile(path.join(installed, "package.json"), "utf8"));
+  // The JavaScript dependencies are in the bundle, so npm installs only sharp, a native library for the user's platform.
+  assert.equal(pkg.dependencies, undefined);
+  assert.deepEqual(Object.keys(pkg.optionalDependencies), ["sharp"]);
+  const others = (await fs.readdir(path.join(directory, "node_modules"))).filter((name) => !name.startsWith(".")).sort();
+  assert.deepEqual(others.filter((name) => !["@img", "@emnapi", "detect-libc", "semver", "sharp", "tslib"].includes(name)), ["mcp-3d-printer-server"]);
+  // CadEngine.fingerprint() reads these: a changed byte would make every user set the CAD engine up again.
+  for (const file of ["dist/cad-engine.js", ...["process", "storage", "serial", "refusal", "contracts"].map((name) => `dist/cad/${name}.js`)])
+    assert.deepEqual(await fs.readFile(path.join(installed, file)), await fs.readFile(path.join(root, file)), `${file} must ship unchanged`);
   for (const file of ['src/cad/worker.py','src/cad/geometry.py','src/cad/requirements.lock','src/cad/requirements.in'])
     assert.equal(await fs.readFile(path.join(installed,file),'utf8'),await fs.readFile(path.join(root,file),'utf8'),`Packed CAD asset differs: ${file}`);
   for (const target of Object.values(pkg.bin)) await fs.access(path.join(installed, target));
@@ -77,6 +112,8 @@ try {
     await stdio.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(installed, pkg.bin[pkg.name])], cwd: directory, env, stderr: "pipe" }));
     await check(stdio);
   } finally { await stdio.close(); }
+  if (module.enableCompileCache) assert.ok((await fs.readdir(path.join(installed, "dist/.compile-cache"))).length, "The first start keeps V8's compiled code");
+  await checkDamageIsReported(installed, env);
   for (const entry of ["mcp-3d-printer-server-http", "mcp-3d-printer-server-sse"]) {
     const listener = net.createServer();
     listener.listen(0, "127.0.0.1");

@@ -718,7 +718,7 @@ export class BambuImplementation extends PrinterImplementation {
     };
   }
 
-  async getStatus(host: string, port: string, apiKey: string, preferStream = false): Promise<any> {
+  async getStatus(host: string, _port: string, apiKey: string, preferStream = false): Promise<any> {
     const [serial, token] = this.extractBambuCredentials(apiKey);
 
     try {
@@ -1081,7 +1081,7 @@ export class BambuImplementation extends PrinterImplementation {
    * retires the resume record. dispatch sends it over the route that printed
    * (FULU's BambuNetwork); without one it goes over LAN MQTT.
    */
-  async cancelJob(host: string, port: string, apiKey: string, dispatch?: ControlDispatch): Promise<any> {
+  async cancelJob(host: string, _port: string, apiKey: string, dispatch?: ControlDispatch): Promise<any> {
     const [serial, token] = this.extractBambuCredentials(apiKey);
     cancelPendingPrinterOperations(host, serial);
     this.checkedJobs.delete(`${host}\n${serial}`);
@@ -1096,7 +1096,7 @@ export class BambuImplementation extends PrinterImplementation {
   }
 
   /** Pause is never gated. */
-  async pauseJob(host: string, port: string, apiKey: string, dispatch?: ControlDispatch): Promise<{ status: string; action: "pause"; message: string; [key: string]: unknown }> {
+  async pauseJob(host: string, _port: string, apiKey: string, dispatch?: ControlDispatch): Promise<{ status: string; action: "pause"; message: string; [key: string]: unknown }> {
     const [serial, token] = this.extractBambuCredentials(apiKey);
     try {
       if (dispatch) {
@@ -1119,7 +1119,7 @@ export class BambuImplementation extends PrinterImplementation {
    * could not be re-read, and that this server did not upload itself, asks a
    * person. The record must still be current at every check.
    */
-  async resumeJob(host: string, port: string, apiKey: string, dispatch?: ResumeDispatch): Promise<{ status: string; action: "resume"; message: string; jobName: string; bytesVerified: boolean; [key: string]: unknown }> {
+  async resumeJob(host: string, _port: string, apiKey: string, dispatch?: ResumeDispatch): Promise<{ status: string; action: "resume"; message: string; jobName: string; bytesVerified: boolean; [key: string]: unknown }> {
     const [serial, token] = this.extractBambuCredentials(apiKey);
     return withPrinterOperation(host, serial, async (assertActive) => {
       const key = `${host}\n${serial}`;
@@ -1209,7 +1209,7 @@ export class BambuImplementation extends PrinterImplementation {
 
   async setTemperature(
     host: string,
-    port: string,
+    _port: string,
     apiKey: string,
     component: string,
     temperature: unknown,
@@ -1264,7 +1264,7 @@ export class BambuImplementation extends PrinterImplementation {
     return withPrinterOperation(host, serial, send);
   }
 
-  async getFiles(host: string, port: string, apiKey: string, model?: string) {
+  async getFiles(host: string, _port: string, apiKey: string, model?: string) {
     const [serial, token] = this.extractBambuCredentials(apiKey);
     const directories = ["cache", "timelapse", "logs"];
     const filesByDirectory: Record<string, string[]> = {};
@@ -1300,7 +1300,7 @@ export class BambuImplementation extends PrinterImplementation {
     };
   }
 
-  async getFile(host: string, port: string, apiKey: string, filename: string, model?: string) {
+  async getFile(host: string, _port: string, apiKey: string, filename: string, model?: string) {
     const [serial, token] = this.extractBambuCredentials(apiKey);
 
     const normalized = printerFilePath(filename, model, serial);
@@ -1326,7 +1326,7 @@ export class BambuImplementation extends PrinterImplementation {
 
   async uploadFile(
     host: string,
-    port: string,
+    _port: string,
     apiKey: string,
     filePath: string,
     filename: string,
@@ -1426,7 +1426,7 @@ export class BambuImplementation extends PrinterImplementation {
     };
   }
 
-  async startJob(host: string, port: string, apiKey: string, filename: string, options: BambuSafetyOptions = {}) {
+  async startJob(host: string, _port: string, apiKey: string, filename: string, options: BambuSafetyOptions = {}) {
     if (filename.toLowerCase().endsWith(".3mf")) {
       throw new Error("Use print_3mf for .3mf project files.");
     }

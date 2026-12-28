@@ -8,6 +8,8 @@ yarn.lock
 # Build output
 dist/
 build/
+# The published package's files, built by scripts/build-package.mjs
+/package/
 *.tsbuildinfo
 
 # Environment variables

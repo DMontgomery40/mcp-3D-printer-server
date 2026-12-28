@@ -274,7 +274,7 @@ const RULES: Array<[RegExp, string | ((...m: string[]) => string)] | ((text: str
     (_m, label, sep, value) => `${label}${sep}${value.startsWith('"') ? `"${MARK}"` : value.startsWith("'") ? `'${MARK}'` : MARK}`],
   // Secrets in XML and plists: <password>…</password>, <key>apiToken</key><string>…</string>.
   [/(<key>([^<]{1,96})<\/key>\s*<(string|data|integer)>)([^<]{1,65536})(<\/\3>)/g,
-    (m, head, name, _tag, value, tail) => isSecretName(name) ? `${head}${MARK}${tail}` : m],
+    (m, head, name, _tag, _value, tail) => isSecretName(name) ? `${head}${MARK}${tail}` : m],
   [/<([A-Za-z_][A-Za-z0-9_.:-]{0,95})((?:\s[^<>]{0,1024})?)>([^<]{1,65536})<\/\1>/g,
     (m, tag, attributes, value) => tag !== "key" && isSecretName(tag) && !SAFE_VALUE.test(value) ? `<${tag}${attributes}>${MARK}</${tag}>` : m],
   // Authorization schemes, in any case.
