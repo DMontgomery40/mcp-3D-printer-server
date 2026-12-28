@@ -177,7 +177,7 @@ export class CrealityImplementation extends GenericPrinterImplementation {
     return !!data?.success;
   }
 
-  protected async rawUploadFile(host: string, port: string, apiKey: string, filePath: string, filename: string, print: boolean) {
+  protected async rawUploadFile(host: string, port: string, apiKey: string, filePath: string, filename: string, _print: boolean) {
     const url = `http://${host}:${port}/api/storage/upload`;
     
     const formData = new FormData();

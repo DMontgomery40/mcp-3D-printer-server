@@ -58,7 +58,7 @@ export class DuetImplementation extends GenericPrinterImplementation {
     return model;
   }
 
-  async counterpartProgress(host: string, port: string, apiKey: string): Promise<CounterpartProgress> {
+  async counterpartProgress(host: string, port: string, _apiKey: string): Promise<CounterpartProgress> {
     const model = await this.objectModel(host, port, ["state", "job"]);
     if (!model.state || typeof model.state !== "object") throw new Error("Duet did not return state from its object model.");
     return mapDuet(model.state, model.job ?? {}, new Date().toISOString());
@@ -92,26 +92,26 @@ export class DuetImplementation extends GenericPrinterImplementation {
     return this.code(host, port, gcode);
   }
 
-  async getStatus(host: string, port: string, apiKey: string) {
+  async getStatus(host: string, port: string, _apiKey: string) {
     const url = `http://${host}:${port}/machine/status`;
     const response = await this.apiClient.get(url);
     return response.data;
   }
 
-  async getFiles(host: string, port: string, apiKey: string) {
+  async getFiles(host: string, port: string, _apiKey: string) {
     const url = `http://${host}:${port}/machine/directory/${encodeURIComponent("0:/gcodes")}`;
     const response = await this.apiClient.get(url);
     return response.data;
   }
 
-  async getFile(host: string, port: string, apiKey: string, filename: string) {
+  async getFile(host: string, port: string, _apiKey: string, filename: string) {
     const url = `http://${host}:${port}/machine/file/${encodeURIComponent(filename)}`;
     const response = await this.apiClient.get(url);
     return response.data;
   }
 
   /** Object model state.status: only "idle" can start a job or heat. */
-  protected async readPrinterState(host: string, port: string, apiKey: string): Promise<GenericPrinterState> {
+  protected async readPrinterState(host: string, port: string, _apiKey: string): Promise<GenericPrinterState> {
     let data: any;
     try {
       data = (await this.apiClient.get(`http://${host}:${port}/machine/status`)).data;
@@ -125,11 +125,11 @@ export class DuetImplementation extends GenericPrinterImplementation {
     return { state: status, ready: status === "idle", reason: status === "idle" ? undefined : `state.status is ${status}` };
   }
 
-  protected async downloadRemoteFile(host: string, port: string, apiKey: string, filename: string, destination: string): Promise<void> {
+  protected async downloadRemoteFile(host: string, port: string, _apiKey: string, filename: string, destination: string): Promise<void> {
     await this.downloadToFile(`http://${host}:${port}/machine/file/${encodeURIComponent(duetPath(filename))}`, {}, destination);
   }
 
-  protected async rawUploadFile(host: string, port: string, apiKey: string, filePath: string, filename: string, print: boolean) {
+  protected async rawUploadFile(host: string, port: string, _apiKey: string, filePath: string, filename: string, _print: boolean) {
     const url = `http://${host}:${port}/machine/file/${encodeURIComponent(duetPath(filename))}`;
     const response = await this.apiClient.put(url, fs.createReadStream(filePath) as any, {
       headers: { "Content-Type": "application/octet-stream", "Content-Length": String((await fs.promises.stat(filePath)).size) },
@@ -138,15 +138,15 @@ export class DuetImplementation extends GenericPrinterImplementation {
     return response.data ?? { uploaded: true };
   }
 
-  protected async rawStartJob(host: string, port: string, apiKey: string, filename: string) {
+  protected async rawStartJob(host: string, port: string, _apiKey: string, filename: string) {
     return this.code(host, port, `M32 "${duetPath(filename)}"`);
   }
 
-  protected async rawCancelJob(host: string, port: string, apiKey: string) {
+  protected async rawCancelJob(host: string, port: string, _apiKey: string) {
     return this.code(host, port, "M0");
   }
 
-  protected async rawSetTemperature(host: string, port: string, apiKey: string, component: string, temperature: number) {
+  protected async rawSetTemperature(host: string, port: string, _apiKey: string, component: string, temperature: number) {
     let gcode;
     if (component === "bed") {
       gcode = `M140 S${temperature}`;

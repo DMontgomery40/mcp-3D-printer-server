@@ -218,7 +218,7 @@ export class KlipperImplementation extends GenericPrinterImplementation {
     return data?.result === "success" || !!data?.result?.item || !!data?.item;
   }
 
-  protected async rawUploadFile(host: string, port: string, apiKey: string, filePath: string, filename: string, print: boolean) {
+  protected async rawUploadFile(host: string, port: string, apiKey: string, filePath: string, filename: string, _print: boolean) {
     const url = `http://${host}:${port}/server/files/upload`;
 
     const formData = new FormData();

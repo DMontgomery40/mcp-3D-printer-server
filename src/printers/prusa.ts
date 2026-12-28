@@ -257,7 +257,7 @@ export class PrusaImplementation extends GenericPrinterImplementation {
     apiKey: string,
     filePath: string,
     filename: string,
-    print: boolean
+    _print: boolean
   ) {
     const formData = new FormData();
     formData.append("file", fs.createReadStream(filePath));

@@ -161,7 +161,6 @@ export function prusaSlicerOverrideArgs(overrides: ProcessOverrides | undefined,
   if (density !== undefined) args.push('--fill-density', density);
   return args;
 }
-import { execFile } from 'child_process';
 import { scanGcodeThermal } from '../safety/gcode-thermal.js';
 
 const readFileAsync = promisify(fs.readFile);
@@ -528,7 +527,7 @@ export class STLManipulator extends EventEmitter {
       if (progressCallback) progressCallback(0, "Starting scaling operation...");
       
       // Load the STL file
-      const { geometry, mesh } = await this.loadSTL(stlFilePath, progressCallback);
+      const { geometry } = await this.loadSTL(stlFilePath, progressCallback);
       
       if (!this.activeOperations.get(operationId)) {
         throw new Error("Operation cancelled");
@@ -751,7 +750,7 @@ export class STLManipulator extends EventEmitter {
       if (progressCallback) progressCallback(0, "Starting visualization generation...");
       
       // Load the STL file
-      const { geometry, boundingBox, mesh } = await this.loadSTL(stlFilePath, progressCallback);
+      const { boundingBox, mesh } = await this.loadSTL(stlFilePath, progressCallback);
       
       if (!this.activeOperations.get(operationId)) {
         throw new Error("Operation cancelled");
@@ -764,15 +763,9 @@ export class STLManipulator extends EventEmitter {
       const scene = new THREE.Scene();
       scene.add(mesh);
       
-      // Create a camera
-      const camera = new THREE.PerspectiveCamera(75, width / height, 0.1, 1000);
-      
-      // Calculate the ideal camera position based on bounding box
+      // Calculate dimensions from bounding box
       const size = new THREE.Vector3();
       boundingBox.getSize(size);
-      const maxDim = Math.max(size.x, size.y, size.z);
-      const fov = camera.fov * (Math.PI / 180);
-      const cameraDistance = (maxDim / 2) / Math.tan(fov / 2) * 1.5; // 1.5 is a factor for some padding
       
       // Add lighting to the scene
       const ambientLight = new THREE.AmbientLight(0x404040); // soft white light
@@ -907,7 +900,7 @@ export class STLManipulator extends EventEmitter {
       if (progressCallback) progressCallback(0, "Starting section modification...");
       
       // Load the STL file
-      const { geometry, boundingBox, mesh } = await this.loadSTL(stlFilePath, progressCallback);
+      const { geometry, boundingBox } = await this.loadSTL(stlFilePath, progressCallback);
       
       if (!this.activeOperations.get(operationId)) {
         throw new Error("Operation cancelled");
@@ -952,7 +945,6 @@ export class STLManipulator extends EventEmitter {
       
       // Get position attribute for direct manipulation
       const positionAttribute = geometry.getAttribute('position') as THREE.BufferAttribute;
-      const positions = positionAttribute.array;
       
       // Create transformation matrix based on the requested operation
       let transformMatrix = new THREE.Matrix4();
