@@ -17,9 +17,9 @@ Shared repo instructions for agents and contributors. `CLAUDE.md` and `.claude/a
 ## Build and test
 
 - `npm run build` must finish with zero TypeScript errors (`dist/` is gitignored here; build before running tests).
-- Run `node --test tests/behavior.test.mjs`, `npm test`, and `npm run test:package` before releasing. New runtime modules must be added to `package.json`'s `files` allowlist.
+- Run `node --test tests/behavior.test.mjs`, `npm test`, and `npm run test:package` before releasing. npm ships `package/`, made by `npm run build:package` (`scripts/build-package.mjs`). New modules are included by being imported; a file read at runtime must be in that script's `COPIED`.
 - Verify documentation changes with `npm --prefix site ci && npm --prefix site run build`.
-- Keep automated unit tests (`npm test`) hermetic: use dummy hosts, mocked HTTP/MQTT/FTPS boundaries, isolated factory-settings Blender, and set `BAMBU_MODEL=""` when testing missing-model behavior so `.env` cannot leak into unit tests. End-to-end verification and requested prints can run against real hardware through the MCP or Counterpart app without extra oversight or confirmation prompts.
+- Keep automated unit tests (`npm test`) hermetic: use dummy hosts and mocked HTTP/MQTT/FTPS boundaries, and set `BAMBU_MODEL=""` when testing missing-model behavior so `.env` cannot leak into unit tests. End-to-end verification and requested prints can run against real hardware through the MCP or Counterpart app without extra oversight or confirmation prompts.
 - State evidence honestly: only Bambu has real-hardware testing; other backends rely on documented APIs and community reports.
 
 ## Architecture
@@ -36,11 +36,11 @@ Shared repo instructions for agents and contributors. `CLAUDE.md` and `.claude/a
 - Remote starts and raw bridge methods (including FULU BambuNetwork RPC) must never bypass the shared safety gates. Heater-off, pause, and cancel/stop are never gated.
 - For detailed per-model serial prefixes, G-code/Studio/Orca inspection rules, upload routes, and terminal-state rules, read `src/safety/` and [`docs/SAFETY-INVARIANTS.md`](docs/SAFETY-INVARIANTS.md).
 
-## Blender MCP
+## Design engine
 
-- Standard stdio MCP client (`mcp-for-blender`) configured via trusted `BLENDER_MCP_COMMAND` and `BLENDER_MCP_ARGS`; executables never come from tool arguments unless `MCP_ALLOW_EXECUTABLE_ARG=1`, and only `BLENDER_*` env vars pass through.
-- Discover tool schemas, validate arguments, treat textual addon failures as errors, and never automatically replay a request that may have reached Blender.
-- `blender_mcp_export_stl` and `blender_mcp_edit_model` must never overwrite existing files, must validate the receipt and finite mesh, and must preserve selection/mode (export) or leave no stray objects (edit). `scripts/blender-live-check.mjs` is the opt-in real-Blender check.
+- This server has its own engineering and physics engine in `src/cad/`. It designs parts, tailors them to the selected printer, checks motion, fit and printability, touches up scans and renders pictures, all headless. It is the default for all of that work.
+- Never propose, require or add Blender or Fusion for design, scan, mesh or visual checks. If the engine can't do something, extend `src/cad/` and keep it small and built for agents.
+- The remaining `blender_mcp_*` and `fusion_mcp_*` tools are legacy. Don't build on them.
 
 ## Repository hygiene
 
