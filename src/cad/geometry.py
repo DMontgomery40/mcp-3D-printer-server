@@ -254,7 +254,24 @@ def manifold(m, face_id=None):
     return mf.Manifold(mf.Mesh(np.asarray(m.vertices, dtype=np.float32), np.asarray(m.faces, dtype=np.uint32), face_id=face_id))
 
 
-BODY = .01      # of the whole surface: a smaller piece that touches the rest along an edge is a chip of it, not a second body
+# A piece that touches a body along an edge is a chip of it, not a second body, when its surface is under this share of
+# the body's, or under this many mm2: a cube as wide as a 0.4 mm nozzle has that much.
+CHIP, SPECK = .01, 1.0
+
+
+def _edges(m):
+    """Each face's three directed edges, which undirected edge each is, and how many faces use that one."""
+    ends = np.asarray(m.edges, dtype=np.int64)
+    _, edge, uses = np.unique(ends.min(axis=1) * len(m.vertices) + ends.max(axis=1), return_inverse=True, return_counts=True)
+    return ends, edge, uses
+
+
+def _surfaces(m, edge):
+    """Which separate surface each face is part of, a surface that touches itself being one."""
+    count = len(m.faces)
+    links = np.stack([np.repeat(np.arange(count), 3), count + edge], axis=1)
+    labels = trimesh.graph.connected_component_labels(links, node_count=count + int(edge.max()) + 1)
+    return np.unique(labels[:count], return_inverse=True)[1]
 
 
 def closed(m):
@@ -269,15 +286,17 @@ def closed(m):
         m = trimesh.Trimesh(m.vertices, m.faces[~flat], process=False)
         if not len(m.faces) or m.is_watertight:
             return bool(len(m.faces)), bool(m.is_winding_consistent)
-    ends = np.asarray(m.edges, dtype=np.int64)
-    _, edge, uses = np.unique(ends.min(axis=1) * len(m.vertices) + ends.max(axis=1), return_inverse=True, return_counts=True)
+    ends, edge, uses = _edges(m)
     if (uses % 2).any():
         return False, bool(m.is_winding_consistent)
     agree = bool((2 * np.bincount(edge, ends[:, 0] < ends[:, 1]) == uses).all())
     # Which piece each face is part of, going over the edges with two faces only: an edge with more may join two bodies.
     piece = trimesh.graph.connected_component_labels(m.face_adjacency, node_count=len(m.faces))
+    area, surface = np.bincount(piece, m.area_faces)[piece], _surfaces(m, edge)
+    largest = np.zeros(surface.max() + 1)
+    np.maximum.at(largest, surface, area)
     of = np.repeat(piece, 3)
-    crowded = (uses[edge] > 2) & (np.bincount(piece, m.area_faces)[of] > BODY * m.area)
+    crowded = (uses[edge] > 2) & np.repeat(area > np.maximum(CHIP * largest[surface], SPECK), 3)
     low, high = np.full(len(uses), len(m.faces)), np.full(len(uses), -1)
     np.minimum.at(low, edge[crowded], of[crowded])
     np.maximum.at(high, edge[crowded], of[crowded])
@@ -287,15 +306,6 @@ def closed(m):
 def solid(m):
     """Whether the mesh encloses a volume, its faces outward."""
     return all(closed(m)) and float(m.volume) > 0
-
-
-def surfaces(m):
-    """How many separate surfaces the mesh has, a surface that touches itself counted once."""
-    ends = np.sort(np.asarray(m.edges, dtype=np.int64), axis=1)
-    _, edge = np.unique(ends[:, 0] * len(m.vertices) + ends[:, 1], return_inverse=True)
-    face = np.repeat(np.arange(len(m.faces)), 3)
-    labels = trimesh.graph.connected_component_labels(np.stack([face, len(m.faces) + edge], axis=1), node_count=len(m.faces) + edge.max() + 1)
-    return len(np.unique(labels[:len(m.faces)]))
 
 
 def inspect(request):
@@ -313,7 +323,7 @@ def inspect(request):
     watertight, consistent = closed(m)
     encloses = watertight and consistent and float(m.volume) > 0
     # A sound body that touches itself has edges trimesh's own piece counts stop at.
-    touching = surfaces(m) if watertight and not m.is_watertight else None
+    touching = int(_surfaces(m, _edges(m)[1]).max()) + 1 if watertight and not m.is_watertight else None
     checks = {'watertight': watertight, 'winding_consistent': consistent, 'positive_volume': encloses,
               'manifold': mm.status() == mf.Error.NoError, 'step_valid': bool(step.is_valid) if step is not None else None,
               # A solid design whose STEP holds only shells (seen after rounding a sketch by offsetting it out and

@@ -152,13 +152,12 @@ def self_touching():
 
 
 def case_self_touching(folder):
-    """A body that touches itself along an edge is valid alone, with a colour part on it, as a fused scan is, and with a
-    chip hanging on by an edge."""
+    """A body that touches itself along an edge is valid alone, with a colour part on it, as a fused scan is, with a chip
+    hanging on by an edge, and beside two specks that touch each other."""
     results = []
-    for shape in ('alone', 'two colours', 'chip'):
-        body = self_touching()
-        if shape == 'chip':
-            body = trimesh.util.concatenate([body, box([10, -.3, 3], [10.3, 0, 8])])
+    chips = {'chip': [box([10, -.3, 3], [10.3, 0, 8])], 'specks': [box([30, 0, 0], [30.3, .3, .3]), box([30.3, .3, 0], [30.6, .6, .3])]}
+    for shape in ('alone', 'two colours', 'chip', 'specks'):
+        body = trimesh.util.concatenate([self_touching(), *chips.get(shape, [])])
         project = Project3mf(None, None)
         project.add_part(body, name='Body', filament=1, object='Tag')
         if shape == 'two colours':
@@ -167,19 +166,22 @@ def case_self_touching(folder):
         where.mkdir()
         results.append(judged(run(project, where)))
     welded = load_mesh(str(Path(folder) / 'alone' / 'design') + '.stl')
-    return {'ok': not welded.is_watertight and all(r['valid'] and r['solid_count'] == 1 for r in results)
+    return {'ok': not welded.is_watertight and all(r['valid'] for r in results)
+            and [r['solid_count'] for r in results] == [1, 1, 1, 2]
             and abs(results[0]['volume_mm3'] - 2200) < 1e-3 and abs(results[1]['volume_mm3'] - 2300) < 1e-3
             and abs(results[2]['volume_mm3'] - 2200.45) < 1e-3, 'results': results}
 
 
 def case_self_touching_defects(folder):
-    """The same body still fails with a face missing or turned over, and so do two separate objects that share an edge."""
+    """The same body still fails with a face missing or turned over, and so do two separate objects that share an edge,
+    however large an object stands beside them."""
     sound = self_touching()
     turned = sound.faces.copy()
     turned[0] = turned[0][::-1]
     shapes = {'missing': [trimesh.Trimesh(sound.vertices, sound.faces[1:], process=False)],
               'turned': [trimesh.Trimesh(sound.vertices, turned, process=False)],
               'two objects': [box([0, 0, 0], [10, 10, 3]), box([10, 10, 0], [20, 20, 3])]}
+    shapes['beside a large one'] = shapes['two objects'] + [box([50, 0, 0], [250, 200, 100])]
     results = {}
     for name, bodies in shapes.items():
         project = Project3mf(None, None)
