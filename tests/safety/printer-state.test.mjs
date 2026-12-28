@@ -636,3 +636,18 @@ test('Bambu getStatus surfaces mqttSignatureRequired only when raw.fun is a vali
   const noFun = await makeStatus(undefined);
   assert.equal('mqttSignatureRequired' in noFun, false);
 });
+
+test('P2S hidden HMS notices pass only for verified 22E serials while foreign, documented, and fatal codes still block', () => {
+  const hiddenCamera = { attr: 0x05000600, code: 0x00020070 };
+  const hiddenWifi = { attr: 0x05000200, code: 0x0003000a };
+  const p2s = hms => fresh({ model_id: undefined, modules: [{ name: 'ota', sn: '22ETEST' }], hms }, { serial: '22ETEST' });
+  const p2sReq = req({ model: 'p2s', nozzleDiameters: [], verifyMaterials: false });
+  assert.doesNotThrow(() => check(p2s([hiddenCamera, hiddenWifi]), p2sReq));
+  assert.deepEqual(safety.hiddenHmsNotices(p2s([hiddenCamera, hiddenWifi]).raw, '22ETEST', 'p2s'), ['HMS 0500-0600-0002-0070', 'HMS 0500-0200-0003-000A']);
+  assert.throws(() => check(p2s([{ attr: 0x05000600, code: 0x00020006 }]), p2sReq), /HMS 0500-0600-0002-0006/, 'H2C-hidden code stays blocked on P2S');
+  assert.throws(() => check(p2s([{ attr: 0x05000100, code: 0x0002000b }]), p2sReq), /HMS 0500-0100-0002-000B/, 'X2D-hidden code stays blocked on P2S');
+  assert.throws(() => check(p2s([{ attr: 0x05000600, code: 0x00010070 }]), p2sReq), /HMS 0500-0600-0001-0070/, 'fatal level stays blocked');
+  assert.throws(() => check(p2s([{ attr: 0x05000600, code: 0x00020002 }]), p2sReq), /HMS 0500-0600-0002-0002/, 'documented fault stays blocked');
+  assert.throws(() => check(fresh({ model_id: undefined, model: 'P2S', hms: [hiddenCamera] }, { serial: '22ETEST', observedSerial: '22ETEST' }), p2sReq), /HMS 0500-0600-0002-0070/, 'missing raw serial cannot downgrade');
+  assert.throws(() => check(fresh({ hms: [hiddenCamera] })), /HMS 0500-0600-0002-0070/, 'P1S has no hidden table');
+});

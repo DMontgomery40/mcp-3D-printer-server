@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.111] – 2026-12-27
+
+- Refresh mirrored Bambu English HMS tables (`src/safety/hidden-hms.ts` for printable prefixes `093`, `094`, `20P`, `22E`, `239`, and `31B`, keeping H3C `32X` status-only; and `src/safety/hms-messages.ts`) from Bambu's live HMS endpoint (`https://e.bambulab.com/query.php`, table version `202612261603`, alongside Bambu Studio `v02.09.02.65`), ported from `bambu-printer-mcp` 1.1.139:
+  - Unblocks Bambu Lab P2S (`22E`) printing when the printer reports Bambu's silent boot-time camera HMS `0500-0600-0002-0070` (reported by Erik Hanchett / `ErikCH` in `bambu-printer-mcp#242`) or silent Wi-Fi reconnect HMS `0500-0200-0003-000A` (reported by `chasemakes` in `bambu-printer-mcp#206`), while preserving fail-closed blocking for unlisted, fatal, documented, and foreign-prefix codes.
+- Normalize hyphenated `PET-G` / `PET G` spellings (e.g. `PET-G`, `PET-G Translucent`, `PET-G+`, `PET-G-CF`) to `PETG` in `normalizeMaterial` (`src/safety/limits.ts`) and `matchFilamentPreset` / `presetPolymerFamily` (`src/slicer/filament-presets.ts`), preventing `PET-G` labels from falling through to `PET` while keeping `PET`, `PET-CF`, and `PET-GF` distinct.
+- Validation ran `tests/safety/printer-state.test.mjs`, `tests/counterpart-progress.test.mjs`, `tests/counterpart-tools.test.mjs`, `tests/filament-presets.test.mjs`, `tests/behavior.test.mjs`, full `npm test`, `npm run test:package`, and `npm --prefix site run build`; no physical P2S print was run on maintainer hardware.
+
 ## [1.2.110] – 2026-12-26
 
 - Accept Bambu Studio 2.9.2's exact single-nozzle prime-tower reheat marker `M104 T<heater> S<target> N0 W` in Bambu file inspection (reported and fixed by Alex Romanov / `netflash` in `bambu-printer-mcp#243` / `#244` for P2S multi-filament slices), while preserving independent hardware/material temperature limits, `T` nozzle checks, exact `N0` syntax, and rejection of single-nozzle `C` and malformed `W` forms.

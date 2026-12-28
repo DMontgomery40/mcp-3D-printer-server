@@ -611,8 +611,8 @@ test("Bambu progress reads Studio 2.9 text by printer, keeps warnings visible an
     await fs.mkdir(path.join(folder, subdir), { recursive: true });
     await fs.writeFile(path.join(folder, subdir, "hms_en_22E.json"), JSON.stringify({ data: {
       device_hms: { en: [
-        { ecode: "050002000003000A", intro: subdir || "legacy" },
-        { ecode: "050002000003000B", intro: "" },
+        { ecode: "0500FFFF0003FF0A", intro: subdir || "legacy" },
+        { ecode: "0500FFFF0003FF0B", intro: "" },
       ] },
       device_error: { en: [{ ecode: "0ABCFE01", intro: "print problem" }] },
     } }));
@@ -621,7 +621,7 @@ test("Bambu progress reads Studio 2.9 text by printer, keeps warnings visible an
   const bambu = new BambuImplementation();
   bambu.flightRecords.sample = async () => {};
   bambu.getStatus = async () => ({ connected: true, raw: { gcode_state: "FAILED", print_error: 0x0abcfe01,
-    hms: [{ attr: 0x05000200, code: 0x0003000A }, { attr: 0x05000200, code: 0x0003000B }] } });
+    hms: [{ attr: 0x0500ffff, code: 0x0003ff0a }, { attr: 0x0500ffff, code: 0x0003ff0b }] } });
   const service = new CounterpartService(() => bambu, axios.create(), { name: "test", version: "0" });
   const read = async (serial = "22ETEST") => (await service.printProgress({
     type: "bambu", host: "192.0.2.1", port: "8883", apiKey: serial + ":test",
@@ -631,8 +631,8 @@ test("Bambu progress reads Studio 2.9 text by printer, keeps warnings visible an
     assert.equal(problems[0].message, "print problem");
     assert.equal(problems[1].message, source);
     assert.equal(problems[1].severity, "warning");
-    assert.equal(problems[2].message, "HMS 0500_0200_0003_000B");
-    assert.equal((await read("030TEST"))[1].message, "HMS 0500_0200_0003_000A");
+    assert.equal(problems[2].message, "HMS 0500_FFFF_0003_FF0B");
+    assert.equal((await read("030TEST"))[1].message, "HMS 0500_FFFF_0003_FF0A");
     if (source !== "legacy") await fs.rm(path.join(folder, source, "hms_en_22E.json"));
   }
 });
@@ -643,7 +643,7 @@ test("Bambu progress reads missing HMS text from the selected Studio installatio
   const resources = path.join(root, "BambuStudio.app", "Contents", "Resources");
   await fs.mkdir(path.join(resources, "hms"), { recursive: true });
   await fs.mkdir(path.join(resources, "profiles", "BBL", "machine"), { recursive: true });
-  const table = text => JSON.stringify({ data: { device_hms: { en: [{ ecode: "050002000003000C", intro: text }] } } });
+  const table = text => JSON.stringify({ data: { device_hms: { en: [{ ecode: "0500FFFF0003FF0C", intro: text }] } } });
   await fs.writeFile(path.join(resources, "hms", "hms_en_22E.json"), table("Fixture: bundled table text."));
   await fs.writeFile(path.join(resources, "hms", "hms_en_31B.json"), table("Other model."));
   const env = { BAMBU_STUDIO_CONFIG: path.join(root, "never-opened", "BambuStudio.conf"),
@@ -656,20 +656,20 @@ test("Bambu progress reads missing HMS text from the selected Studio installatio
   const { BambuImplementation } = await import("../dist/printers/bambu.js");
   const bambu = new BambuImplementation();
   bambu.flightRecords.sample = async () => {};
-  bambu.getStatus = async () => ({ connected: true, raw: { gcode_state: "RUNNING", hms: [{ attr: 0x05000200, code: 0x0003000C }] } });
+  bambu.getStatus = async () => ({ connected: true, raw: { gcode_state: "RUNNING", hms: [{ attr: 0x0500ffff, code: 0x0003ff0c }] } });
   const service = new CounterpartService(() => bambu, axios.create(), { name: "test", version: "0" });
   const read = async () => (await service.printProgress({ type: "bambu", host: "192.0.2.1", port: "8883", apiKey: "22ETEST:test" })).problems[0];
   assert.equal((await read()).message, "Fixture: bundled table text.");
   // Empty text never borrows another model's message, and another slicer type never reads Studio's tree.
   await fs.writeFile(path.join(resources, "hms", "hms_en_22E.json"), table(""));
-  assert.equal((await read()).message, "HMS 0500_0200_0003_000C");
+  assert.equal((await read()).message, "HMS 0500_FFFF_0003_FF0C");
   await fs.writeFile(path.join(resources, "hms", "hms_en_22E.json"), table("Fixture: bundled table text."));
   process.env.SLICER_TYPE = "orcaslicer";
-  assert.equal((await read()).message, "HMS 0500_0200_0003_000C");
+  assert.equal((await read()).message, "HMS 0500_FFFF_0003_FF0C");
   // A selected path without a profile tree is ignored, not an error.
   process.env.SLICER_TYPE = "bambustudio";
   process.env.SLICER_PATH = path.join(root, "missing", "bambu-studio");
-  assert.equal((await read()).message, "HMS 0500_0200_0003_000C");
+  assert.equal((await read()).message, "HMS 0500_FFFF_0003_FF0C");
 });
 
 test("configuration-only printer info skips the network, even when a printer is reachable (#815)", async t => {
@@ -707,7 +707,7 @@ test("a failed Bambu connection never becomes live printer info", async () => {
 
 test("the pinned Bambu Studio message is available without any local Studio installation", async () => {
   const { studioMessage } = await import("../dist/studio-hms-text.js");
-  assert.match(studioMessage("error", "0500C010", "20PTEST"), /USB flash drive/i);
+  assert.match(studioMessage("error", "0500C010", "20PTEST"), /external storage|USB flash drive/i);
 });
 
 test("failed authentication or a proxy failure never becomes a live printer", async t => {
