@@ -721,7 +721,7 @@ inspection("reused_ids_three", "the inspection STL replaces only the middle part
 inspection("placed_twice", "the inspection STL shows a replaced mesh an object places twice under each of its component transforms");
 inspection("touching_new", "a new mesh project's colour parts stacked on one footprint inspect as one valid body");
 inspection("touching_edit", "an edited object's touching colour parts, placed twice, inspect as valid bodies");
-inspection("self_touching", "a body that touches itself along an edge inspects as one valid body, alone and with a colour part on it");
+inspection("self_touching", "a body that touches itself along an edge inspects as one valid body, alone, with a colour part on it and with a chip hanging on by an edge");
 inspection("self_touching_defects", "a self-touching body with a missing or turned face, and two objects that share an edge, still fail inspection");
 inspection("defect_still_fails", "a colour part with a hole still fails inspection when it touches a sound part");
 

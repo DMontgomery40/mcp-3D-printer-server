@@ -152,19 +152,24 @@ def self_touching():
 
 
 def case_self_touching(folder):
-    """A body that touches itself along an edge is valid alone, and with a colour part on it, as a fused scan is."""
+    """A body that touches itself along an edge is valid alone, with a colour part on it, as a fused scan is, and with a
+    chip hanging on by an edge."""
     results = []
-    for colours in (1, 2):
+    for shape in ('alone', 'two colours', 'chip'):
+        body = self_touching()
+        if shape == 'chip':
+            body = trimesh.util.concatenate([body, box([10, -.3, 3], [10.3, 0, 8])])
         project = Project3mf(None, None)
-        project.add_part(self_touching(), name='Body', filament=1, object='Tag')
-        if colours == 2:
+        project.add_part(body, name='Body', filament=1, object='Tag')
+        if shape == 'two colours':
             project.add_part(box([0, 0, 8], [10, 10, 9]), name='Top', filament=2, object='Tag')
-        where = Path(folder) / str(colours)
+        where = Path(folder) / shape
         where.mkdir()
         results.append(judged(run(project, where)))
-    welded = load_mesh(str(Path(folder) / '1' / 'design') + '.stl')
+    welded = load_mesh(str(Path(folder) / 'alone' / 'design') + '.stl')
     return {'ok': not welded.is_watertight and all(r['valid'] and r['solid_count'] == 1 for r in results)
-            and abs(results[0]['volume_mm3'] - 2200) < 1e-3 and abs(results[1]['volume_mm3'] - 2300) < 1e-3, 'results': results}
+            and abs(results[0]['volume_mm3'] - 2200) < 1e-3 and abs(results[1]['volume_mm3'] - 2300) < 1e-3
+            and abs(results[2]['volume_mm3'] - 2200.45) < 1e-3, 'results': results}
 
 
 def case_self_touching_defects(folder):

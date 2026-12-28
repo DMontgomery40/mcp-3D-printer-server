@@ -254,14 +254,14 @@ def manifold(m, face_id=None):
     return mf.Manifold(mf.Mesh(np.asarray(m.vertices, dtype=np.float32), np.asarray(m.faces, dtype=np.uint32), face_id=face_id))
 
 
-BODY = 1.0      # mm2 of surface: a smaller piece touching a body is a sliver a Boolean's rounding left, not a second body
+BODY = .01      # of the whole surface: a smaller piece that touches the rest along an edge is a chip of it, not a second body
 
 
 def closed(m):
     """Whether the surface is watertight, and whether its faces agree on which side is out. trimesh wants exactly two
     faces on every edge, which refuses a sound body that touches itself along an edge (four faces there, as a fused scan
     has) or whose thinnest triangles the STL's rounding folded flat. Here an edge may have more, as many running one way
-    as the other. A hole still leaves an edge with an odd face, and separate bodies that touch still do not close."""
+    as the other. A hole still leaves an edge with an odd face, and two bodies that touch still do not close."""
     if m.is_watertight:
         return True, bool(m.is_winding_consistent)
     flat = (m.faces == np.roll(m.faces, 1, axis=1)).any(axis=1)
@@ -277,7 +277,7 @@ def closed(m):
     # Which piece each face is part of, going over the edges with two faces only: an edge with more may join two bodies.
     piece = trimesh.graph.connected_component_labels(m.face_adjacency, node_count=len(m.faces))
     of = np.repeat(piece, 3)
-    crowded = (uses[edge] > 2) & (np.bincount(piece, m.area_faces)[of] > BODY)
+    crowded = (uses[edge] > 2) & (np.bincount(piece, m.area_faces)[of] > BODY * m.area)
     low, high = np.full(len(uses), len(m.faces)), np.full(len(uses), -1)
     np.minimum.at(low, edge[crowded], of[crowded])
     np.maximum.at(high, edge[crowded], of[crowded])
