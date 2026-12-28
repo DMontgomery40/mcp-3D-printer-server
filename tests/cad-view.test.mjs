@@ -22,16 +22,51 @@ import numpy as np, trimesh
 from view import cut, CUT, MODEL
 box = trimesh.creation.box((20, 20, 20)); hole = trimesh.creation.box((10, 10, 10)); hole.invert()
 hollow = trimesh.util.concatenate([box, hole])
-half, faces = cut(hollow, 0, 2.0, 'below')
+half, faces, _ = cut(hollow, 0, 2.0, 'below')
 assert half.is_volume and abs(half.bounds[1][0] - 2) < 1e-6 and abs(half.bounds[0][0] + 10) < 1e-6
 # The cut face is the 20 x 20 square less the 10 x 10 cavity.
 assert abs(half.area_faces[faces].sum() - 300) < 1e-3, half.area_faces[faces].sum()
-upper, _ = cut(hollow, 2, 2.0, 'above')
+upper, _, _ = cut(hollow, 2, 2.0, 'above')
 assert abs(upper.bounds[0][2] - 2) < 1e-6
 scan = trimesh.Trimesh(box.vertices, box.faces[2:], process=False)
-half, faces = cut(scan, 1, 0.0, 'above')
+half, faces, _ = cut(scan, 1, 0.0, 'above')
 assert not half.is_watertight and not faces.any()
-assert cut(box, 0, -50, 'below') == (None, None)
+assert cut(box, 0, -50, 'below') == (None, None, None)
+assert cut(scan, 0, -50, 'below') == (None, None, None)
+`);
+});
+
+test("a cut keeps every triangle's own colour, on a closed part and on a scan", { skip }, () => {
+  run(String.raw`
+import numpy as np, trimesh
+from view import cut
+ball = trimesh.creation.icosphere(subdivisions=4, radius=10)
+scan = trimesh.Trimesh(ball.vertices, ball.faces[40:], process=False)
+for m in (ball, scan):
+    for axis, at, keep in ((0, 1.3, 'below'), (1, -2.1, 'above'), (2, 0.0, 'below')):
+        half, faces, source = cut(m, axis, at, keep)
+        assert len(source) == len(half.faces) and faces.any() == m.is_volume
+        # Each piece lies in the triangle it says it is part of: same plane, and inside it.
+        skin = ~faces & (half.area_faces > 1e-6)
+        middle, origin = half.triangles_center[skin], source[skin]
+        assert (np.einsum('ij,ij->i', half.face_normals[skin], m.face_normals[origin]) > .999).all()
+        inside = trimesh.triangles.points_to_barycentric(m.triangles[origin], middle)
+        assert inside.min() > -1e-3, inside.min()
+`);
+});
+
+test("a cut through parts that touch fills every one of them", { skip }, () => {
+  run(String.raw`
+import tempfile, numpy as np, trimesh
+from build123d import Box, Compound, Location, export_step
+from view import cut, load, _together
+below, above = trimesh.creation.box((20, 20, 10)), trimesh.creation.box((20, 20, 10)); above.apply_translation((0, 0, 10))
+with tempfile.TemporaryDirectory() as folder:
+    export_step(Compound(children=[Box(20, 20, 10), Location((0, 0, 10)) * Box(20, 20, 10)]), folder + '/pair.step')
+    step, _ = load(folder + '/pair.step')
+for pair in (_together([below, above]), step):
+    half, faces, source = cut(pair, 0, 3.0, 'below')
+    assert pair.is_volume and abs(half.area_faces[faces].sum() - 400) < 1e-3, half.area_faces[faces].sum()
 `);
 });
 
@@ -140,6 +175,14 @@ for name, body, gcode in (('plate.3mf', model, False), ('sliced.gcode.3mf', mode
   assert.equal(receipt.pictures.length, 4);
   assert.ok(receipt.compare.distance_mm.model_to_compare.max < 1e-6);
   assert.equal((await fs.readFile(receipt.image)).subarray(1, 4).toString(), "PNG");
+  const inside = await engine.view({ model: path.join(root, "scan.ply"), section: { axis: "x" }, color: "own", output_dir: root });
+  // Its own green on the outside, the cut face in red.
+  assert.match(run(String.raw`
+import numpy as np
+from PIL import Image
+r, g, b = np.moveaxis(np.asarray(Image.open(${JSON.stringify(inside.receipt.image)}).convert('RGB')).astype(int), 2, 0)
+print((g > 2 * r).mean() > .05, (r > 1.5 * g).mean() > .05)
+`), /True True/);
   await assert.rejects(engine.view({ model: path.join(root, "part.stl"), color: "own" }), /no colours of its own/);
   await assert.rejects(engine.view({ model: path.join(root, "only.gcode.3mf") }), /holds only its G-code/);
   assert.deepEqual((await fs.readdir(data)).filter((name) => name.startsWith("view-")), []);

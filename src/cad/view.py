@@ -33,8 +33,13 @@ def load(file):
         from build123d import import_step
         shape = import_step(file)
         size = shape.bounding_box().size
-        points, triangles = shape.tessellate(max(1e-3, 5e-4 * math.sqrt(size.X ** 2 + size.Y ** 2 + size.Z ** 2)), 0.2)
-        m = trimesh.Trimesh([(p.X, p.Y, p.Z) for p in points], triangles, process=False)
+        solids = shape.solids()
+        loose = sum(len(solid.faces()) for solid in solids) < len(shape.faces())
+        parts = []
+        for body in solids if solids and not loose else [shape]:
+            points, triangles = body.tessellate(max(1e-3, 5e-4 * math.sqrt(size.X ** 2 + size.Y ** 2 + size.Z ** 2)), 0.2)
+            parts.append(trimesh.Trimesh([(p.X, p.Y, p.Z) for p in points], triangles, process=False))
+        m = _together(parts)
     elif kind == '.3mf':
         m, colours = _project(file)
     else:
@@ -45,9 +50,18 @@ def load(file):
             colours = np.asarray(m.visual.face_colors)[:, :3]
     if not len(m.faces) or len(m.faces) > MAX_TRIANGLES or not np.isfinite(m.vertices).all():
         raise ValueError(f'The model must have finite vertices and 1 to {MAX_TRIANGLES} triangles.')
-    m = trimesh.Trimesh(m.vertices, m.faces, process=False)
-    m.merge_vertices()
-    return m, colours
+    return (m if kind in ('.step', '.stp', '.3mf') else _together([m])), colours
+
+
+def _together(parts):
+    """One mesh of closed parts. Each part's own corners are joined, never those of two parts that touch: joined, the
+    pair would no longer be closed, and a cut through it would look hollow."""
+    joined = []
+    for part in parts:
+        part = trimesh.Trimesh(part.vertices, part.faces, process=False)
+        part.merge_vertices()
+        joined.append(part)
+    return joined[0] if len(joined) == 1 else trimesh.util.concatenate(joined)
 
 
 def _project(file):
@@ -73,24 +87,33 @@ def _project(file):
                 colour = palette[part.filament - 1] if 0 < part.filament <= len(palette) else MODEL
                 colours.append(np.tile(np.array(colour, dtype=np.uint8), (len(mesh.faces), 1)))
     if not meshes: raise ValueError('The 3MF has no printable part to show.')
-    return trimesh.util.concatenate(meshes), np.concatenate(colours) if palette else None
+    return _together(meshes), np.concatenate(colours) if palette else None
 
 
 def cut(m, axis, at, keep):
-    """The kept side of an axis plane. A closed solid gets its cut faces; an open scan is left open there."""
+    """The kept side of an axis plane, which of its triangles are cut faces, and the triangle of `m` each of the
+    others is part of. A closed solid gets its cut faces; an open scan is left open there."""
     normal = np.zeros(3)
     normal[axis] = 1.0 if keep == 'above' else -1.0
     offset = float(at) * normal[axis]
-    solid = manifold(m) if m.is_volume else None
+    each = np.arange(len(m.faces))
+    solid = manifold(m, each.astype(np.uint32)) if m.is_volume else None
     if solid is not None and solid.status().name == 'NoError':
         kept = solid.trim_by_plane(normal.tolist(), offset).to_mesh()
         out = trimesh.Trimesh(np.asarray(kept.vert_properties)[:, :3], np.asarray(kept.tri_verts), process=False)
+        source = np.asarray(kept.face_id)
     else:
-        out = trimesh.intersections.slice_mesh_plane(m, normal, normal * offset, cap=False)
-    if out is None or not len(out.faces):
-        return None, None
+        # The slicer carries two numbers per corner along: here, the triangle the corner belongs to.
+        corners = np.repeat(each, 3)
+        points, faces, carried = trimesh.intersections.slice_faces_plane(
+            m.triangles.reshape(-1, 3), np.arange(len(corners)).reshape(-1, 3), normal, normal * offset, uv=np.stack([corners, corners], axis=1).astype(float))
+        source = np.asarray(carried)[np.asarray(faces)[:, 0], 0].round().astype(int) if len(faces) else each[:0]
+        out = trimesh.Trimesh(points, faces, process=False)
+        out.merge_vertices()
+    if not len(out.faces):
+        return None, None, None
     on_plane = np.abs(out.triangles[:, :, axis] - at).max(axis=1) < max(1e-4 * float(max(m.extents)), 1e-4)
-    return out, on_plane & (np.abs(out.face_normals[:, axis]) > .999)
+    return out, on_plane & (np.abs(out.face_normals[:, axis]) > .999), source
 
 
 def heat(values, top):
@@ -195,10 +218,10 @@ def view(request):
         for title, layers in scenes:
             kept = []
             for index, (mesh, rgb) in enumerate(layers):
-                half, faces = cut(mesh, axis, at, keep)
+                half, faces, source = cut(mesh, axis, at, keep)
                 if half is None: continue
                 open_cut |= not mesh.is_volume
-                shades = paint(half, wanted or MODEL if index == 0 else OTHER)
+                shades = np.array(rgb[np.minimum(source, len(rgb) - 1)], dtype=np.float32)
                 shades[faces] = CUT if index == 0 else (150, 84, 36)
                 kept.append((half, shades))
             if not kept:

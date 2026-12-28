@@ -250,8 +250,8 @@ def mesh(file):
     return m
 
 
-def manifold(m):
-    return mf.Manifold(mf.Mesh(np.asarray(m.vertices, dtype=np.float32), np.asarray(m.faces, dtype=np.uint32)))
+def manifold(m, face_id=None):
+    return mf.Manifold(mf.Mesh(np.asarray(m.vertices, dtype=np.float32), np.asarray(m.faces, dtype=np.uint32), face_id=face_id))
 
 
 def inspect(request):
