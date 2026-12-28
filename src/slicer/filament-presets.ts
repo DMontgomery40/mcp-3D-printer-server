@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { COUNTERPART_CONTRACT } from "../counterpart/contract.js";
 import { MACHINE_LIMITS, normalizeModel } from "../safety/limits.js";
+import { type FilamentProvenanceHint } from "./manufacturing-check.js";
 import { genericCeilings } from "../safety/gcode-thermal.js";
 import { profileJsonFiles } from "./profile-files.js";
 import { flattenByName } from "./profile-flatten.js";
@@ -202,7 +203,11 @@ function firstValue(value: unknown): unknown {
 }
 
 function num(value: unknown): number | undefined {
-  const v = firstValue(value);
+  return numAt(value, 0);
+}
+
+function numAt(value: unknown, index: number): number | undefined {
+  const v = Array.isArray(value) ? (index >= 0 && index < value.length ? value[index] : value[0]) : value;
   if (v === undefined || v === null || v === "" || v === "nil") return undefined;
   const cleaned = typeof v === "string" ? v.replace(/%$/, "").trim() : v;
   const n = Number(cleaned);
@@ -756,8 +761,8 @@ function resolvePrusaBasePresetPath(basePreset: string, userFilamentDirs: string
 
 async function compilePrusaCustomFilament(
   spec: CustomFilamentSpec,
-  options: { tempDir: string; userFilamentDirs: string[] }
-): Promise<{ filePath: string; baseLeafName: string; colour: string; opacity: FilamentOpacity }> {
+  options: { tempDir: string; userFilamentDirs: string[]; filamentIndex?: number }
+): Promise<{ filePath: string; baseLeafName: string; colour: string; opacity: FilamentOpacity; provenance: FilamentProvenanceHint }> {
   const safeName = assertSafeIniScalar(spec.name, "name");
   const safeMaterial = assertSafeIniScalar(spec.material, "material");
   const safeVendor = spec.vendor !== undefined ? assertSafeIniScalar(spec.vendor, "vendor") : undefined;
@@ -780,6 +785,9 @@ async function compilePrusaCustomFilament(
       } catch { /* ignore */ }
     }
   }
+
+  const baseNozzleTemp = num(values.temperature);
+  const baseMaxVolumetricSpeed = num(values.filament_max_volumetric_speed);
 
   const s = spec.settings ?? {};
   const setVal = (key: string, val: number | string | boolean | null | undefined) => {
@@ -829,7 +837,20 @@ async function compilePrusaCustomFilament(
   const partial = `${filePath}.${crypto.randomUUID()}.partial`;
   await fs.promises.writeFile(partial, ini, "utf8");
   await fs.promises.rename(partial, filePath);
-  return { filePath, baseLeafName: spec.basePreset?.trim() || spec.material.trim(), colour, opacity };
+  const baseLeafName = spec.basePreset?.trim() || spec.material.trim();
+  const effectiveCustomNozzleTemp = s.nozzleTemp ?? s.nozzleTempInitial;
+  const provenance: FilamentProvenanceHint = {
+    filamentIndex: options.filamentIndex ?? 0,
+    name: spec.name.trim(),
+    material: spec.material.trim(),
+    basePreset: baseLeafName,
+    ...(baseNozzleTemp !== undefined ? { baseNozzleTemp } : {}),
+    ...(effectiveCustomNozzleTemp !== undefined && effectiveCustomNozzleTemp !== null ? { customNozzleTemp: effectiveCustomNozzleTemp } : {}),
+    ...(baseMaxVolumetricSpeed !== undefined ? { baseMaxVolumetricSpeed } : {}),
+    ...(s.maxVolumetricSpeed !== undefined && s.maxVolumetricSpeed !== null ? { customMaxVolumetricSpeed: s.maxVolumetricSpeed } : {}),
+    ...(s.nozzleTempMin !== undefined && s.nozzleTempMax !== undefined ? { customNozzleTempRange: [s.nozzleTempMin, s.nozzleTempMax] as [number, number] } : {}),
+  };
+  return { filePath, baseLeafName, colour, opacity, provenance };
 }
 
 /**
@@ -843,15 +864,16 @@ export async function compileCustomFilamentProfile(
     slicerType: string;
     model?: string;
     nozzleDiameter?: string;
+    filamentIndex?: number;
     tempDir: string;
     userFilamentDirs?: string[];
   }
-): Promise<{ filePath: string; baseLeafName: string; colour: string; opacity: FilamentOpacity }> {
+): Promise<{ filePath: string; baseLeafName: string; colour: string; opacity: FilamentOpacity; provenance: FilamentProvenanceHint }> {
   validateCustomFilamentSpec(spec, options.model);
   const userDirs = options.userFilamentDirs ?? defaultUserFilamentDirs(options.slicerType);
 
   if (options.slicerType === "prusaslicer" || options.slicerType === "slic3r") {
-    return compilePrusaCustomFilament(spec, { tempDir: options.tempDir, userFilamentDirs: userDirs });
+    return compilePrusaCustomFilament(spec, { tempDir: options.tempDir, userFilamentDirs: userDirs, filamentIndex: options.filamentIndex });
   }
 
   const normalizedModel = normalizeModel(options.model);
@@ -1076,7 +1098,28 @@ export async function compileCustomFilamentProfile(
   const partial = `${filePath}.${crypto.randomUUID()}.partial`;
   await fs.promises.writeFile(partial, serialized, "utf8");
   await fs.promises.rename(partial, filePath);
-  return { filePath, baseLeafName, colour, opacity };
+  const baseNozzleTemp = numAt(baseFlat.nozzle_temperature, 0);
+  const baseMaxVolumetricSpeed = numAt(baseFlat.filament_max_volumetric_speed, 0);
+  const effectiveCustomNozzleTemp =
+    s.nozzleTemp !== undefined && s.nozzleTemp !== null
+      ? s.nozzleTemp
+      : numAt(overlay.nozzle_temperature, 0);
+  const effectiveCustomMaxVolumetricSpeed =
+    s.maxVolumetricSpeed !== undefined && s.maxVolumetricSpeed !== null
+      ? s.maxVolumetricSpeed
+      : numAt(overlay.filament_max_volumetric_speed, 0);
+  const provenance: FilamentProvenanceHint = {
+    filamentIndex: options.filamentIndex ?? 0,
+    name: spec.name.trim(),
+    material: spec.material.trim(),
+    basePreset: baseLeafName,
+    ...(baseNozzleTemp !== undefined ? { baseNozzleTemp } : {}),
+    ...(effectiveCustomNozzleTemp !== undefined ? { customNozzleTemp: effectiveCustomNozzleTemp } : {}),
+    ...(baseMaxVolumetricSpeed !== undefined ? { baseMaxVolumetricSpeed } : {}),
+    ...(effectiveCustomMaxVolumetricSpeed !== undefined ? { customMaxVolumetricSpeed: effectiveCustomMaxVolumetricSpeed } : {}),
+    ...(s.nozzleTempMin !== undefined && s.nozzleTempMax !== undefined ? { customNozzleTempRange: [s.nozzleTempMin, s.nozzleTempMax] as [number, number] } : {}),
+  };
+  return { filePath, baseLeafName, colour, opacity, provenance };
 }
 
 export const FILAMENT_SLICER_SETTINGS_SCHEMA = {

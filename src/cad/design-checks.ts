@@ -21,6 +21,7 @@ type Files = {
   lineage_id: string; parameters_sha256: string; input_hashes: Record<string, string>;
   stl: string; three_mf?: string;
   problems?: string[]; not_checked?: string[];
+  manufacturability?: { checked?: boolean; issues?: string[] };
 };
 
 async function sha(file: string, signal?: AbortSignal) {
@@ -51,23 +52,33 @@ function finding(row: NonNullable<Purpose["requirements"]>[number]): Finding {
 
 /** Compact findings come from the inspector. The build script's stdout is never evidence. */
 export async function designChecks(p: Purpose | undefined, files: Files, signal?: AbortSignal) {
-  if (!p?.declared || !Array.isArray(p.requirements)) return {};
+  const mfgIssues = new Set((files.manufacturability?.issues ?? []).map(s => text(s)).filter(Boolean));
+  const hasPurpose = Boolean(p?.declared && Array.isArray(p.requirements));
+  if (!hasPurpose && !mfgIssues.size) return {};
   const conditions: string[] = [], limitations: string[] = [];
-  const rows = p.requirements.filter(x => x.requirement && x.says &&
-    !(x.status === "pass" && x.says === "stated")).map(finding);
-  const scope = p.assembly && rows.some(x => x.name !== "static displacement") ? "assembly" : "part";
+  const rows = hasPurpose
+    ? p!.requirements!.filter(x => x.requirement && x.says &&
+        !(x.status === "pass" && x.says === "stated")).map(finding)
+    : [];
+  const scope = p?.assembly && rows.some(x => x.name !== "static displacement") ? "assembly" : "part";
+  const seenProblem = new Set<string>();
   for (const problem of files.problems ?? []) {
     const detail = text(problem);
-    if (detail) rows.push({name: "Print layout", status: "issue", detail});
+    if (!detail || seenProblem.has(detail)) continue;
+    seenProblem.add(detail);
+    rows.push({name: mfgIssues.has(detail) ? "Printability" : "Print layout", status: "issue", detail});
+  }
+  for (const issue of mfgIssues) {
+    if (!seenProblem.has(issue)) rows.push({name: "Printability", status: "issue", detail: issue});
   }
   if (!rows.length) return {};
-  const held = p.payloads ?? [];
+  const held = p?.payloads ?? [];
   if (held.length) {
     const masses = held.map(h => h.body + " " + h.mass_g + " g");
     conditions.push(text("Assumed payload · " + masses.join(", ")));
     limitations.push("Contact in the model does not establish physical grip or retention.");
   }
-  if (p.load_pose) {
+  if (p?.load_pose) {
     const angles = ["yaw", "pitch", "roll"].flatMap(key => {
       const value = p.bound_parameters?.[key];
       return typeof value === "number" ? [key + " " + value + "°"] : [];
@@ -75,11 +86,11 @@ export async function designChecks(p: Purpose | undefined, files: Files, signal?
     conditions.push("Loads evaluated at the assembled position" + (angles.length ? " · " + angles.join(", ") : ""));
     if (p.motions?.length) limitations.push("Loads apply to the assembled position only. Other positions need separate load checks.");
   }
-  if (p.motions?.length) {
+  if (p?.motions?.length) {
     const poses = p.motions.filter(m => m.poses > 0).map(m => m.name + " " + m.poses);
     if (poses.length) conditions.push(text("Sampled positions · " + poses.join(", ")));
   }
-  if (p.structural?.status === "ok") {
+  if (p?.structural?.status === "ok") {
     const assumptions = p.structural.assumptions;
     if (assumptions) {
       const {material, print, temperature} = assumptions;
@@ -92,10 +103,10 @@ export async function designChecks(p: Purpose | undefined, files: Files, signal?
     limitations.push("The displacement estimate covers one component under the stated loads. It does not predict when it will break.");
   }
   limitations.push("Physical fit, print variation, wear and performance over time still need testing.");
-  if (p.mount_types?.includes("tape")) limitations.push("Check the bond on the actual surface at the service temperature. The calculation cannot verify adhesion.");
-  if (p.load_pose || held.length) limitations.push("Impact response and fatigue have not been tested.");
+  if (p?.mount_types?.includes("tape")) limitations.push("Check the bond on the actual surface at the service temperature. The calculation cannot verify adhesion.");
+  if (p?.load_pose || held.length) limitations.push("Impact response and fatigue have not been tested.");
   // Keep specific uncertainties (including the gaps between sampled poses) ahead of general exclusions.
-  const notes = new Set([...(p.not_checked ?? []), ...(files.not_checked ?? [])].map(s => text(s)).filter(Boolean));
+  const notes = new Set([...(p?.not_checked ?? []), ...(files.not_checked ?? [])].map(s => text(s)).filter(Boolean));
   limitations.push(...notes);
   const findings = (["issue", "unresolved", "checked"] as const).flatMap(status => rows.filter(r => r.status === status));
   if (findings.length > 48) {

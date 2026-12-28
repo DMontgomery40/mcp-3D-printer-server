@@ -19,6 +19,7 @@ import {
   type Heater,
 } from "../safety/gcode-thermal.js";
 import { markPrintCommandSent } from "../refusal.js";
+import { analyzeSlicedArtifact } from "../slicer/manufacturing-check.js";
 import type { CounterpartProgress, FilamentSlot, PrinterIdentity } from "../counterpart/contract.js";
 import type { GenericDesignFacts } from "../counterpart/design-context.js";
 
@@ -422,6 +423,10 @@ export abstract class GenericPrinterImplementation extends PrinterImplementation
     assertActive: () => void
   ): Promise<any> {
     const inspection = await inspectGcodeFile(snapshot, { material: options.material });
+    const mfg = await analyzeSlicedArtifact(snapshot);
+    if (mfg.verdict === "refused") {
+      throw new Error(mfg.summary || "Refused to print: sliced file contains an isolated floating extrusion.");
+    }
     assertExpectedPeaks(options.expectedPeaks, { nozzle: inspection.peaks.nozzle, bed: inspection.peaks.bed });
     const flight={sha256:inspection.sha256,jobName:remoteName,materials:inspection.materials,expected:await geometryFromFile(snapshot)};
     const initial = await this.readPrinterState(host, port, apiKey);

@@ -248,6 +248,11 @@ export const CAD_TOOLS = [
           description:
             "Solid mode: near pairs of solids screened on tessellations and measured exactly on the STEP where the screen cannot clear them, against a print-in-place clearance from P.print_in_place_clearance_mm or 0.3 mm (touching or overlap only when P.print_in_place is false); touching or overlapping pairs, pairs under the clearance, pairs only screened, solids below the print plate (Z = 0) or above it with no solid under them that reaches it, and labelled bodies that are not exactly one solid.",
         },
+        manufacturability: {
+          type: "object",
+          description:
+            "Pre-slice geometric printability screen for broad horizontal unsupported roofs, cantilevers and open-mouth bridges above the build plate.",
+        },
         problems: {
           type: "array",
           items: { type: "string" },

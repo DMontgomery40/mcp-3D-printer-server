@@ -301,7 +301,13 @@ def inspect(request):
             renders['use'] = use_view(Path(str(base) + '.use.step'), base.parent / (base.name + '.renders'), purpose.get('user'), run)
         except Exception as e:
             purpose['not_checked'].append(f'the view of the design in use could not be drawn: {type(e).__name__}')
-    found = evidence(assembly, motions=bool(purpose and purpose.get('motions')), stiffness=bool(purpose and (purpose.get('structural') or {}).get('status') == 'ok'))
+    try:
+        from manufacturability import check_manufacturability
+        mfg_material = purpose.get('material') if isinstance(purpose, dict) else None
+        mfg = check_manufacturability(mm, m, material=mfg_material, assembly=assembly)
+    except Exception as e:
+        mfg = {'checked': False, 'complete': False, 'reason': f'{type(e).__name__}: {e}'[:200], 'regions': [], 'issues': [], 'seconds': 0.0}
+    found = evidence(assembly, motions=bool(purpose and purpose.get('motions')), stiffness=bool(purpose and (purpose.get('structural') or {}).get('status') == 'ok'), manufacturability=mfg)
     if purpose is not None:
         found['checked'].append('what PURPOSE says it is for, compiled into requirements and evaluated on use(): the held objects, the mounts, the loads at each mount and whether it faces its user (purpose; anything not passing is in purpose.blocked)')
         found['not_checked'] += purpose['not_checked']
@@ -309,7 +315,7 @@ def inspect(request):
             'size_mm': m.extents.tolist(), 'volume_mm3': float(m.volume) if m.is_volume else None,
             'step_volume_mm3': float(step.volume) if step is not None else None, 'solid_count': len(step_solids) if step is not None else len(m.split(only_watertight=True)),
             'mesh_components': len(trimesh.graph.connected_components(m.face_adjacency, nodes=np.arange(len(m.faces)))), 'checks': checks,
-            **found, 'renders': renders,
+            **found, 'manufacturability': mfg, 'renders': renders,
             **({'_part_stl_sha256': part_stl_hashes} if part_stl_hashes is not None else {}),
             **({'_part_stls_verified': part_stls_verified} if part_stls_verified is not None else {}),
             # ready needs sound geometry too; problems (body gaps) stay advisory, as they were
@@ -537,24 +543,31 @@ def bodies(step, request, budget_s=20.0, step_solids=None):
             'seconds': round(time.monotonic() - started, 3)}
 
 
-def evidence(assembly, motions=False, stiffness=False):
+def evidence(assembly, motions=False, stiffness=False, manufacturability=None):
     """What this result does and does not establish, so valid geometry is never read as a working part."""
     checked = ['the exported mesh is closed, manifold and consistently wound, and the STEP agrees with it (valid, checks)',
                'bounds, size, volumes and solid count of the exported files']
+    mfg_issues = list(manufacturability.get('issues') or []) if isinstance(manufacturability, dict) else []
+    mfg_checked = isinstance(manufacturability, dict) and manufacturability.get('checked') is True
+    mfg_complete = mfg_checked and manufacturability.get('complete', True) is True
     not_checked = ['fit to the real object or a mating part (use cad_check_fit per state)',
                    'strength, fatigue and dynamic behaviour' if stiffness else 'strength, stiffness or how it holds under load',
                    'motion between sampled poses, snap and flex behaviour' if motions else 'motion, articulated poses and snap or flex behaviour',
-                   'printing: supports, bridges and bed adhesion are the slicer\'s answer']
+                   'printing: exact toolpaths and support placement are verified by slice_stl; bed adhesion is not checked (horizontal unsupported roofs and open-mouth bridges were screened geometrically in manufacturability)' if mfg_checked else 'printing: supports, bridges and bed adhesion are the slicer\'s answer']
+    if mfg_checked:
+        checked.append('broad horizontal unsupported roofs, cantilevers and open-mouth bridges above the plate (manufacturability; failures are in problems)')
+        if not mfg_complete:
+            not_checked.append('complete manufacturability coverage: screening was truncated (' + str(manufacturability.get('incomplete_reason') or 'cap reached') + ')')
     if motions:
         checked.append('the requested motions at sampled poses, with measured gaps, stops and spring travel where specified')
     if stiffness:
         checked.append('linear static displacement of the identified component under the declared loads and boundary conditions')
     if assembly is None:
         not_checked.append('gaps between separate bodies and contact with the print plate (mesh mode has no solids)')
-        return {'checked': checked, 'not_checked': not_checked, 'problems': []}
+        return {'checked': checked, 'not_checked': not_checked, 'problems': mfg_issues}
     if 'error' in assembly:
         not_checked.append('gaps between separate bodies: the measurement failed (' + assembly['error'] + ')')
-        return {'bodies': assembly, 'checked': checked, 'not_checked': not_checked, 'problems': ['bodies could not be measured: ' + assembly['error']]}
+        return {'bodies': assembly, 'checked': checked, 'not_checked': not_checked, 'problems': ['bodies could not be measured: ' + assembly['error']] + mfg_issues}
     checked.append('whether each solid stands on the print plate (Z = 0 of the exported frame) or rests on a solid that does, and whether any reaches below it (bodies; failures are in problems)')
     if assembly['solids'] > 1:
         pairs = f'the closest approach of each near pair of the {assembly["solids"]} solids'
@@ -570,7 +583,7 @@ def evidence(assembly, motions=False, stiffness=False):
         checked.append('whether each labelled body is exactly one solid (bodies.declared_bodies; failures are in problems)')
     elif assembly['solids'] > 1:
         not_checked.append('which solids are meant to be separate bodies: return Compound(children=[...]) with a label on each body so a severed piece cannot pass for one')
-    return {'bodies': assembly, 'problems': assembly['problems'], 'checked': checked, 'not_checked': not_checked}
+    return {'bodies': assembly, 'problems': list(assembly['problems']) + mfg_issues, 'checked': checked, 'not_checked': not_checked}
 
 
 def _draw_triangles(draw, xy, shades, outlines, order):
