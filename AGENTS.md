@@ -39,8 +39,8 @@ Shared repo instructions for agents and contributors. `CLAUDE.md` and `.claude/a
 ## Design engine
 
 - This server has its own engineering and physics engine in `src/cad/`. It designs parts, tailors them to the selected printer, checks motion, fit and printability, touches up scans and renders pictures, all headless. It is the default for all of that work.
-- Never propose, require or add Blender or Fusion for design, scan, mesh or visual checks. If the engine can't do something, extend `src/cad/` and keep it small and built for agents.
-- The remaining `blender_mcp_*` and `fusion_mcp_*` tools are legacy. Don't build on them.
+- Never propose, require or add Blender for design, scan, mesh or visual checks. If the engine can't do something, extend `src/cad/` and keep it small and built for agents. The Fusion bridge stays an option for people who choose it; nothing may depend on it.
+- The remaining `blender_mcp_*` tools are legacy. Don't build on them.
 
 ## Repository hygiene
 
