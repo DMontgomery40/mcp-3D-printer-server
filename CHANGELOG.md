@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [1.2.113] – 2026-12-28
 
 - Ship the server as one bundle instead of a checkout. The npm package now contains what `npm run build:package` makes: the server and its JavaScript dependencies in a few shared files, and a `dist/index.js` that keeps V8's compiled code beside them (`dist/.compile-cache`, removed with the install; Node.js 22.1 or later). On Node 24.22.2 for Linux, median time to the first `initialize` answer drops from 226–232 ms to 103–104 ms, and idle memory from 62–64 MB to 48 MB (PSS). A global install goes from 7,352 files and 106 MB to 318 files and 28 MB, 20 MB of it `sharp`.
   - The tool list is unchanged. The optional `sharp` is the only dependency npm installs. The three commands and both transports work as before on Node.js 18, 20, 22 and 24.
@@ -8,6 +8,9 @@
   - `counterpart_self_check` compares every file of the server, including the CAD engine's Python, with the SHA-256 it was published with, and reports the version of each bundled dependency.
   - `dist/cad-engine.js` and the CAD files it fingerprints ship byte for byte as compiled, so an existing CAD setup stays valid.
   - `THIRD-PARTY-NOTICES.md` carries the license of every bundled package. The build stops on a license that has not been reviewed.
+- Merge duplicate STL vertices with typed arrays (`src/stl/merge-vertices.ts`), used by `merge_vertices`. A 1.13-million-triangle mesh takes about 0.5 s instead of 3.4–4.9 s, with byte-identical output. Unusual geometry still goes through Three.js.
+- Fail the build on unused variables and parameters, and when the package, its bundle, the npm tarball or an installed copy passes its size or file-count limit (`scripts/size-limits.mjs`).
+- Validation ran full `npm test`, `npm run test:package`, the hosted suites on Node.js 18, 20, 22 and 24, and `npm --prefix site run build`; no physical print was started.
 
 ## [1.2.112] – 2026-12-28
 
