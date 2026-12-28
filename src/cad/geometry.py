@@ -254,6 +254,50 @@ def manifold(m, face_id=None):
     return mf.Manifold(mf.Mesh(np.asarray(m.vertices, dtype=np.float32), np.asarray(m.faces, dtype=np.uint32), face_id=face_id))
 
 
+BODY = 1.0      # mm2 of surface: a smaller piece touching a body is a sliver a Boolean's rounding left, not a second body
+
+
+def closed(m):
+    """Whether the surface is watertight, and whether its faces agree on which side is out. trimesh wants exactly two
+    faces on every edge, which refuses a sound body that touches itself along an edge (four faces there, as a fused scan
+    has) or whose thinnest triangles the STL's rounding folded flat. Here an edge may have more, as many running one way
+    as the other. A hole still leaves an edge with an odd face, and separate bodies that touch still do not close."""
+    if m.is_watertight:
+        return True, bool(m.is_winding_consistent)
+    flat = (m.faces == np.roll(m.faces, 1, axis=1)).any(axis=1)
+    if flat.any():
+        m = trimesh.Trimesh(m.vertices, m.faces[~flat], process=False)
+        if not len(m.faces) or m.is_watertight:
+            return bool(len(m.faces)), bool(m.is_winding_consistent)
+    ends = np.asarray(m.edges, dtype=np.int64)
+    _, edge, uses = np.unique(ends.min(axis=1) * len(m.vertices) + ends.max(axis=1), return_inverse=True, return_counts=True)
+    if (uses % 2).any():
+        return False, bool(m.is_winding_consistent)
+    agree = bool((2 * np.bincount(edge, ends[:, 0] < ends[:, 1]) == uses).all())
+    # Which piece each face is part of, going over the edges with two faces only: an edge with more may join two bodies.
+    piece = trimesh.graph.connected_component_labels(m.face_adjacency, node_count=len(m.faces))
+    of = np.repeat(piece, 3)
+    crowded = (uses[edge] > 2) & (np.bincount(piece, m.area_faces)[of] > BODY)
+    low, high = np.full(len(uses), len(m.faces)), np.full(len(uses), -1)
+    np.minimum.at(low, edge[crowded], of[crowded])
+    np.maximum.at(high, edge[crowded], of[crowded])
+    return not (low < high).any(), agree
+
+
+def solid(m):
+    """Whether the mesh encloses a volume, its faces outward."""
+    return all(closed(m)) and float(m.volume) > 0
+
+
+def surfaces(m):
+    """How many separate surfaces the mesh has, a surface that touches itself counted once."""
+    ends = np.sort(np.asarray(m.edges, dtype=np.int64), axis=1)
+    _, edge = np.unique(ends[:, 0] * len(m.vertices) + ends[:, 1], return_inverse=True)
+    face = np.repeat(np.arange(len(m.faces)), 3)
+    labels = trimesh.graph.connected_component_labels(np.stack([face, len(m.faces) + edge], axis=1), node_count=len(m.faces) + edge.max() + 1)
+    return len(np.unique(labels[:len(m.faces)]))
+
+
 def inspect(request):
     base = Path(request['output']) / request['name']
     m = mesh(str(base) + '.stl')
@@ -266,7 +310,11 @@ def inspect(request):
     bounds = m.bounds.tolist()
     sb = step.bounding_box() if step is not None else None
     step_bounds = [list(sb.min), list(sb.max)] if sb is not None else None
-    checks = {'watertight': bool(m.is_watertight), 'winding_consistent': bool(m.is_winding_consistent), 'positive_volume': bool(m.is_volume),
+    watertight, consistent = closed(m)
+    encloses = watertight and consistent and float(m.volume) > 0
+    # A sound body that touches itself has edges trimesh's own piece counts stop at.
+    touching = surfaces(m) if watertight and not m.is_watertight else None
+    checks = {'watertight': watertight, 'winding_consistent': consistent, 'positive_volume': encloses,
               'manifold': mm.status() == mf.Error.NoError, 'step_valid': bool(step.is_valid) if step is not None else None,
               # A solid design whose STEP holds only shells (seen after rounding a sketch by offsetting it out and
               # back) is not the B-rep it claims to be, however good its mesh looks.
@@ -312,9 +360,9 @@ def inspect(request):
         found['checked'].append('what PURPOSE says it is for, compiled into requirements and evaluated on use(): the held objects, the mounts, the loads at each mount and whether it faces its user (purpose; anything not passing is in purpose.blocked)')
         found['not_checked'] += purpose['not_checked']
     return {'valid': all(v for v in checks.values() if v is not None), 'units': 'mm', 'bounds_mm': bounds,
-            'size_mm': m.extents.tolist(), 'volume_mm3': float(m.volume) if m.is_volume else None,
-            'step_volume_mm3': float(step.volume) if step is not None else None, 'solid_count': len(step_solids) if step is not None else len(m.split(only_watertight=True)),
-            'mesh_components': len(trimesh.graph.connected_components(m.face_adjacency, nodes=np.arange(len(m.faces)))), 'checks': checks,
+            'size_mm': m.extents.tolist(), 'volume_mm3': float(m.volume) if encloses else None,
+            'step_volume_mm3': float(step.volume) if step is not None else None, 'solid_count': len(step_solids) if step is not None else touching or len(m.split(only_watertight=True)),
+            'mesh_components': touching or len(trimesh.graph.connected_components(m.face_adjacency, nodes=np.arange(len(m.faces)))), 'checks': checks,
             **found, 'manufacturability': mfg, 'renders': renders,
             **({'_part_stl_sha256': part_stl_hashes} if part_stl_hashes is not None else {}),
             **({'_part_stls_verified': part_stls_verified} if part_stls_verified is not None else {}),
@@ -878,7 +926,7 @@ def fit(request):
     matrix = trimesh.transformations.euler_matrix(*np.radians(rotation), axes='sxyz'); matrix[:3, 3] = translation
     b.apply_transform(matrix)
     ma, mb = manifold(a), manifold(b)
-    if not a.is_volume or not b.is_volume or ma.status() != mf.Error.NoError or mb.status() != mf.Error.NoError:
+    if not solid(a) or not solid(b) or ma.status() != mf.Error.NoError or mb.status() != mf.Error.NoError:
         raise ValueError('Fit checks require positively wound watertight manifold STL meshes; repair open scans explicitly before checking.')
     overlap = ma ^ mb
     if overlap.status() != mf.Error.NoError: raise ValueError('Mesh interference Boolean failed.')

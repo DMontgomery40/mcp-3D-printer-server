@@ -13,7 +13,7 @@ import numpy as np
 import trimesh
 from PIL import Image, ImageDraw, ImageFont
 
-from geometry import _Proximity, manifold, perspective
+from geometry import _Proximity, closed, manifold, perspective, solid
 
 MAX_TRIANGLES = 2_000_000
 MEASURED = 40_000                   # exact distances behind one distance picture: about a second
@@ -97,9 +97,9 @@ def cut(m, axis, at, keep):
     normal[axis] = 1.0 if keep == 'above' else -1.0
     offset = float(at) * normal[axis]
     each = np.arange(len(m.faces))
-    solid = manifold(m, each.astype(np.uint32)) if m.is_volume else None
-    if solid is not None and solid.status().name == 'NoError':
-        kept = solid.trim_by_plane(normal.tolist(), offset).to_mesh()
+    body = manifold(m, each.astype(np.uint32)) if solid(m) else None
+    if body is not None and body.status().name == 'NoError':
+        kept = body.trim_by_plane(normal.tolist(), offset).to_mesh()
         out = trimesh.Trimesh(np.asarray(kept.vert_properties)[:, :3], np.asarray(kept.tri_verts), process=False)
         source = np.asarray(kept.face_id)
     else:
@@ -182,7 +182,7 @@ def triad(draw, size, azimuth, elevation, font):
 
 def describe(m):
     return {'size_mm': [round(float(v), 3) for v in m.extents], 'bounds_mm': [[round(float(v), 3) for v in row] for row in m.bounds],
-            'triangles': int(len(m.faces)), 'watertight': bool(m.is_watertight)}
+            'triangles': int(len(m.faces)), 'watertight': closed(m)[0]}
 
 
 def view(request):
@@ -220,7 +220,7 @@ def view(request):
             for index, (mesh, rgb) in enumerate(layers):
                 half, faces, source = cut(mesh, axis, at, keep)
                 if half is None: continue
-                open_cut |= not mesh.is_volume
+                open_cut |= not solid(mesh)
                 shades = np.array(rgb[np.minimum(source, len(rgb) - 1)], dtype=np.float32)
                 shades[faces] = CUT if index == 0 else (150, 84, 36)
                 kept.append((half, shades))

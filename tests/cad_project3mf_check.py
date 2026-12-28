@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True  # no __pycache__ beside the engine's sources
 sys.path.insert(0, str(HERE.parent / "src" / "cad"))
 from project3mf import Project3mf, export  # noqa: E402
-from geometry import inspect, mesh as load_mesh  # noqa: E402
+from geometry import inspect, manifold, mesh as load_mesh  # noqa: E402
 
 CORE = 'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"'
 PROD = 'xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06"'
@@ -63,7 +63,7 @@ def run(project, folder, mode='mesh'):
 def judged(out, mode='mesh'):
     with redirect_stdout(StringIO()):
         result = inspect({'output': str(out.parent), 'name': out.name, 'mode': mode})
-    return {'valid': result['valid'], 'checks': {k: v for k, v in result['checks'].items() if v is not None}}
+    return {'valid': result['valid'], 'solid_count': result['solid_count'], 'volume_mm3': result['volume_mm3'], 'checks': {k: v for k, v in result['checks'].items() if v is not None}}
 
 
 def cubes_at(out):
@@ -142,6 +142,49 @@ def case_touching_edit(folder):
     project.add_part(box([2, 2, 4], [8, 8, 6]), name='Cap', filament=3, object='Tag')
     result = judged(run(project, folder))
     return {'ok': result['valid'], **result}
+
+
+def self_touching():
+    """Two blocks on one plate that meet along a single upright edge: one sound body, with four faces on that edge."""
+    blocks = [manifold(box(*corners)) for corners in ([[0, 0, 0], [20, 20, 3]], [[0, 0, 3], [10, 10, 8]], [[10, 10, 3], [20, 20, 8]])]
+    body = (blocks[0] + blocks[1] + blocks[2]).to_mesh()
+    return trimesh.Trimesh(np.asarray(body.vert_properties, dtype=float)[:, :3], np.asarray(body.tri_verts), process=False)
+
+
+def case_self_touching(folder):
+    """A body that touches itself along an edge is valid alone, and with a colour part on it, as a fused scan is."""
+    results = []
+    for colours in (1, 2):
+        project = Project3mf(None, None)
+        project.add_part(self_touching(), name='Body', filament=1, object='Tag')
+        if colours == 2:
+            project.add_part(box([0, 0, 8], [10, 10, 9]), name='Top', filament=2, object='Tag')
+        where = Path(folder) / str(colours)
+        where.mkdir()
+        results.append(judged(run(project, where)))
+    welded = load_mesh(str(Path(folder) / '1' / 'design') + '.stl')
+    return {'ok': not welded.is_watertight and all(r['valid'] and r['solid_count'] == 1 for r in results)
+            and abs(results[0]['volume_mm3'] - 2200) < 1e-3 and abs(results[1]['volume_mm3'] - 2300) < 1e-3, 'results': results}
+
+
+def case_self_touching_defects(folder):
+    """The same body still fails with a face missing or turned over, and so do two separate objects that share an edge."""
+    sound = self_touching()
+    turned = sound.faces.copy()
+    turned[0] = turned[0][::-1]
+    shapes = {'missing': [trimesh.Trimesh(sound.vertices, sound.faces[1:], process=False)],
+              'turned': [trimesh.Trimesh(sound.vertices, turned, process=False)],
+              'two objects': [box([0, 0, 0], [10, 10, 3]), box([10, 10, 0], [20, 20, 3])]}
+    results = {}
+    for name, bodies in shapes.items():
+        project = Project3mf(None, None)
+        for index, body in enumerate(bodies):
+            project.add_part(body, name=f'Body {index}', filament=1, object=f'Tag {index}')
+        where = Path(folder) / name
+        where.mkdir()
+        results[name] = judged(run(project, where))
+    return {'ok': not any(r['valid'] or r['volume_mm3'] is not None for r in results.values())
+            and results['turned']['checks']['winding_consistent'] is False and results['missing']['checks']['watertight'] is False, 'results': results}
 
 
 def case_defect_still_fails(folder):
