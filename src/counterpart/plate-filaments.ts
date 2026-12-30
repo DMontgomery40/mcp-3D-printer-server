@@ -361,17 +361,41 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
       const object = objects.get(objectId);
       const meshes = components.get(objectId);
       const entry = (id: string, name: string, filament: number) => {
-        const path = meshes?.get(id) ?? (!meshes && rootMeshes.has(objectId) ? ROOT_MODEL : undefined);
-        const paintId = meshes?.has(id) ? id : objectId;
-        const paint = path ? painting.get(`${path}#${paintId}`) : undefined;
-        const placed = componentCounts.get(objectId)?.get(id) ?? 1;
-        drawn.push({ object_id: Number(id), build_object_id: Number(objectId), ...(path && path !== "3D/3dmodel.model" ? { path: `/${path}` } : {}),
-          name: name || modelNames.get(id) || modelNames.get(objectId) || "",
+        const isComponent = Boolean(meshes?.has(id));
+        const meshId = isComponent ? id : (!meshes && rootMeshes.has(objectId) ? objectId : id);
+        const path = isComponent ? meshes!.get(id) : (!meshes && rootMeshes.has(objectId) ? ROOT_MODEL : undefined);
+        const paint = path ? painting.get(`${path}#${meshId}`) : undefined;
+        const placed = componentCounts.get(objectId)?.get(meshId) ?? 1;
+        drawn.push({ object_id: Number(meshId), build_object_id: Number(objectId), ...(path && path !== "3D/3dmodel.model" ? { path: `/${path}` } : {}),
+          name: name || modelNames.get(meshId) || modelNames.get(objectId) || "",
           filament: valid(filament) ? filament : 1, ...(paint?.states.size ? { painted: true as const } : {}), ...(placed > 1 ? { components: placed } : {}) });
       };
       if (object?.parts.length) {
-        for (const part of object.parts) if (part.subtype === "normal_part" && /^\d+$/.test(part.id))
-          entry(part.id, part.name || object.name, partFilaments(object, part).swatch);
+        const seenPartIds = new Set<string>();
+        let emittedRoot = false;
+        for (const part of object.parts) {
+          if (part.id) seenPartIds.add(part.id);
+          if (part.subtype !== "normal_part") continue;
+          if (meshes) {
+            if (meshes.has(part.id) && /^\d+$/.test(part.id)) {
+              entry(part.id, part.name || object.name, partFilaments(object, part).swatch);
+            }
+          } else if (rootMeshes.has(objectId)) {
+            if (!emittedRoot) {
+              emittedRoot = true;
+              entry(objectId, part.name || object.name, partFilaments(object, part).swatch);
+            }
+          } else if (/^\d+$/.test(part.id)) {
+            entry(part.id, part.name || object.name, partFilaments(object, part).swatch);
+          }
+        }
+        // Include any component mesh in 3D/3dmodel.model omitted from partial model_settings.config <part> metadata.
+        if (meshes) {
+          const fallbackSwatch = partFilaments(object, noPart).swatch;
+          for (const cid of meshes.keys()) {
+            if (!seenPartIds.has(cid) && /^\d+$/.test(cid)) entry(cid, object.name, fallbackSwatch);
+          }
+        }
       } else {
         const swatch = object ? partFilaments(object, noPart).swatch : global("wall_filament") || 1;
         if (meshes) for (const id of meshes.keys()) entry(id, object?.name ?? "", swatch);
@@ -448,26 +472,39 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
       }
     }
     for (const extruder of toolChanges.get(plate.number) ?? []) add(extruder);
-    // Objects the settings don't describe (a plain 3MF) name no extruder: the project's feature filaments print them,
-    // else filament 1 (ModelVolume::extruder_id's default).
-    if (!used.size && (plate.objectIds.some(id => !objects.has(id)) || (!objects.size && buildItems.length)))
-      for (const key of FEATURES) add(global(key) > 0 ? global(key) : 1);
-    // Painting and unread-mesh fallback for plain 3MF objects omitted from model_settings.config.
+    // Printable objects omitted from model_settings.config (plain 3MFs or mixed projects):
+    // each mesh uses project feature filaments (else filament 1) unless completely painted over,
+    // plus any painted states and the unread-mesh fallback.
+    const unconfiguredHandled = new Set<string>();
     for (const index of items) {
       const objectId = itemObject[index];
-      if (!objectId || buildItems[index]?.printable === false || objects.has(objectId)) continue;
+      if (!objectId || buildItems[index]?.printable === false || objects.has(objectId) || unconfiguredHandled.has(objectId)) continue;
+      unconfiguredHandled.add(objectId);
       const objComponents = components.get(objectId);
       const refs: Array<[string, string]> = objComponents?.size
         ? [...objComponents.entries()].map(([cid, p]) => [p, cid])
         : rootMeshes.has(objectId) ? [[ROOT_MODEL, objectId]] : [];
-      for (const [meshPath, meshId] of refs) {
-        if (unread.has(meshPath) && !plate.slicedFilamentIds) {
-          incomplete.add(plate.number);
-          for (let f = 1; f <= declared; f++) add(f);
+      const baseLabel = modelNames.get(objectId);
+      if (!refs.length) {
+        for (const key of FEATURES) add(global(key) > 0 ? global(key) : 1, baseLabel);
+      } else {
+        for (const [meshPath, meshId] of refs) {
+          const paint = painting.get(`${meshPath}#${meshId}`);
+          if (unread.has(meshPath) && !plate.slicedFilamentIds) {
+            incomplete.add(plate.number);
+            for (let f = 1; f <= declared; f++) add(f);
+          }
+          for (const state of paint?.states ?? []) add(state, baseLabel);
+          const covered = Boolean(paint && !paint.ownFilament);
+          if (!covered) {
+            for (const key of FEATURES) add(global(key) > 0 ? global(key) : 1, baseLabel);
+          }
         }
-        for (const state of painting.get(`${meshPath}#${meshId}`)?.states ?? []) add(state);
       }
     }
+    // Fallback when a plate references unconfigured objectIds without matching build items in 3D/3dmodel.model.
+    if (!used.size && plate.objectIds.some(id => !objects.has(id) && printableCopy(id)))
+      for (const key of FEATURES) add(global(key) > 0 ? global(key) : 1);
     // A mixed filament slot prints as its component filaments (PartPlate.cpp:1437-1449, expand_mixed_filaments in
     // FilamentMixer.cpp:460-478; components are 1-based, comma-separated, FilamentMixer.cpp:165-180).
     const mixed = Array.isArray(config.filament_is_mixed) ? (config.filament_is_mixed as unknown[]).map(value => boolOf(value) === true) : [];

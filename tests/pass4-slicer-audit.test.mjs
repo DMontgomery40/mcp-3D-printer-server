@@ -18,6 +18,7 @@ import {
 import { compareControls } from '../dist/slicer/compare-controls.js';
 import { chooseClearPrimeTowerPosition, definedPlates, fitPlatesToBed, fittedPlateFootprints, occupiedPlates } from '../dist/slicer/prime-tower-placement.js';
 import { listModelPlates } from '../dist/counterpart/model-plates.js';
+import { partMeshes } from '../dist/counterpart/part-meshes.js';
 import { readModelObjects, studioSettings } from '../dist/counterpart/plate-filaments.js';
 import { readProjectTowerPosition } from '../dist/slicer/project-filaments.js';
 import { profileJsonFiles } from '../dist/slicer/profile-files.js';
@@ -1027,4 +1028,60 @@ test('Pass 4: root namespace reset guard, oversized painted root mesh fallback, 
   assert.deepEqual(noPartListed.plates[0].filaments.map(f => f.index), [1, 2]);
   assert.equal(noPartListed.plates[0].filaments_complete, true);
   assert.equal(noPartListed.plates[0].parts[0].painted, true);
+});
+
+test('Pass 4: root mesh object_id parity, partial part metadata geometry export, and mixed configured/unconfigured base filaments', async () => {
+  const dir = await trackedMkdtemp(path.join(os.tmpdir(), 'pass4-parts-r9-'));
+  const meshXml = (paintSecond = false) => `<mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="10" y="0" z="0"/><vertex x="0" y="10" z="0"/><vertex x="0" y="0" z="10"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/><triangle v1="0" v2="1" v3="3"${paintSecond ? ' paint_color="8"' : ''}/></triangles></mesh>`;
+
+  // 1. Root mesh object 10 with <part id="1"/> must report object_id: 10 and export cleanly via partMeshes.
+  const rootZip = new JSZip();
+  rootZip.file('[Content_Types].xml', '<Types/>');
+  rootZip.file('3D/3dmodel.model', `<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="10" type="model">${meshXml(true)}</object></resources><build><item objectid="10"/></build></model>`);
+  rootZip.file('Metadata/model_settings.config', '<config><object id="10"><metadata key="name" value="Peg"/><metadata key="extruder" value="1"/><part id="1" subtype="normal_part"><metadata key="name" value="peg"/></part></object><plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="10"/><metadata key="instance_id" value="0"/></model_instance></plate></config>');
+  rootZip.file('Metadata/project_settings.config', JSON.stringify({ filament_colour: ['#111111', '#22CC44'], filament_type: ['PLA', 'PLA'] }));
+  const rootPath = path.join(dir, 'root-id.3mf');
+  await fs.writeFile(rootPath, await rootZip.generateAsync({ type: 'nodebuffer' }));
+  const rootListed = await listModelPlates(rootPath);
+  assert.deepEqual(rootListed.plates[0].parts, [{ object_id: 10, build_object_id: 10, name: 'peg', filament: 1, painted: true }]);
+  await fs.mkdir(path.join(dir, 'out-root'), { recursive: true });
+  const rootExport = await partMeshes({ three_mf_path: rootPath, out_dir: path.join(dir, 'out-root') });
+  assert.equal(rootExport.parts.length, 1);
+  assert.equal(rootExport.skipped, undefined);
+
+  // 2. Partial <part> metadata (object 10 has components 1 and 2; settings only declares part 1; component 2 is painted 8):
+  //    both listModelPlates.parts AND partMeshes must include BOTH components without dropping component 2.
+  const partialZip = new JSZip();
+  partialZip.file('[Content_Types].xml', '<Types/>');
+  partialZip.file('3D/3dmodel.model', `<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06"><resources><object id="10" type="model"><components><component p:path="/3D/Objects/sub.model" objectid="1"/><component p:path="/3D/Objects/sub.model" objectid="2"/></components></object></resources><build><item objectid="10"/></build></model>`);
+  partialZip.file('3D/Objects/sub.model', `<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="1" type="model">${meshXml(false)}</object><object id="2" type="model">${meshXml(true)}</object></resources></model>`);
+  partialZip.file('Metadata/model_settings.config', '<config><object id="10"><metadata key="name" value="Body"/><metadata key="extruder" value="1"/><part id="1" subtype="normal_part"><metadata key="name" value="Main"/></part></object><plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="10"/><metadata key="instance_id" value="0"/></model_instance></plate></config>');
+  partialZip.file('Metadata/project_settings.config', JSON.stringify({ filament_colour: ['#111111', '#22CC44'], filament_type: ['PLA', 'PLA'] }));
+  const partialPath = path.join(dir, 'partial-parts.3mf');
+  await fs.writeFile(partialPath, await partialZip.generateAsync({ type: 'nodebuffer' }));
+  const partialListed = await listModelPlates(partialPath);
+  assert.deepEqual(partialListed.plates[0].filaments.map(f => f.index), [1, 2]);
+  assert.deepEqual(partialListed.plates[0].parts.map(p => [p.object_id, Boolean(p.painted)]), [[1, false], [2, true]]);
+  await fs.mkdir(path.join(dir, 'out-partial'), { recursive: true });
+  const partialExport = await partMeshes({ three_mf_path: partialPath, out_dir: path.join(dir, 'out-partial') });
+  assert.equal(partialExport.parts.length, 2);
+  assert.equal(partialExport.skipped, undefined);
+
+  // 3. Mixed metadata (unconfigured object 10 with unpainted + paint_color="8" component alongside configured object 11 on extruder 2)
+  //    must return filaments [1, 2] under both explicit <plate> metadata and implicit allItems.
+  for (const [label, cfg] of [
+    ['explicit-plate', '<config><object id="11"><metadata key="name" value="Cap"/><metadata key="extruder" value="2"/></object><plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="10"/><metadata key="instance_id" value="0"/></model_instance><model_instance><metadata key="object_id" value="11"/><metadata key="instance_id" value="0"/></model_instance></plate></config>'],
+    ['all-items', '<config><object id="11"><metadata key="name" value="Cap"/><metadata key="extruder" value="2"/></object></config>'],
+  ]) {
+    const mixedZip = new JSZip();
+    mixedZip.file('[Content_Types].xml', '<Types/>');
+    mixedZip.file('3D/3dmodel.model', `<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="10" type="model"><components><component objectid="2"/></components></object><object id="2" type="model">${meshXml(true)}</object><object id="11" type="model">${meshXml(false)}</object></resources><build><item objectid="10"/><item objectid="11"/></build></model>`);
+    mixedZip.file('Metadata/model_settings.config', cfg);
+    mixedZip.file('Metadata/project_settings.config', JSON.stringify({ filament_colour: ['#111111', '#22CC44'], filament_type: ['PLA', 'PLA'] }));
+    const mixedPath = path.join(dir, `mixed-${label}.3mf`);
+    await fs.writeFile(mixedPath, await mixedZip.generateAsync({ type: 'nodebuffer' }));
+    const mixedListed = await listModelPlates(mixedPath);
+    assert.deepEqual(mixedListed.plates[0].filaments.map(f => f.index), [1, 2], `mixed metadata (${label})`);
+    assert.equal(mixedListed.plates[0].filaments_complete, true);
+  }
 });
