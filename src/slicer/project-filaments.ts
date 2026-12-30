@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { readSafe3mfArchive } from "../safety/archive.js";
-import { intOf, readModelObjects, resolvePartFilaments } from "../counterpart/plate-filaments.js";
+import { PAINT_LIMITS, plateFilaments, type ArchiveReader, type PlateLayout } from "../counterpart/plate-filaments.js";
 import { parse3mfModel, parseModelSettingsConfig, type Parsed3mfModel } from "./xml-scan.js";
 import { catalog } from "../cad/grade-book.js";
 import { expandedResin, familyIncludes, key, proposalMaterial } from "../cad/grade-labels.js";
@@ -125,50 +125,51 @@ export function isHeterogeneousProject(slots: ProjectFilamentSlot[], usedSlots?:
   return classes.slice(1).some((other) => !classesCompatible(first, other, true));
 }
 
-function extractUsedSlots(
-  xml: string,
+/**
+ * Derives the 1-based project filament slots actually used by the requested plate (or all plates)
+ * via the canonical `plateFilaments()` resolver, keeping project filament validation aligned with
+ * Bambu Studio's import, partial-assembly, painting, support, layer-range, tool-change, and mixed-slot rules.
+ */
+async function extractUsedSlots(
+  zip: ArchiveReader,
+  settingsXml: string,
+  parsedModel: Parsed3mfModel,
   plate: number | undefined,
-  opts: {
-    studioProject: boolean;
-    parsedModel?: Parsed3mfModel;
-    config: Record<string, unknown>;
-    slotCount: number;
-  },
-): Set<number> | undefined {
-  let allowedIds: Set<string> | undefined;
-  if (plate && plate > 0) {
-    for (const plateEl of parseModelSettingsConfig(xml).plates) {
-      const pid = plateEl.metadata.get("plater_id");
-      if (pid && /^\d+$/.test(pid) && Number(pid) === plate) {
-        allowedIds = new Set(plateEl.instances.flatMap((m) => { const oid = m.get("object_id"); return oid ? [oid] : []; }));
-        break;
-      }
-    }
+  slotCount: number,
+): Promise<Set<number> | undefined> {
+  const parsedSettings = parseModelSettingsConfig(settingsXml);
+  const allSettingsObjectIds = parsedSettings.objects.flatMap((obj) => (obj.id && /^\d+$/.test(obj.id) ? [obj.id] : []));
+  const layouts: PlateLayout[] = [];
+  for (const plateEl of parsedSettings.plates) {
+    const pid = plateEl.metadata.get("plater_id");
+    if (!pid || !/^\d+$/.test(pid)) continue;
+    const number = Number(pid);
+    if (number < 1) continue;
+    if (plate && plate > 0 && number !== plate) continue;
+    const objectIds = plateEl.instances.flatMap((m) => {
+      const oid = m.get("object_id");
+      return oid && /^\d+$/.test(oid) ? [oid] : [];
+    });
+    const hasInstanceIds = plateEl.instances.some((m) => /^\d+$/.test(m.get("instance_id") ?? ""));
+    const instances = hasInstanceIds
+      ? plateEl.instances.flatMap((m) => {
+        const objectId = m.get("object_id");
+        const instanceRaw = m.get("instance_id");
+        const instanceId = instanceRaw && /^\d+$/.test(instanceRaw) ? Number(instanceRaw) : 0;
+        return objectId && /^\d+$/.test(objectId) ? [{ objectId, instanceId }] : [];
+      })
+      : undefined;
+    layouts.push({ number, objectIds, ...(instances ? { instances } : {}) });
   }
-  const componentCounts = opts.parsedModel?.componentCounts ?? new Map<string, Map<string, number>>();
-  const rootMeshes = opts.parsedModel?.rootMeshes ?? new Set<string>();
-  const valid = (index: number | undefined): index is number =>
-    index !== undefined && Number.isInteger(index) && index >= 1 && (!opts.slotCount || index <= opts.slotCount);
-  const noPart = { id: "", subtype: "normal_part", name: "", settings: new Map<string, string>() };
-  const resolveOpts = { studioProject: opts.studioProject, componentCounts, rootMeshes, config: opts.config, valid };
+  if (!layouts.length) {
+    if (parsedSettings.plates.length > 0 && plate && plate > 0) return undefined;
+    layouts.push({ number: plate && plate > 0 ? plate : 1, objectIds: allSettingsObjectIds, allItems: true });
+  }
+  const derived = await plateFilaments(zip, settingsXml, parsedModel, layouts, PAINT_LIMITS, slotCount);
   const used = new Set<number>();
-  for (const obj of readModelObjects(xml)) {
-    if (allowedIds && allowedIds.size > 0 && !allowedIds.has(obj.id)) continue;
-    if (obj.parts.length === 0) {
-      for (const slot of resolvePartFilaments(obj, noPart, resolveOpts).effective) used.add(slot);
-      continue;
-    }
-    for (const part of obj.parts) {
-      if (!part.subtype || part.subtype === "normal_part") {
-        for (const slot of resolvePartFilaments(obj, part, resolveOpts).effective) used.add(slot);
-      } else if (part.subtype === "modifier_part") {
-        const modExt = intOf(part.settings.get("extruder"));
-        if (valid(modExt)) used.add(modExt);
-        for (const k of ["wall_filament", "sparse_infill_filament", "solid_infill_filament"] as const) {
-          const f = intOf(part.settings.get(k));
-          if (valid(f)) used.add(f);
-        }
-      }
+  for (const layout of layouts) {
+    for (const filament of derived.plates.get(layout.number) ?? []) {
+      if (filament.index >= 1 && filament.index <= slotCount) used.add(filament.index);
     }
   }
   return used.size ? used : undefined;
@@ -236,18 +237,12 @@ export async function inspectProjectFilaments(inputPath: string, plate?: number)
   const modelCfg = zip.file("Metadata/model_settings.config");
   if (modelCfg) {
     try {
-      let parsedModel: Parsed3mfModel | undefined;
       const modelFile = zip.file("3D/3dmodel.model");
+      let parsedModel: Parsed3mfModel = parse3mfModel("");
       if (modelFile) {
         try { parsedModel = parse3mfModel(await modelFile.async("nodebuffer")); } catch { /* ignore */ }
       }
-      const studioProject = Array.isArray(data["filament_settings_id"]) || Boolean(parsedModel?.metadata.has("BambuStudio:3mfVersion"));
-      usedSlots = extractUsedSlots(await modelCfg.async("string"), plate, {
-        studioProject,
-        parsedModel,
-        config: data,
-        slotCount: count,
-      });
+      usedSlots = await extractUsedSlots(zip, await modelCfg.async("string"), parsedModel, plate, count);
     } catch { /* ignore */ }
   }
   return { count, slots, usedSlots, colours, projectTowerPosition };

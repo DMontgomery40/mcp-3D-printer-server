@@ -521,6 +521,147 @@ test('hardening: distinct TPU hardnesses, filled vs unfilled, support, Tier 3 sp
       () => assertSlicedMaterialsMatchProject(studioConflict, allPlaOut, 1, false),
       /slot 3.*TPU/i,
     );
+
+    // 10. Partial assembly metadata: component 3 overrides features to PLA slot 1, component 7 is omitted from <part>
+    // and inherits object TPU slot 3, while component 8 is an explicit negative_part and stays excluded.
+    const partialAsm = path.join(root, 'studio-partial-assembly.3mf');
+    const partialZip = new JSZip();
+    partialZip.file(
+      '3D/3dmodel.model',
+      `<?xml version="1.0" encoding="UTF-8"?>
+<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06">
+  <metadata name="BambuStudio:3mfVersion">1</metadata>
+  <resources>
+    <object id="4" type="model">
+      <components>
+        <component p:path="/3D/Objects/o3.model" objectid="3"/>
+        <component p:path="/3D/Objects/o7.model" objectid="7"/>
+        <component p:path="/3D/Objects/o8.model" objectid="8"/>
+      </components>
+    </object>
+  </resources>
+  <build><item objectid="4"/></build>
+</model>`,
+    );
+    partialZip.file(
+      'Metadata/project_settings.config',
+      JSON.stringify({
+        filament_settings_id: ['Bambu PLA Basic @BBL H3C', 'Bambu PETG Translucent @BBL H3C', 'Bambu TPU 85A @BBL H3C'],
+        filament_type: ['PLA', 'PETG', 'TPU'],
+        filament_ids: ['GFA00', 'GFG01', 'GFU04'],
+      }),
+    );
+    partialZip.file(
+      'Metadata/model_settings.config',
+      `<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <object id="4">
+    <metadata key="extruder" value="3"/>
+    <part id="3" subtype="normal_part">
+      <metadata key="wall_filament" value="1"/>
+      <metadata key="sparse_infill_filament" value="1"/>
+      <metadata key="solid_infill_filament" value="1"/>
+    </part>
+    <part id="8" subtype="negative_part">
+      <metadata key="extruder" value="2"/>
+    </part>
+  </object>
+  <plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="4"/></model_instance></plate>
+</config>`,
+    );
+    await fs.writeFile(partialAsm, await partialZip.generateAsync({ type: 'nodebuffer' }));
+    const partialInfo = await inspectProjectFilaments(partialAsm, 1);
+    assert.deepEqual([...(partialInfo?.usedSlots ?? [])].sort((a, b) => a - b), [1, 3]);
+    assert.equal(isHeterogeneousProject(partialInfo.slots, partialInfo.usedSlots), true);
+    assert.throws(
+      () => resolveProjectFilamentPaths({
+        info: partialInfo,
+        filamentPaths: [plaOnly['Bambu PLA Basic @BBL H3C.json']],
+        explicitFilaments: false,
+        printerPreset: 'Bambu Lab H3C 0.4 nozzle',
+        systemDirs: [plaOnlyDir],
+        userDirs: [],
+      }),
+      /slot 3|TPU/i,
+    );
+    assert.throws(
+      () => resolveProjectFilamentPaths({
+        info: partialInfo,
+        filamentPaths: [plaOnly['Bambu PLA Basic @BBL H3C.json']],
+        explicitFilaments: true,
+        printerPreset: 'Bambu Lab H3C 0.4 nozzle',
+        systemDirs: [sysDir],
+        userDirs: [userDir],
+      }),
+      /expects 3 filament profiles|heterogeneous|distinct materials/i,
+    );
+    await assert.rejects(
+      () => assertSlicedMaterialsMatchProject(partialAsm, allPlaOut, 1, false),
+      /slot 3.*TPU/i,
+    );
+
+    // 11. Enabled support interface filament (PLA slot 1 + Support For PLA slot 2) stays in usedSlots and heterogeneous.
+    const supportIf = path.join(root, 'support-interface.3mf');
+    await write3mf(
+      supportIf,
+      {
+        filament_settings_id: ['Bambu PLA Basic @BBL H3C', 'Bambu Support For PLA @BBL H3C'],
+        filament_type: ['PLA', 'Support For PLA'],
+        filament_ids: ['GFA00', 'GFS00'],
+        enable_support: '1',
+        support_interface_filament: '2',
+      },
+      `<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <object id="1"><metadata key="extruder" value="1"/><part id="1" subtype="normal_part"/></object>
+  <plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="1"/></model_instance></plate>
+</config>`,
+    );
+    const supportInfo = await inspectProjectFilaments(supportIf, 1);
+    assert.deepEqual([...(supportInfo?.usedSlots ?? [])].sort((a, b) => a - b), [1, 2]);
+    assert.equal(isHeterogeneousProject(supportInfo.slots, supportInfo.usedSlots), true);
+
+    // 12. Painted TPU (paint_color="0C" -> state 3) on a PLA object is detected through canonical plateFilaments delegation.
+    const paintedTpu = path.join(root, 'painted-tpu.3mf');
+    const paintedZip = new JSZip();
+    paintedZip.file(
+      '3D/3dmodel.model',
+      `<?xml version="1.0" encoding="UTF-8"?>
+<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06">
+  <metadata name="BambuStudio:3mfVersion">1</metadata>
+  <resources>
+    <object id="4" type="model"><components><component p:path="/3D/Objects/o4.model" objectid="1"/></components></object>
+  </resources>
+  <build><item objectid="4"/></build>
+</model>`,
+    );
+    paintedZip.file(
+      '3D/Objects/o4.model',
+      `<?xml version="1.0" encoding="UTF-8"?>
+<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources><object id="1" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/><triangle v1="0" v2="1" v3="2" paint_color="0C"/></triangles></mesh></object></resources>
+</model>`,
+    );
+    paintedZip.file(
+      'Metadata/project_settings.config',
+      JSON.stringify({
+        filament_settings_id: ['Bambu PLA Basic @BBL H3C', 'Bambu PETG Translucent @BBL H3C', 'Bambu TPU 85A @BBL H3C'],
+        filament_type: ['PLA', 'PETG', 'TPU'],
+        filament_ids: ['GFA00', 'GFG01', 'GFU04'],
+      }),
+    );
+    paintedZip.file(
+      'Metadata/model_settings.config',
+      `<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <object id="4"><metadata key="extruder" value="1"/><part id="1" subtype="normal_part"/></object>
+  <plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="4"/></model_instance></plate>
+</config>`,
+    );
+    await fs.writeFile(paintedTpu, await paintedZip.generateAsync({ type: 'nodebuffer' }));
+    const paintedInfo = await inspectProjectFilaments(paintedTpu, 1);
+    assert.deepEqual([...(paintedInfo?.usedSlots ?? [])].sort((a, b) => a - b), [1, 3]);
+    assert.equal(isHeterogeneousProject(paintedInfo.slots, paintedInfo.usedSlots), true);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
