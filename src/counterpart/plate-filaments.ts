@@ -89,6 +89,7 @@ import {
   parseLayerConfigRanges,
   parseModelSettingsConfig,
   scan3mfMeshTriangles,
+  type Parsed3mfComponentRef,
   type Parsed3mfModel,
 } from "../slicer/xml-scan.js";
 
@@ -127,16 +128,20 @@ export function resolvePartFilaments(
   opts: {
     studioProject: boolean;
     componentCounts: Map<string, Map<string, number>>;
+    componentRefs?: Map<string, Parsed3mfComponentRef[]>;
     rootMeshes: Set<string>;
     config: Record<string, unknown>;
     valid: (index: number | undefined) => index is number;
   },
 ): { effective: number[]; overrides: (number | undefined)[]; swatch: number } {
   // bbs_3mf.cpp drops the volume extruder for a single volume. Count actual
-  // components, since an assembly can place one mesh more than once.
+  // components, since an assembly can place one mesh more than once or reuse an id across files.
   // Preserve part assignments in plain files without Studio project metadata.
+  const refs = opts.componentRefs?.get(object.id);
   const counts = opts.componentCounts.get(object.id);
-  const single = counts ? counts.size === 1 && counts.get(part.id) === 1 : opts.rootMeshes.has(object.id);
+  const single = refs
+    ? refs.length === 1 && refs[0]!.count === 1 && refs[0]!.objectId === part.id
+    : counts ? counts.size === 1 && counts.get(part.id) === 1 : opts.rootMeshes.has(object.id);
   const volume = opts.studioProject && single && (!part.subtype || part.subtype === "normal_part")
     ? undefined
     : intOf(part.settings.get("extruder"));
@@ -256,8 +261,8 @@ export interface PlateLayout {
   number: number;
   /** model_settings.config object ids with an instance on this plate, in plate order. */
   objectIds: string[];
-  /** Each copy on the plate: its object and that object's instance_id (model_settings.config <model_instance>). */
-  instances?: { objectId: string; instanceId: number }[];
+  /** Each copy on the plate: its object and, when declared, that object's instance_id (model_settings.config <model_instance>). */
+  instances?: { objectId: string; instanceId?: number }[];
   /** Metadata/plate_N.json filament_ids (0-based) when the file holds this plate's slice. */
   slicedFilamentIds?: number[];
   /** The file has no plate metadata: this one plate holds every build item. */
@@ -274,12 +279,17 @@ async function configText(zip: ArchiveReader, name: string) {
   return bytes.toString("utf8");
 }
 
-export async function studioSettings(zip: ArchiveReader, model: string | Buffer | Parsed3mfModel) {
+export async function studioSettings(zip: ArchiveReader, model: string | Buffer | Parsed3mfModel, preloadedConfig?: Record<string, unknown>) {
   let config: Record<string, unknown> = {};
-  try {
-    const parsed = JSON.parse(await configText(zip, "Metadata/project_settings.config") || "{}") as unknown;
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) config = parsed as Record<string, unknown>;
-  } catch { /* a project without readable settings declares no filaments */ }
+  if (preloadedConfig !== undefined) {
+    config = preloadedConfig;
+  } else {
+    const raw = await configText(zip, "Metadata/project_settings.config");
+    try {
+      const parsed = JSON.parse(raw || "{}") as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) config = parsed as Record<string, unknown>;
+    } catch { /* a project without readable JSON settings declares no filaments */ }
+  }
   // The Studio loader supplies filament 1 for an unassigned object. A simple project
   // without Studio settings can instead declare only project-wide feature colours.
   let hasStudioVersion = false;
@@ -291,20 +301,25 @@ export async function studioSettings(zip: ArchiveReader, model: string | Buffer 
   return { config, studioProject };
 }
 
+export interface PlateFilamentsOptions {
+  declaredCount?: number;
+  projectConfig?: Record<string, unknown>;
+}
+
 /**
  * The filaments each plate prints with, keyed by plate number. `settings` is model_settings.config, `model` the root
  * 3D/3dmodel.model text, Buffer, or already-streamed `Parsed3mfModel`.
  */
-export async function plateFilaments(zip: ArchiveReader, settings: string, model: string | Buffer | Parsed3mfModel, plates: PlateLayout[], limits: PaintLimits = PAINT_LIMITS, declaredCount = 0)
+export async function plateFilaments(zip: ArchiveReader, settings: string, model: string | Buffer | Parsed3mfModel, plates: PlateLayout[], limits: PaintLimits = PAINT_LIMITS, options: PlateFilamentsOptions = {})
   : Promise<{ plates: Map<number, PlateFilament[]>; incomplete: Set<number>; project: PlateFilament[]; buildItems: Map<number, number[]>; parts: Map<number, PlatePart[]>; partsTruncated: Map<number, number> }> {
   const parsedModel = typeof model === "string" || Buffer.isBuffer(model) ? parse3mfModel(model) : model;
-  const { config, studioProject } = await studioSettings(zip, parsedModel);
+  const { config, studioProject } = await studioSettings(zip, parsedModel, options.projectConfig);
   const project = projectFilaments(config);
-  const declared = Math.min(MAX_FILAMENT, Math.max(project.colours.length, project.materials.length, project.ids.length, declaredCount));
+  const declared = Math.min(MAX_FILAMENT, Math.max(project.colours.length, project.materials.length, project.ids.length, options.declaredCount ?? 0));
   const valid = (index: number | undefined): index is number => index !== undefined && Number.isInteger(index) && index >= 1 && index <= MAX_FILAMENT && (!declared || index <= declared);
 
   const objects = new Map(readModelObjects(settings).map(object => [object.id, object]));
-  const components = parsedModel.components;
+  const componentRefs = parsedModel.componentRefs;
   const rootMeshes = parsedModel.rootMeshes;
   const componentCounts = parsedModel.componentCounts;
   const modelNames = new Map<string, string>();
@@ -341,9 +356,11 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
   const paintPaths = new Set<string>();
   for (const sliced of [false, true]) for (const plate of plates) if (!!plate.slicedFilamentIds === sliced) {
     for (const objectId of plate.objectIds)
-      for (const path of components.get(objectId)?.values() ?? []) paintPaths.add(path);
+      for (const ref of componentRefs.get(objectId) ?? []) paintPaths.add(ref.path);
+    for (const copy of plate.instances ?? [])
+      for (const ref of componentRefs.get(copy.objectId) ?? []) paintPaths.add(ref.path);
     if (plate.allItems) for (const item of buildItems)
-      for (const path of components.get(item.objectId)?.values() ?? []) paintPaths.add(path);
+      for (const ref of componentRefs.get(item.objectId) ?? []) paintPaths.add(ref.path);
   }
   // A build item whose object is itself the mesh (a plain 3MF) keeps its painting in the root model.
   const ROOT_MODEL = "3D/3dmodel.model";
@@ -357,7 +374,7 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
   const noPart: Part = { id: "", subtype: "normal_part", name: "", settings: new Map() };
 
   function partFilaments(object: ObjectEntry, part: Part) {
-    return resolvePartFilaments(object, part, { studioProject, componentCounts, rootMeshes, config, valid });
+    return resolvePartFilaments(object, part, { studioProject, componentCounts, componentRefs, rootMeshes, config, valid });
   }
 
   const result = new Map<number, PlateFilament[]>();
@@ -365,13 +382,18 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
   const plateParts = new Map<number, PlatePart[]>();
   const partsTruncated = new Map<number, number>();
   const itemObject = buildItems.map(item => /^\d+$/.test(item.objectId) ? item.objectId : undefined);
-  // The plate's copies as root build items (0-based, in build order): a copy is its object's instance_id-th item.
+  // The plate's copies as root build items (0-based, in build order): a copy is its object's instance_id-th item,
+  // or all build items of that object when instance_id is omitted.
   const plateItemsOf = (plate: PlateLayout) => {
     const items = new Set<number>();
     if (plate.instances?.length) for (const copy of plate.instances) {
-      let seen = -1;
-      const index = itemObject.findIndex(objectId => objectId === copy.objectId && ++seen === copy.instanceId);
-      if (index >= 0) items.add(index);
+      if (copy.instanceId === undefined) {
+        itemObject.forEach((objectId, index) => { if (objectId === copy.objectId) items.add(index); });
+      } else {
+        let seen = -1;
+        const index = itemObject.findIndex(objectId => objectId === copy.objectId && ++seen === copy.instanceId);
+        if (index >= 0) items.add(index);
+      }
     }
     else itemObject.forEach((objectId, index) => { if (objectId && (plate.allItems || plate.objectIds.includes(objectId))) items.add(index); });
     return items;
@@ -383,13 +405,13 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
     const drawn: PlatePart[] = [];
     for (const objectId of [...new Set([...items].map(index => itemObject[index]!))]) {
       const object = objects.get(objectId);
-      const meshes = components.get(objectId);
-      const entry = (id: string, name: string, filament: number) => {
-        const isComponent = Boolean(meshes?.has(id));
-        const meshId = isComponent ? id : (!meshes && rootMeshes.has(objectId) ? objectId : id);
-        const path = isComponent ? meshes!.get(id) : (!meshes && rootMeshes.has(objectId) ? ROOT_MODEL : undefined);
+      const objRefs = componentRefs.get(objectId);
+      const entry = (id: string, name: string, filament: number, compPath?: string, compCount?: number) => {
+        const isComponent = compPath !== undefined;
+        const meshId = isComponent ? id : (!objRefs?.length && rootMeshes.has(objectId) ? objectId : id);
+        const path = isComponent ? compPath : (!objRefs?.length && rootMeshes.has(objectId) ? ROOT_MODEL : undefined);
         const paint = path ? painting.get(`${path}#${meshId}`) : undefined;
-        const placed = componentCounts.get(objectId)?.get(meshId) ?? 1;
+        const placed = compCount ?? (componentCounts.get(objectId)?.get(meshId) ?? 1);
         drawn.push({ object_id: Number(meshId), build_object_id: Number(objectId), ...(path && path !== "3D/3dmodel.model" ? { path: `/${path}` } : {}),
           name: name || modelNames.get(meshId) || modelNames.get(objectId) || "",
           filament: valid(filament) ? filament : 1, ...(paint?.states.size ? { painted: true as const } : {}), ...(placed > 1 ? { components: placed } : {}) });
@@ -400,9 +422,11 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
         for (const part of object.parts) {
           if (part.id) seenPartIds.add(part.id);
           if (part.subtype !== "normal_part") continue;
-          if (meshes) {
-            if (meshes.has(part.id) && /^\d+$/.test(part.id)) {
-              entry(part.id, part.name || object.name, partFilaments(object, part).swatch);
+          if (objRefs?.length) {
+            for (const ref of objRefs) {
+              if (ref.objectId === part.id && /^\d+$/.test(ref.objectId)) {
+                entry(ref.objectId, part.name || object.name, partFilaments(object, part).swatch, ref.path, ref.count);
+              }
             }
           } else if (rootMeshes.has(objectId)) {
             if (!emittedRoot) {
@@ -414,15 +438,17 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
           }
         }
         // Include any component mesh in 3D/3dmodel.model omitted from partial model_settings.config <part> metadata.
-        if (meshes) {
+        if (objRefs?.length) {
           const fallbackSwatch = partFilaments(object, noPart).swatch;
-          for (const cid of meshes.keys()) {
-            if (!seenPartIds.has(cid) && /^\d+$/.test(cid)) entry(cid, object.name, fallbackSwatch);
+          for (const ref of objRefs) {
+            if (!seenPartIds.has(ref.objectId) && /^\d+$/.test(ref.objectId)) {
+              entry(ref.objectId, object.name, fallbackSwatch, ref.path, ref.count);
+            }
           }
         }
       } else {
         const swatch = object ? partFilaments(object, noPart).swatch : global("wall_filament") || 1;
-        if (meshes) for (const id of meshes.keys()) entry(id, object?.name ?? "", swatch);
+        if (objRefs?.length) for (const ref of objRefs) entry(ref.objectId, object?.name ?? "", swatch, ref.path, ref.count);
         else if (rootMeshes.has(objectId)) entry(objectId, object?.name ?? "", swatch);
       }
     }
@@ -441,7 +467,7 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
     for (const objectId of printing) {
       const object = objects.get(objectId);
       if (!object) continue;
-      const objComponents = components.get(objectId);
+      const objRefs = componentRefs.get(objectId);
       const hasRootMesh = rootMeshes.has(objectId);
       const coveredComponentIds = new Set<string>();
       const applyPart = (part: Part, meshPath: string | undefined, meshId: string | undefined) => {
@@ -472,22 +498,32 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
           if (part.id) coveredComponentIds.add(part.id);
           if (["negative_part", "support_blocker", "support_enforcer"].includes(part.subtype)) continue;
           if (!part.subtype || part.subtype === "normal_part") hasNormalPart = true;
-          const compPath = objComponents?.get(part.id);
-          const meshPath = compPath ?? (!objComponents && hasRootMesh ? ROOT_MODEL : undefined);
-          const meshId = compPath ? part.id : (!objComponents && hasRootMesh ? objectId : undefined);
-          applyPart(part, meshPath, meshId);
+          if (part.subtype === "modifier_part") {
+            applyPart(part, undefined, undefined);
+          } else if (objRefs?.length) {
+            const matchedRefs = objRefs.filter(ref => ref.objectId === part.id);
+            if (matchedRefs.length) {
+              for (const ref of matchedRefs) applyPart(part, ref.path, ref.objectId);
+            } else {
+              applyPart(part, undefined, undefined);
+            }
+          } else if (hasRootMesh) {
+            applyPart(part, ROOT_MODEL, objectId);
+          } else {
+            applyPart(part, undefined, undefined);
+          }
         }
         // Any component mesh present in 3D/3dmodel.model whose ID was omitted from model_settings.config <part> list.
-        if (objComponents) {
-          for (const [cid, compPath] of objComponents) {
-            if (!coveredComponentIds.has(cid)) applyPart({ ...noPart, id: cid }, compPath, cid);
+        if (objRefs?.length) {
+          for (const ref of objRefs) {
+            if (!coveredComponentIds.has(ref.objectId)) applyPart({ ...noPart, id: ref.objectId }, ref.path, ref.objectId);
           }
         } else if (hasRootMesh && !hasNormalPart) {
           applyPart(noPart, ROOT_MODEL, objectId);
         }
-      } else if (objComponents?.size) {
-        for (const [cid, compPath] of objComponents) {
-          applyPart({ ...noPart, id: cid }, compPath, cid);
+      } else if (objRefs?.length) {
+        for (const ref of objRefs) {
+          applyPart({ ...noPart, id: ref.objectId }, ref.path, ref.objectId);
         }
       } else {
         applyPart(noPart, hasRootMesh ? ROOT_MODEL : undefined, hasRootMesh ? objectId : undefined);
@@ -513,9 +549,9 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
       const objectId = itemObject[index];
       if (!objectId || buildItems[index]?.printable === false || objects.has(objectId) || unconfiguredHandled.has(objectId)) continue;
       unconfiguredHandled.add(objectId);
-      const objComponents = components.get(objectId);
-      const refs: Array<[string, string]> = objComponents?.size
-        ? [...objComponents.entries()].map(([cid, p]) => [p, cid])
+      const objRefs = componentRefs.get(objectId);
+      const refs: Array<[string, string]> = objRefs?.length
+        ? objRefs.map(ref => [ref.path, ref.objectId])
         : rootMeshes.has(objectId) ? [[ROOT_MODEL, objectId]] : [];
       const baseLabel = modelNames.get(objectId);
       if (!refs.length) {
@@ -536,14 +572,18 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
       }
       for (const extruder of rangeExtruders.get(objectId) ?? []) add(extruder, baseLabel);
     }
-    // Fallback when a plate references unconfigured objectIds without matching build items in 3D/3dmodel.model.
-    const unconfiguredFallback = !used.size && plate.objectIds.some(id => !objects.has(id) && printableCopy(id));
+    // Fallback when a plate references printable unconfigured copies without matching build items in 3D/3dmodel.model.
+    const matchedItemObjects = new Set([...items].map(index => itemObject[index]).filter((id): id is string => Boolean(id)));
+    const fallbackUnconfiguredIds = plate.instances?.length
+      ? [...new Set(plate.instances
+          .filter(copy => !objects.has(copy.objectId) && !matchedItemObjects.has(copy.objectId) && printableCopy(copy.objectId, copy.instanceId))
+          .map(copy => copy.objectId))]
+      : [...new Set(plate.objectIds.filter(id => !objects.has(id) && !matchedItemObjects.has(id) && printableCopy(id)))];
+    const unconfiguredFallback = !used.size && fallbackUnconfiguredIds.length > 0;
     if (unconfiguredFallback) {
       for (const key of FEATURES) add(global(key) > 0 ? global(key) : 1);
-      for (const id of plate.objectIds) {
-        if (!objects.has(id) && printableCopy(id)) {
-          for (const extruder of rangeExtruders.get(id) ?? []) add(extruder);
-        }
+      for (const id of fallbackUnconfiguredIds) {
+        for (const extruder of rangeExtruders.get(id) ?? []) add(extruder);
       }
     }
     if (unconfiguredHandled.size > 0 || unconfiguredFallback) {

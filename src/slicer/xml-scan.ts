@@ -30,6 +30,12 @@ export interface Parsed3mfBuildItem {
   transform?: string;
 }
 
+export interface Parsed3mfComponentRef {
+  objectId: string;
+  path: string;
+  count: number;
+}
+
 export interface Parsed3mfModel {
   hasModel: boolean;
   hasMesh: boolean;
@@ -43,6 +49,8 @@ export interface Parsed3mfModel {
   rootMeshes: Set<string>;
   /** Per root `<object>` ID: component `objectid` -> normalized model path. */
   components: Map<string, Map<string, string>>;
+  /** Per root `<object>` ID: distinct `(path, objectid)` component references with placement counts, preserving cross-file ID collisions. */
+  componentRefs: Map<string, Parsed3mfComponentRef[]>;
   /** Per root `<object>` ID: component `objectid` -> occurrence count. */
   componentCounts: Map<string, Map<string, number>>;
   /** Direct `<item>` children from the last real direct-child core-3MF `<build>` under root `<model>`. */
@@ -255,6 +263,8 @@ export function parse3mfModel(input: Buffer | string | undefined): Parsed3mfMode
   const objectNames = new Map<string, string>();
   const rootMeshes = new Set<string>();
   const components = new Map<string, Map<string, string>>();
+  const componentRefs = new Map<string, Parsed3mfComponentRef[]>();
+  const componentRefIndex = new Map<string, Map<string, Parsed3mfComponentRef>>();
   const componentCounts = new Map<string, Map<string, number>>();
   let hasModel = false;
   let hasMesh = false;
@@ -263,7 +273,7 @@ export function parse3mfModel(input: Buffer | string | undefined): Parsed3mfMode
   let buildItems: Parsed3mfBuildItem[] = [];
 
   if (!input || (typeof input === "string" ? !input.length : !input.length)) {
-    return { hasModel, hasMesh, hasComponent, hasBuildItem, metadata, objectNames, rootMeshes, components, componentCounts, buildItems };
+    return { hasModel, hasMesh, hasComponent, hasBuildItem, metadata, objectNames, rootMeshes, components, componentRefs, componentCounts, buildItems };
   }
 
   const stack: Array<{ local: string; core: boolean; declaresP: boolean }> = [];
@@ -346,14 +356,29 @@ export function parse3mfModel(input: Buffer | string | undefined): Parsed3mfMode
       if (cid && /^\d+$/.test(cid)) {
         const cpath = productionPathAttr(tag.attributes, pBoundCount > 0)?.replace(/^\/+/, "") || "3D/3dmodel.model";
         let parts = components.get(currentObjectId);
+        let refs = componentRefs.get(currentObjectId);
+        let refIdx = componentRefIndex.get(currentObjectId);
         let counts = componentCounts.get(currentObjectId);
         if (!parts) {
           parts = new Map();
+          refs = [];
+          refIdx = new Map();
           counts = new Map();
           components.set(currentObjectId, parts);
+          componentRefs.set(currentObjectId, refs);
+          componentRefIndex.set(currentObjectId, refIdx);
           componentCounts.set(currentObjectId, counts);
         }
         parts.set(cid, cpath);
+        const refKey = `${cpath}#${cid}`;
+        const existingRef = refIdx!.get(refKey);
+        if (existingRef) {
+          existingRef.count += 1;
+        } else {
+          const entry: Parsed3mfComponentRef = { objectId: cid, path: cpath, count: 1 };
+          refIdx!.set(refKey, entry);
+          refs!.push(entry);
+        }
         counts!.set(cid, (counts!.get(cid) ?? 0) + 1);
       }
     }
@@ -385,7 +410,7 @@ export function parse3mfModel(input: Buffer | string | undefined): Parsed3mfMode
   });
 
   feedXml(parser, input);
-  return { hasModel, hasMesh, hasComponent, hasBuildItem, metadata, objectNames, rootMeshes, components, componentCounts, buildItems };
+  return { hasModel, hasMesh, hasComponent, hasBuildItem, metadata, objectNames, rootMeshes, components, componentRefs, componentCounts, buildItems };
 }
 
 /** Parses mesh vertex coordinates, component references, and printable core `<build>` items from a 3MF model file. */

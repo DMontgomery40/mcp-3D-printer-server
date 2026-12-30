@@ -122,8 +122,8 @@ export async function listModelPlates(filePath: string, options: { thumbnails?: 
       instances: plateEl.instances.flatMap(m => {
         const objectId = m.get("object_id");
         const instanceRaw = m.get("instance_id");
-        const instanceId = instanceRaw && /^\d+$/.test(instanceRaw) ? Number(instanceRaw) : 0;
-        return objectId && /^\d+$/.test(objectId) ? [{ objectId, instanceId }] : [];
+        const instanceId = instanceRaw && /^\d+$/.test(instanceRaw) ? Number(instanceRaw) : undefined;
+        return objectId && /^\d+$/.test(objectId) ? [{ objectId, ...(instanceId !== undefined ? { instanceId } : {}) }] : [];
       }) });
     plates.set(number, { index: number - 1, name: words(name ?? "") || `Plate ${number}`, sliced: false, instances, filaments: [], filaments_complete: true, build_items: [], parts: [],
       objects: objectIds.flatMap(item => objects.get(item) ? [objects.get(item)!] : []) });

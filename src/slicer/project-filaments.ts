@@ -136,6 +136,7 @@ async function extractUsedSlots(
   parsedModel: Parsed3mfModel,
   plate: number | undefined,
   slotCount: number,
+  projectConfig: Record<string, unknown>,
 ): Promise<Set<number> | undefined> {
   const parsedSettings = parseModelSettingsConfig(settingsXml);
   const allSettingsObjectIds = parsedSettings.objects.flatMap((obj) => (obj.id && /^\d+$/.test(obj.id) ? [obj.id] : []));
@@ -150,22 +151,22 @@ async function extractUsedSlots(
       const oid = m.get("object_id");
       return oid && /^\d+$/.test(oid) ? [oid] : [];
     });
-    const hasInstanceIds = plateEl.instances.some((m) => /^\d+$/.test(m.get("instance_id") ?? ""));
-    const instances = hasInstanceIds
-      ? plateEl.instances.flatMap((m) => {
-        const objectId = m.get("object_id");
-        const instanceRaw = m.get("instance_id");
-        const instanceId = instanceRaw && /^\d+$/.test(instanceRaw) ? Number(instanceRaw) : 0;
-        return objectId && /^\d+$/.test(objectId) ? [{ objectId, instanceId }] : [];
-      })
-      : undefined;
-    layouts.push({ number, objectIds, ...(instances ? { instances } : {}) });
+    const instances = plateEl.instances.flatMap((m) => {
+      const objectId = m.get("object_id");
+      const instanceRaw = m.get("instance_id");
+      const instanceId = instanceRaw && /^\d+$/.test(instanceRaw) ? Number(instanceRaw) : undefined;
+      return objectId && /^\d+$/.test(objectId) ? [{ objectId, ...(instanceId !== undefined ? { instanceId } : {}) }] : [];
+    });
+    layouts.push({ number, objectIds, ...(instances.length ? { instances } : {}) });
   }
   if (!layouts.length) {
     if (parsedSettings.plates.length > 0 && plate && plate > 0) return undefined;
     layouts.push({ number: plate && plate > 0 ? plate : 1, objectIds: allSettingsObjectIds, allItems: true });
   }
-  const derived = await plateFilaments(zip, settingsXml, parsedModel, layouts, PAINT_LIMITS, slotCount);
+  const derived = await plateFilaments(zip, settingsXml, parsedModel, layouts, PAINT_LIMITS, {
+    declaredCount: slotCount,
+    projectConfig,
+  });
   const used = new Set<number>();
   for (const layout of layouts) {
     for (const filament of derived.plates.get(layout.number) ?? []) {
@@ -242,7 +243,7 @@ export async function inspectProjectFilaments(inputPath: string, plate?: number)
       if (modelFile) {
         try { parsedModel = parse3mfModel(await modelFile.async("nodebuffer")); } catch { /* ignore */ }
       }
-      usedSlots = await extractUsedSlots(zip, await modelCfg.async("string"), parsedModel, plate, count);
+      usedSlots = await extractUsedSlots(zip, await modelCfg.async("string"), parsedModel, plate, count, data);
     } catch { /* ignore */ }
   }
   return { count, slots, usedSlots, colours, projectTowerPosition };
