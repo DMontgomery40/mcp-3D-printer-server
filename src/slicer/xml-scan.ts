@@ -47,6 +47,8 @@ export interface Parsed3mfModel {
   objectNames: Map<string, string>;
   /** Root `<object>` IDs containing a direct `<mesh>` under `<model>/<resources>`. */
   rootMeshes: Set<string>;
+  /** `<object>` IDs whose direct `<mesh>` contains at least one core `<triangle>`. */
+  nonEmptyMeshes: Set<string>;
   /** Per root `<object>` ID: component `objectid` -> normalized model path. */
   components: Map<string, Map<string, string>>;
   /** Per root `<object>` ID: distinct `(path, objectid)` component references with placement counts, preserving cross-file ID collisions. */
@@ -262,6 +264,7 @@ export function parse3mfModel(input: Buffer | string | undefined, defaultPath = 
   const metadata = new Map<string, string>();
   const objectNames = new Map<string, string>();
   const rootMeshes = new Set<string>();
+  const nonEmptyMeshes = new Set<string>();
   const components = new Map<string, Map<string, string>>();
   const componentRefs = new Map<string, Parsed3mfComponentRef[]>();
   const componentRefIndex = new Map<string, Map<string, Parsed3mfComponentRef>>();
@@ -273,7 +276,7 @@ export function parse3mfModel(input: Buffer | string | undefined, defaultPath = 
   let buildItems: Parsed3mfBuildItem[] = [];
 
   if (!input || (typeof input === "string" ? !input.length : !input.length)) {
-    return { hasModel, hasMesh, hasComponent, hasBuildItem, metadata, objectNames, rootMeshes, components, componentRefs, componentCounts, buildItems };
+    return { hasModel, hasMesh, hasComponent, hasBuildItem, metadata, objectNames, rootMeshes, nonEmptyMeshes, components, componentRefs, componentCounts, buildItems };
   }
 
   const stack: Array<{ local: string; core: boolean; declaresP: boolean }> = [];
@@ -381,6 +384,19 @@ export function parse3mfModel(input: Buffer | string | undefined, defaultPath = 
         }
         counts!.set(cid, (counts!.get(cid) ?? 0) + 1);
       }
+    } else if (
+      depth === 5 &&
+      currentObjectId &&
+      core &&
+      tag.local === "triangle" &&
+      parent?.core &&
+      parent.local === "triangles" &&
+      stack[3]!.core &&
+      stack[3]!.local === "mesh" &&
+      stack[2]!.core &&
+      stack[2]!.local === "object"
+    ) {
+      nonEmptyMeshes.add(currentObjectId);
     }
 
     stack.push({ local: tag.local, core, declaresP });
@@ -410,7 +426,7 @@ export function parse3mfModel(input: Buffer | string | undefined, defaultPath = 
   });
 
   feedXml(parser, input);
-  return { hasModel, hasMesh, hasComponent, hasBuildItem, metadata, objectNames, rootMeshes, components, componentRefs, componentCounts, buildItems };
+  return { hasModel, hasMesh, hasComponent, hasBuildItem, metadata, objectNames, rootMeshes, nonEmptyMeshes, components, componentRefs, componentCounts, buildItems };
 }
 
 /** Parses mesh vertex coordinates, component references, and printable core `<build>` items from a 3MF model file. */

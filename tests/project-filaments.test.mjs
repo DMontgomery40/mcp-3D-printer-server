@@ -1086,8 +1086,8 @@ test('hardening: distinct TPU hardnesses, filled vs unfilled, support, Tier 3 sp
       /slot 3.*TPU/i,
     );
 
-    // 21. Missing, empty, and wrong-object-ID nested sub-models fail closed (incomplete, all declared slots, reject all-PLA).
-    for (const defect of ['missing', 'empty', 'wrong_id']) {
+    // 21. Missing, empty, wrong-object-ID, empty <mesh/>, and empty <triangles/> nested sub-models fail closed.
+    for (const defect of ['missing', 'empty', 'wrong_id', 'empty_mesh', 'empty_triangles']) {
       const badNestedPath = path.join(root, `bad-nested-${defect}.3mf`);
       const badNestedZip = new JSZip();
       badNestedZip.file(
@@ -1116,6 +1116,10 @@ test('hardening: distinct TPU hardnesses, filled vs unfilled, support, Tier 3 sp
         badNestedZip.file('3D/Objects/leaf.model', '<?xml version="1.0" encoding="UTF-8"?><model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources/></model>');
       } else if (defect === 'wrong_id') {
         badNestedZip.file('3D/Objects/leaf.model', meshStub('999'));
+      } else if (defect === 'empty_mesh') {
+        badNestedZip.file('3D/Objects/leaf.model', '<?xml version="1.0" encoding="UTF-8"?><model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="20" type="model"><mesh/></object></resources></model>');
+      } else if (defect === 'empty_triangles') {
+        badNestedZip.file('3D/Objects/leaf.model', '<?xml version="1.0" encoding="UTF-8"?><model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="20" type="model"><mesh><vertices/><triangles/></mesh></object></resources></model>');
       }
       badNestedZip.file(
         'Metadata/project_settings.config',

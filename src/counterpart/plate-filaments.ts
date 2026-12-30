@@ -506,7 +506,7 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
         unresolved = true;
         return;
       }
-      const hasMesh = loaded.rootMeshes.has(objectId);
+      const hasMesh = depth > 0 ? loaded.nonEmptyMeshes.has(objectId) : loaded.rootMeshes.has(objectId);
       const children = loaded.componentRefs.get(objectId);
       if (!hasMesh && !children?.length) {
         unresolved = true;
