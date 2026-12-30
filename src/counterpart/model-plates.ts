@@ -128,6 +128,7 @@ export async function listModelPlates(filePath: string, options: { thumbnails?: 
     plates.set(number, { index: number - 1, name: words(name ?? "") || `Plate ${number}`, sliced: false, instances, filaments: [], filaments_complete: true, build_items: [], parts: [],
       objects: objectIds.flatMap(item => objects.get(item) ? [objects.get(item)!] : []) });
   }
+  const settingsPlateCount = plates.size;
   for (const name of archive.names()) {
     const match = /^Metadata\/plate_([1-9]\d*)\.(json|gcode)$/.exec(name);
     if (!match) continue;
@@ -152,11 +153,18 @@ export async function listModelPlates(filePath: string, options: { thumbnails?: 
     plates.set(number, plate);
   }
   result.plates = [...plates.values()].sort((a, b) => a.index - b.index);
-  // A standard single-build 3MF has no Bambu plate metadata: it is one plate.
+  const allSettingsObjectIds = parsedSettings.objects.flatMap(obj => obj.id && /^\d+$/.test(obj.id) ? [obj.id] : []);
+  // A standard single-build 3MF has no Bambu plate assignment metadata: every build item belongs to its one plate,
+  // even when an unsliced Metadata/plate_1.json preview/metadata sidecar is present.
   if (!result.plates.length) {
     result.plates.push({ index: 0, name: "Plate 1", objects: [], instances: [], sliced: false, filaments: [], filaments_complete: true, build_items: [], parts: [] });
-    // Without plates every object is on the one plate.
-    layouts.set(1, { number: 1, allItems: true, objectIds: parsedSettings.objects.flatMap(obj => obj.id && /^\d+$/.test(obj.id) ? [obj.id] : []) });
+    layouts.set(1, { number: 1, allItems: true, objectIds: allSettingsObjectIds });
+  } else if (settingsPlateCount === 0 && result.plates.length === 1) {
+    const onlyPlateNumber = result.plates[0]!.index + 1;
+    const onlyLayout = layouts.get(onlyPlateNumber) ?? { number: onlyPlateNumber, objectIds: [] };
+    onlyLayout.allItems = true;
+    onlyLayout.objectIds = allSettingsObjectIds;
+    layouts.set(onlyPlateNumber, onlyLayout);
   }
   const geometry = parsedModel.hasBuildItem && (parsedModel.hasMesh || parsedModel.hasComponent);
   if (!geometry) {

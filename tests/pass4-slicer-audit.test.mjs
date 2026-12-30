@@ -1084,4 +1084,28 @@ test('Pass 4: root mesh object_id parity, partial part metadata geometry export,
     assert.deepEqual(mixedListed.plates[0].filaments.map(f => f.index), [1, 2], `mixed metadata (${label})`);
     assert.equal(mixedListed.plates[0].filaments_complete, true);
   }
+
+  // 4. Single unsliced plate_1.json with no model_settings.config keeps allItems (filaments, build_items, parts, and STL export).
+  const unslicedJsonZip = new JSZip();
+  unslicedJsonZip.file('[Content_Types].xml', '<Types/>');
+  unslicedJsonZip.file('3D/3dmodel.model', `<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="10" type="model">${meshXml(false)}</object></resources><build><item objectid="10"/></build></model>`);
+  unslicedJsonZip.file('Metadata/plate_1.json', JSON.stringify({ filament_ids: [], bbox_objects: [{ name: 'Peg' }] }));
+  unslicedJsonZip.file('Metadata/project_settings.config', JSON.stringify({
+    filament_colour: ['#111111', '#22CC44'],
+    filament_type: ['PLA', 'PLA'],
+    wall_filament: '2',
+    sparse_infill_filament: '2',
+    solid_infill_filament: '2',
+  }));
+  const unslicedJsonPath = path.join(dir, 'unsliced-plate-json.3mf');
+  await fs.writeFile(unslicedJsonPath, await unslicedJsonZip.generateAsync({ type: 'nodebuffer' }));
+  const ujListed = await listModelPlates(unslicedJsonPath);
+  assert.deepEqual(ujListed.plates[0].filaments.map(f => f.index), [2]);
+  assert.equal(ujListed.plates[0].filaments_complete, true);
+  assert.deepEqual(ujListed.plates[0].build_items, [0]);
+  assert.deepEqual(ujListed.plates[0].parts, [{ object_id: 10, build_object_id: 10, name: '', filament: 2 }]);
+  await fs.mkdir(path.join(dir, 'out-uj'), { recursive: true });
+  const ujExport = await partMeshes({ three_mf_path: unslicedJsonPath, out_dir: path.join(dir, 'out-uj') });
+  assert.equal(ujExport.parts.length, 1);
+  assert.equal(ujExport.skipped, undefined);
 });
