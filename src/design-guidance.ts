@@ -378,7 +378,7 @@ function dualNozzleNote(model: string | undefined): string {
     return "The left nozzle is direct drive and takes the main material. The right one is an auxiliary fed through a long PTFE tube, limited to 200 mm/s, and meant for supports or a second rigid material. Put soft TPU on the left. Two materials split across the nozzles swap without purging.";
   }
   if (model === "h2c") {
-    return "The left hotend is fixed. The right side swaps between six hotends, so up to seven materials print with little purge when each has its own hotend. More filaments than hotends still purge. Check which hotends are fitted.";
+    return "The left hotend is fixed. The right side swaps between six hotends, so up to seven materials print with little purge when each has its own hotend. More filaments than hotends still purge. Put TPU 85A and generic TPU on the right side, the only one Bambu Studio allows for them. Check which hotends are fitted.";
   }
   return "The left and right nozzles have separate melt paths, so two materials split across them swap without purging. Load soft TPU from the external spool on the right nozzle and the rigid material on the left.";
 }

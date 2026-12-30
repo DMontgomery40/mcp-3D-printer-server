@@ -313,3 +313,17 @@ r = measure(big); assert r['support_removed'] is None and np.allclose(r['possibl
 tall = tm((cyl(110,15) + box(50,30,100).translate((0,0,65))).refine_to_length(6))
 r = measure(tall); assert r['size_mm'] == [50,30,100] and abs(r['volume_mm3'] - 150000) < 50, r
 `));
+
+test("a touching pair says that makers rate it lower, and one with covers does not", async () => {
+  const pair = { diameter_mm: 10, thickness_mm: 3, mate: "identical", grade: "N42" };
+  assert.match((await cadMaterials({ magnet: pair })).limits.join(" "), /about the same as one magnet on thick steel/);
+  assert.doesNotMatch((await cadMaterials({ magnet: { ...pair, cover_mm: .4, mate_cover_mm: .4 } })).limits.join(" "), /thick steel/);
+});
+
+test("soft TPU goes on the side each two-hotend printer allows", () => {
+  // filament_printable of Bambu Studio's "Bambu TPU 85A" and "Generic TPU" presets: 1 (left) for X2D, 2 (right) for H2D and H2C.
+  const text = (bambuModel) => fdmCoreForPrinter({ printerType: "bambu", bambuModel, slicerType: "bambustudio" });
+  assert.match(text("x2d"), /soft TPU on the left/);
+  assert.match(text("h2d"), /soft TPU from the external spool on the right/);
+  assert.match(text("h2c"), /TPU 85A and generic TPU on the right/);
+});

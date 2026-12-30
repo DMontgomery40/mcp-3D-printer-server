@@ -106,7 +106,7 @@ const rules = {
     source.flex,source.flexible),
   "curl-control":rule(
     "Round corners, reduce uninterrupted stressed spans, balance skins and avoid excess interior mass. Reserve brim room including tool exclusions.",
-    "Add outer brim when automatic adhesion was selected and hold a stable profile through cooling. Match build surface and release method to the grade. Compare cooled corner lift.",
+    "Add an outer brim when adhesion was automatic or switched off, and hold a stable profile through cooling. Match build surface and release method to the grade. Compare cooled corner lift.",
     "Heated chambers reduce gradients but do not remove contraction. PP success depends strongly on surface and process. Annealing, absorbed moisture and post-print relaxation move dimensions.",
     source.warp,source.ppt,source.moisture,source.creep),
   "short-bridges":rule(

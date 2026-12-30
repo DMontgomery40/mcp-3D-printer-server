@@ -169,6 +169,7 @@ export function magnet(q:Magnet){
       "The weak end is reduced for the reversible loss at "+q.service_c+" °C. Permanent loss needs the supplier curve for this shape.":
       "Room-temperature grade range. Check the supplier curve at the actual temperature.");
     limits.push("Uniform through-thickness magnetization with parallel faces. Check actual axial pull at this gap before relying on it.");
+    if(!steel&&gap<.5)limits.push("Ideal bare faces. It matches laboratory pulls of 3 mm pairs within 8%. Makers rate plated pairs in contact about the same as one magnet on thick steel, which can be a quarter lower.");
     if(dx||dy)limits.push("This is only the axial component. Use coupling for lateral forces, adjacent magnets and yaw.");
   }else{
     limits.push("Observed min to max within the supplied setup. This does not bound future parts.");

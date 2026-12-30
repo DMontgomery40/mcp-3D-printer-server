@@ -31,7 +31,7 @@ function runPython(code) {
   return JSON.parse(r.stdout.trim());
 }
 
-test("detects broad open-mouth dovetail roof in PETG while passing narrow slots and 45/68/75-deg progressive slopes", runtime, () => {
+test("detects broad open-mouth dovetail roof in PETG while passing narrow slots and 45/68/70-deg progressive slopes, and catches 75 deg", runtime, () => {
   const res = runPython(`
 import json, math, sys, tempfile, os
 sys.path.insert(0, ${JSON.stringify(cadDir)})
@@ -64,6 +64,7 @@ print(json.dumps({
     "ok": eval_shape(part_ok),
     "s45": eval_shape(slope_shape(45)),
     "s68": eval_shape(slope_shape(68)),
+    "s70": eval_shape(slope_shape(70)),
     "s75": eval_shape(slope_shape(75)),
 }))
 `);
@@ -80,11 +81,13 @@ print(json.dumps({
   assert.equal(res.ok.checked, true);
   assert.equal(res.ok.issues.length, 0, "narrow 6 mm slot must not trigger a printability issue");
 
-  for (const key of ["s45", "s68", "s75"]) {
+  for (const key of ["s45", "s68", "s70"]) {
     assert.equal(res[key].checked, true);
     assert.equal(res[key].issues.length, 0, `${key} progressive slope must not false-positive`);
     assert.equal(res[key].regions.length, 0, `${key} progressive slope must not emit bridge/roof regions`);
   }
+  // A 0.2 mm layer steps out 0.75 mm at 75 degrees, so the whole outer bead of every layer lies on air. The sliced-toolpath check flags the same shape.
+  assert.equal(res.s75.issues.length, 1);
 });
 
 test("Astra #10: measures cantilever projection depth normal to wall, catches 0.1 mm thin roofs, and prioritizes large roofs over lower steps", runtime, () => {
@@ -130,10 +133,10 @@ print(json.dumps({
 }))
 `);
 
-  // 4 mm and 7 mm ledges (120 mm long) must measure 4/7 mm projection depth and pass in PETG (threshold 8 mm).
+  // 4, 7 and 12 mm ledges (120 mm long) measure their projection. Bambu Studio itself warns of a "floating cantilever" at 7 mm and not at 4 mm.
   assert.equal(res.l4.issues.length, 0);
   assert.ok(res.l4.regions[0].max_span_mm <= 4.5, `expected ~4 mm projection, got ${res.l4.regions[0].max_span_mm}`);
-  assert.equal(res.l7.issues.length, 0);
+  assert.equal(res.l7.issues.length, 1);
   assert.ok(res.l7.regions[0].max_span_mm <= 7.5, `expected ~7 mm projection, got ${res.l7.regions[0].max_span_mm}`);
 
   // 12 mm ledge (120 mm long) must flag ~12 mm cantilever (NOT 120 mm!).
