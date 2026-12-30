@@ -22,6 +22,12 @@
 - Custom filament settings keep the separate values of each nozzle. Bambu's own ASA and PPA-CF temperatures are accepted on printers without a heated chamber.
 - `support_threshold_angle: 0` leaves Bambu Studio's own angle in place, because Studio's command line accepts only 1 to 90.
 
+## [1.2.116] – 2026-12-29
+
+- Add `3d_effect_plate` (`"3D Effect Plate"`) across `bed_type` schemas, `inspectPrintFile`, Bambu Studio CLI slicing, and `manufacturing-check`, and clarify bed-type mismatch refusals so they name both the sliced file's plate and whether the compared plate came from `bed_type`, `BED_TYPE`, or the default `textured_plate` (ported from `bambu-printer-mcp` 1.1.145 / [#266](https://github.com/DMontgomery40/bambu-printer-mcp/issues/266)).
+- Add `BAMBU_DEFAULT_TIMELAPSE` (`true`/`false`, overridden by an explicit `timelapse` argument) and include the resolved `timelapse` boolean in Bambu `print_3mf` and `bambu_network` replies (ported from `bambu-printer-mcp` 1.1.145 / [#265](https://github.com/DMontgomery40/bambu-printer-mcp/issues/265)).
+- Validation ran offline `npm test`, `npm run test:package`, and `npm --prefix site run build`; no physical print was started.
+
 ## [1.2.115] – 2026-12-28
 
 - A cleaned-up scan in several colours is no longer reported as an invalid design. A scanned body often touches itself along an edge, which leaves four faces on that edge. The engine took that for a hole: it stacked the colour parts instead of fusing them, answered `valid: false` with no volume, and the Counterpart app threw the finished model away. Such a body now counts as watertight, is fused with its other colours, and has a volume and a correct piece count.

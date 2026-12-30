@@ -475,6 +475,7 @@ function selectBedTempForPlate(meta: (k: string) => unknown): number | undefined
   if (bedType.includes("supertack")) return firstNum(meta("supertack_plate_temp"));
   if (bedType.includes("cool")) return firstNum(meta("cool_plate_temp"));
   if (bedType.includes("eng")) return firstNum(meta("eng_plate_temp"));
+  if (bedType.includes("effect")) return firstNum(meta("effect_plate_temp"));
   if (bedType.includes("hot") || bedType.includes("smooth") || bedType.includes("high temp")) {
     return firstNum(meta("hot_plate_temp"));
   }

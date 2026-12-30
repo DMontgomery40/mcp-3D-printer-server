@@ -35,6 +35,7 @@ export const BAMBU_CLI_BED_TYPES: Record<string, string> = {
   engineering_plate: "Engineering Plate",
   hot_plate: "High Temp Plate",
   supertack_plate: "Supertack Plate",
+  "3d_effect_plate": "3D Effect Plate",
 };
 
 /** Bambu-compatible slicer CLI options exposed through slice_stl. */

@@ -411,7 +411,6 @@ const UNREAD_ACCESS_CODE_NAMES = ["BAMBU_PRINTER_ACCESS_CODE", "BAMBU_PRINTER_AC
 
 // Printer model and bed type (Bambu safety)
 const DEFAULT_BAMBU_MODEL = process.env.BAMBU_MODEL?.trim().toLowerCase() || "";
-const DEFAULT_BED_TYPE = process.env.BED_TYPE?.trim().toLowerCase() || "textured_plate";
 const DEFAULT_NOZZLE_DIAMETER = process.env.NOZZLE_DIAMETER?.trim() || "0.4";
 // counterpart_print_route changes these at run time (and in the .env file they came from).
 let DEFAULT_BAMBU_CONNECTION_MODE = process.env.BAMBU_DEFAULT_CONNECTION_MODE?.trim().toLowerCase() || "";
@@ -464,7 +463,7 @@ function callerPrintOptions(args: Record<string, any> | undefined): CallerPrintO
 const VALID_BAMBU_MODELS = ["p1s", "p1p", "x1c", "x1e", "a1", "a1mini", "h2d", "h3c"] as const;
 type BambuModel = typeof VALID_BAMBU_MODELS[number];
 
-const VALID_BED_TYPES = ["textured_plate", "cool_plate", "engineering_plate", "hot_plate", "supertack_plate"] as const;
+const VALID_BED_TYPES = ["textured_plate", "cool_plate", "engineering_plate", "hot_plate", "supertack_plate", "3d_effect_plate"] as const;
 
 // Map model IDs to BambuStudio --load-machine preset names
 const BAMBU_MODEL_PRESETS: Record<string, (nozzle: string) => string> = {
@@ -848,14 +847,21 @@ function optionalBambuModelHint(value: unknown, serial: string, configured?: str
   return requested ? validateBambuModel(requested) : undefined;
 }
 
-function resolveBedType(bedType: string | undefined): string {
-  const resolved = (bedType || DEFAULT_BED_TYPE).trim().toLowerCase();
+function resolveBedTypeWithSource(bedType: string | undefined): { bedType: string; source: string } {
+  const explicit = bedType?.trim();
+  const envBed = process.env.BED_TYPE?.trim();
+  const resolved = (explicit || envBed || "textured_plate").toLowerCase();
   if (!(VALID_BED_TYPES as readonly string[]).includes(resolved)) {
     throw new Error(
-      `Invalid bed type "${bedType}". Valid types: ${VALID_BED_TYPES.join(", ")}`
+      `Invalid bed type "${bedType ?? resolved}". Valid types: ${VALID_BED_TYPES.join(", ")}`
     );
   }
-  return resolved;
+  const source = explicit ? "bed_type argument" : envBed ? "BED_TYPE environment variable" : "default";
+  return { bedType: resolved, source };
+}
+
+function resolveBedType(bedType: string | undefined): string {
+  return resolveBedTypeWithSource(bedType).bedType;
 }
 
 const SUPPORTED_NOZZLE_DIAMETERS = [0.2, 0.4, 0.6, 0.8];
@@ -1499,13 +1505,13 @@ class ThreeDPrinterMCPServer {
    */
   private async print3mfViaBambuNetwork(options: {
     args: Record<string, any>; host: string; serial: string; token: string; threeMFPath: string; signal?: AbortSignal;
-    model: string; nozzleDiameters?: number[]; bedType: string; connectionType: string;
+    model: string; nozzleDiameters?: number[]; bedType: string; bedTypeSource?: string; connectionType: string;
     ams: { useAMS: boolean; amsMapping?: number[]; amsSlots?: number[] };
     expectedSpools?: ExpectedSpool[];
     /** The zero-based plate print_3mf validated: inspected and dispatched as the same plate. */
     plateIndex: number;
   }): Promise<Record<string, unknown>> {
-    const { args, model, bedType, connectionType } = options;
+    const { args, model, bedType, bedTypeSource, connectionType } = options;
     if (args?.try_emmc_print !== undefined && typeof args.try_emmc_print !== "boolean") {
       throw new Error("try_emmc_print must be true or false.");
     }
@@ -1526,13 +1532,14 @@ class ThreeDPrinterMCPServer {
     const presetName = `${projectName}_plate_${plateIndex + 1}`;
     const clientJobId = Date.now();
     const bambu = await this.printerFactory.getImplementation("bambu") as unknown as BambuImplementation;
-    const { checkedFile, checkRackSpools, rackSpools } = await import("./printers/bambu.js");
+    const { checkedFile, checkRackSpools, rackSpools, resolveTimelapse } = await import("./printers/bambu.js");
+    const printTimelapse = resolveTimelapse(args?.timelapse);
     const dualNozzle = isDualNozzleModel(model);
     const rack = model === "h3c";
     const virtualBridge = dualNozzle || rack;
 
     return withPrinterOperation(devIp, devId, (assertActive) => withPrintSnapshot(options.threeMFPath, async (snapshot, retainForDispatchedUpload) => {
-      const inspection = await inspectPrintFile(snapshot, { model, nozzleDiameters: options.nozzleDiameters, plateIndex, bedType });
+      const inspection = await inspectPrintFile(snapshot, { model, nozzleDiameters: options.nozzleDiameters, plateIndex, bedType, bedTypeSource });
       if (inspection.manufacturing_report?.verdict === "refused") {
         throw new Error(inspection.manufacturing_report.summary || "Refused to print: sliced file contains an isolated floating extrusion.");
       }
@@ -1634,7 +1641,7 @@ class ThreeDPrinterMCPServer {
         task_flow_cali: studio.task_flow_cali,
         task_vibration_cali: studio.task_vibration_cali,
         task_layer_inspect: studio.task_layer_inspect,
-        task_record_timelapse: args?.timelapse !== undefined ? Boolean(args.timelapse) : false,
+        task_record_timelapse: printTimelapse,
         task_use_ams: wireUseAMS,
         task_bed_type: bedType,
         extra_options: "",
@@ -1710,6 +1717,7 @@ class ThreeDPrinterMCPServer {
         useAMS: wireUseAMS,
         amsMapping: mapping,
         ...(inspection.insert_plan ? { insert_plan: inspection.insert_plan } : {}),
+        timelapse: printTimelapse,
         sha256: inspection.sha256,
         params: { ...params, password: "[redacted]" },
       };
@@ -3217,7 +3225,7 @@ class ThreeDPrinterMCPServer {
                 },
                 timelapse: {
                   type: "boolean",
-                  description: "Override timelapse flag for the Bambu print command."
+                  description: "Override timelapse flag for the Bambu print command (default: BAMBU_DEFAULT_TIMELAPSE, else false)."
                 },
                 try_emmc_print: {
                   type: "boolean",
@@ -4202,7 +4210,9 @@ class ThreeDPrinterMCPServer {
                 throw new Error("Internal error: Could not get Bambu printer implementation.");
               }
 
-              const printBedType = resolveBedType(args?.bed_type as string | undefined);
+              const { bedType: printBedType, source: printBedTypeSource } = resolveBedTypeWithSource(args?.bed_type as string | undefined);
+              const { resolveTimelapse } = await import("./printers/bambu.js");
+              const printTimelapse = resolveTimelapse(args?.timelapse);
               let parsedProcess3MF: ThreeMFData | undefined;
               try {
                 parsedProcess3MF = await parse3MF(gcodePath);
@@ -4228,6 +4238,7 @@ class ThreeDPrinterMCPServer {
                 plateIndex: 0,
                 ...amsOptions,
                 bedType: printBedType,
+                bedTypeSource: printBedTypeSource,
                 bedLeveling: args?.bed_leveling !== undefined ? Boolean(args.bed_leveling) : undefined,
                 flowCalibration:
                   args?.flow_calibration !== undefined ? Boolean(args.flow_calibration) : undefined,
@@ -4238,7 +4249,7 @@ class ThreeDPrinterMCPServer {
                 layerInspect: args?.layer_inspect !== undefined ? Boolean(args.layer_inspect) : undefined,
                 signal: extra.signal,
                 onUploadProgress: reportUpload,
-                timelapse: args?.timelapse !== undefined ? Boolean(args.timelapse) : undefined,
+                timelapse: printTimelapse,
               });
               break;
             }
@@ -4477,7 +4488,9 @@ class ThreeDPrinterMCPServer {
             const printPlate = args.plate_index === undefined ? 0 : args.plate_index;
             if (typeof printPlate !== "number" || !Number.isSafeInteger(printPlate) || printPlate < 0 || printPlate >= Number.MAX_SAFE_INTEGER) throw new Error("plate_index must be a nonnegative safe integer with a supported one-based plate number.");
             const printModel = await this.resolveBambuModel(args?.bambu_model as string | undefined);
-            const printBedType = resolveBedType(args?.bed_type as string | undefined);
+            const { bedType: printBedType, source: printBedTypeSource } = resolveBedTypeWithSource(args?.bed_type as string | undefined);
+            const { resolveTimelapse } = await import("./printers/bambu.js");
+            const printTimelapse = resolveTimelapse(args?.timelapse);
             const explicitPrintNozzle = optionalNozzleDiameterArg(args?.nozzle_diameter);
             const printNozzle = String(explicitPrintNozzle ?? DEFAULT_NOZZLE_DIAMETER);
             const printPreset = BAMBU_MODEL_PRESETS[printModel]?.(printNozzle);
@@ -4591,11 +4604,12 @@ class ThreeDPrinterMCPServer {
                     bambuModel: printModel,
                     nozzleDiameters: requestedPrintNozzles,
                     bedType: printBedType,
+                    bedTypeSource: printBedTypeSource,
                     bedLeveling: args?.bed_leveling !== undefined ? Boolean(args.bed_leveling) : undefined,
                     flowCalibration: args?.flow_calibration !== undefined ? Boolean(args.flow_calibration) : undefined,
                     vibrationCalibration: args?.vibration_calibration !== undefined ? Boolean(args.vibration_calibration) : undefined,
                     layerInspect: args?.layer_inspect !== undefined ? Boolean(args.layer_inspect) : undefined,
-                    timelapse: args?.timelapse !== undefined ? Boolean(args.timelapse) : undefined,
+                    timelapse: printTimelapse,
                     // md5: parsed3MFData?.metadata?.md5
                 };
 
@@ -4608,7 +4622,7 @@ class ThreeDPrinterMCPServer {
             if (printConnection.mode === "bambu_network") {
               result = await this.print3mfViaBambuNetwork({
                 args: args as Record<string, any>, host, serial: bambuSerial, token: bambuToken, threeMFPath, signal: extra.signal,
-                model: printModel, nozzleDiameters: requestedPrintNozzles, bedType: printBedType,
+                model: printModel, nozzleDiameters: requestedPrintNozzles, bedType: printBedType, bedTypeSource: printBedTypeSource,
                 connectionType: printConnection.type, plateIndex: printPlate,
                 ams: { useAMS: printOptions.useAMS, amsMapping: printOptions.amsMapping, amsSlots: printOptions.amsSlots },
                 expectedSpools: printOptions.expectedSpools,
