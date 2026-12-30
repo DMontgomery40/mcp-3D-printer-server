@@ -8,7 +8,7 @@
  * is one plate. Only bounded metadata is read; nothing is extracted or run.
  */
 import { inspectSafe3mfFile, type Safe3mfInspector } from "../safety/archive.js";
-import { extractXmlElements, readMetadataMap, readMetadataValues, readXmlAttr } from "../slicer/xml-scan.js";
+import { extractXmlElements, readMetadataMap, readMetadataValues, readXmlAttr, scan3mfModelBuffer } from "../slicer/xml-scan.js";
 import { PAINT_LIMITS, plateFilaments, type PaintLimits, type PlateFilament, type PlateLayout, type PlatePart } from "./plate-filaments.js";
 
 export interface ModelPlate {
@@ -81,14 +81,17 @@ export async function listModelPlates(filePath: string, options: { thumbnails?: 
     if (bytes.length > MAX_METADATA_BYTES) throw new Error(`${name} is too large to read.`);
     return bytes.toString("utf8");
   };
-  // The model file can hold the whole mesh (a plain 3MF): scanned as bytes, never made one string.
+  // The model file can hold the whole mesh (a plain 3MF): lexically scanned as bytes, never made one string.
   const modelBytes = await archive.read("3D/3dmodel.model");
+  const modelScan = scan3mfModelBuffer(modelBytes);
+  if (!modelScan.hasModel) throw new Error("That file is not a 3MF model.");
   const head = modelBytes?.subarray(0, 1024 * 1024).toString("utf8") ?? "";
-  if (!/<(?:\w+:)?model\b/.test(head)) throw new Error("That file is not a 3MF model.");
-  // An element named `tag`, plain or with a namespace prefix (<item …>, <p:item …>).
-  const has = (tag: string) => !!modelBytes && [" ", ">", "/", "\n", "\r", "\t"].some(end => modelBytes.includes(`<${tag}${end}`) || modelBytes.includes(`:${tag}${end}`));
   const result: ModelPlates = { plate_count: 0, plates: [], project_filaments: [] };
-  const metadata = new Map([...head.matchAll(/<metadata\s+name="([^"]+)"[^>]*>([^<]*)<\/metadata>/g)].map(match => [match[1], words(match[2])]));
+  const metadata = new Map<string, string>();
+  for (const el of extractXmlElements(head, "metadata")) {
+    const name = readXmlAttr(el.attrsText, "name");
+    if (name && !metadata.has(name)) metadata.set(name, words(el.body));
+  }
   if (metadata.get("Title")) result.title = metadata.get("Title");
   if (metadata.get("Designer")) result.designer = metadata.get("Designer");
   if (metadata.get("License")) result.licence = metadata.get("License");
@@ -162,16 +165,16 @@ export async function listModelPlates(filePath: string, options: { thumbnails?: 
     // Without plates every object is on the one plate.
     layouts.set(1, { number: 1, allItems: true, objectIds: extractXmlElements(settings, "object").flatMap(obj => { const id = readXmlAttr(obj.attrsText, "id"); return id && /^\d+$/.test(id) ? [id] : []; }) });
   }
-  const geometry = has("item") && (has("mesh") || has("component"));
+  const geometry = modelScan.hasBuildItem && (modelScan.hasMesh || modelScan.hasComponent);
   if (!geometry) {
     // A sliced-only file (previews and G-code, no model): only its sliced plates can print.
     result.plates = result.plates.filter(plate => plate.sliced);
     if (!result.plates.length) throw new Error("This 3MF has previews and settings but no model or printable plate.");
   }
   // A slice's G-code without its plate_N.json gives no filament list: the derivation stands.
-  // A model file too large to read whole: its resources come first and its build items last (a plain 3MF).
+  // A model file too large to read whole: its resources come first and its lexically scanned <build> last.
   const modelText = !modelBytes ? "" : modelBytes.length <= 128 * 1024 * 1024 ? modelBytes.toString("utf8")
-    : `${head}${modelBytes.subarray(-1024 * 1024).toString("utf8")}`;
+    : `${head}${modelScan.lastBuild ? `<build${modelScan.lastBuild.attrsText}>${modelScan.lastBuild.body}</build>` : ""}`;
   const filaments = await plateFilaments(archive, settings, modelText,
     result.plates.map(plate => layouts.get(plate.index + 1) ?? { number: plate.index + 1, objectIds: [] }), options.paintLimits ?? PAINT_LIMITS);
   for (const plate of result.plates) {

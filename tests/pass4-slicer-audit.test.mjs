@@ -18,6 +18,7 @@ import {
 import { compareControls } from '../dist/slicer/compare-controls.js';
 import { chooseClearPrimeTowerPosition, definedPlates, fitPlatesToBed, fittedPlateFootprints, occupiedPlates } from '../dist/slicer/prime-tower-placement.js';
 import { listModelPlates } from '../dist/counterpart/model-plates.js';
+import { readModelObjects } from '../dist/counterpart/plate-filaments.js';
 import { readProjectTowerPosition } from '../dist/slicer/project-filaments.js';
 import { profileJsonFiles } from '../dist/slicer/profile-files.js';
 import { flattenForCli } from '../dist/slicer/profile-flatten.js';
@@ -722,4 +723,106 @@ test('Pass 4: lexical XML scanner handles self-closing sibling parts, trailing c
   const report = await analyzeSlicedArtifact(slicePath, { plateIndex: 0 });
   assert.equal(report.objects.count, 1);
   assert.equal(report.objects.skip_object_ready, false);
+});
+
+test('Pass 4: lexical buffer scan, exact-over-namespaced attrs, paint_color whitespace, commented geometry, DTD subsets, and O(n) part parsing', async () => {
+  const dir = await trackedMkdtemp(path.join(os.tmpdir(), 'pass4-xml-round6-'));
+  const box = (id) => `<object id="${id}" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="20" y="0" z="0"/><vertex x="20" y="20" z="0"/><vertex x="0" y="20" z="0"/><vertex x="0" y="0" z="10"/><vertex x="20" y="0" z="10"/><vertex x="20" y="20" z="10"/><vertex x="0" y="20" z="10"/></vertices><triangles><triangle v1="0" v2="2" v3="1"/><triangle v1="4" v2="5" v3="6"/></triangles></mesh></object>`;
+
+  // 1. P1: Commented </resources><build><item objectid="2" printable="0"/></build> must NOT suppress plate 2.
+  const commentedResourcesZip = new JSZip();
+  commentedResourcesZip.file(
+    '3D/3dmodel.model',
+    `<model unit="millimeter"><resources>${box(1)}${box(2)}</resources><build><item objectid="1" printable="1"/><item objectid="2" printable="1"/></build><!-- </resources><build><item objectid="2" printable="0"/></build> --></model>`,
+  );
+  commentedResourcesZip.file(
+    'Metadata/model_settings.config',
+    '<config><plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="1"/><metadata key="instance_id" value="0"/></model_instance></plate><plate><metadata key="plater_id" value="2"/><model_instance><metadata key="object_id" value="2"/><metadata key="instance_id" value="0"/></model_instance></plate></config>',
+  );
+  const crPath = path.join(dir, 'commented-resources.3mf');
+  await fs.writeFile(crPath, await commentedResourcesZip.generateAsync({ type: 'nodebuffer' }));
+  assert.deepEqual(await occupiedPlates(crPath), [1, 2]);
+
+  // 2. P1: Namespaced attributes (e:transform, ext:skipped) must NOT override exact attributes or trigger skip_object_ready.
+  const nsZip = new JSZip();
+  nsZip.file(
+    '3D/3dmodel.model',
+    `<model unit="millimeter"><resources>${box(1)}${box(2)}</resources><build><item objectid="1" e:transform="extra" transform="1 0 0 0 1 0 0 0 1 118 118 0"/><item objectid="2" e:transform="extra" transform="1 0 0 0 1 0 0 0 1 425.2 118 0"/></build></model>`,
+  );
+  nsZip.file(
+    'Metadata/model_settings.config',
+    '<config><plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="1"/></model_instance></plate><plate><metadata key="plater_id" value="2"/><model_instance><metadata key="object_id" value="2"/></model_instance></plate></config>',
+  );
+  nsZip.file('Metadata/project_settings.config', JSON.stringify({ printable_area: ['0x0', '256x0', '256x256', '0x256'] }));
+  const nsPath = path.join(dir, 'ns-transform.3mf');
+  await fs.writeFile(nsPath, await nsZip.generateAsync({ type: 'nodebuffer' }));
+  const a1mBed = ['0x0', '180x0', '180x180', '0x180'];
+  const nsMoved = await fitPlatesToBed(nsPath, a1mBed, dir);
+  const nsModel = await (await JSZip.loadAsync(await fs.readFile(nsMoved))).file('3D/3dmodel.model').async('string');
+  assert.match(nsModel, /e:transform="extra" transform="1 0 0 0 1 0 0 0 1 80 80 0"/);
+  assert.match(nsModel, /e:transform="extra" transform="1 0 0 0 1 0 0 0 1 296 80 0"/);
+  const nsFps = await fittedPlateFootprints(nsPath, undefined, a1mBed, dir, true);
+  assert.deepEqual(nsFps[0][0], { minX: 80, maxX: 100, minY: 80, maxY: 100 });
+  assert.deepEqual(nsFps[1][0], { minX: 80, maxX: 100, minY: 80, maxY: 100 });
+
+  const nsSliceZip = new JSZip();
+  nsSliceZip.file('Metadata/plate_1.gcode', '; nozzle_diameter = 0.4\n; layer_height = 0.2\n; filament_type = PLA\n; LAYER:0\n; Z:0.2\n; TYPE:Outer wall\nG1 X10 Y10 E0\nG1 X20 Y10 E1\n');
+  nsSliceZip.file('Metadata/slice_info.config', `<config><plate><metadata key="index" value="1"/><metadata key="label_object_enabled" value="true"/><object name="Base" skipped="false"/><object name="Lid" ext:skipped="false" skipped="true"/></plate></config>`);
+  const nsSlicePath = path.join(dir, 'ns-slice-skip.3mf');
+  await fs.writeFile(nsSlicePath, await nsSliceZip.generateAsync({ type: 'nodebuffer' }));
+  const nsReport = await analyzeSlicedArtifact(nsSlicePath, { plateIndex: 0 });
+  assert.equal(nsReport.objects.count, 1);
+  assert.equal(nsReport.objects.skip_object_ready, false);
+
+  // 3. P2: Valid XML whitespace before '=' in paint_color (double space and tab) keeps painted filaments [1, 2].
+  for (const [label, paintAttr] of [['spaces', "paint_color  ='8'"], ['tab', "paint_color\t='8'"]]) {
+    const paintZip = new JSZip();
+    paintZip.file(
+      '3D/3dmodel.model',
+      `<model unit="millimeter" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06"><resources><object id="1" type="model"><components><component p:path="/3D/Objects/object_1.model" objectid="1"/></components></object></resources><build><item objectid="1"/></build></model>`,
+    );
+    paintZip.file(
+      '3D/Objects/object_1.model',
+      `<model unit="millimeter"><resources><object id="1" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="10" y="0" z="0"/><vertex x="0" y="10" z="0"/><vertex x="0" y="0" z="10"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/><triangle v1="0" v2="1" v3="3" ${paintAttr}/></triangles></mesh></object></resources></model>`,
+    );
+    paintZip.file('Metadata/model_settings.config', '<config><object id="1"><metadata key="name" value="Painted"/><metadata key="extruder" value="1"/><part id="1" subtype="normal_part"/></object><plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="1"/><metadata key="instance_id" value="0"/></model_instance></plate></config>');
+    paintZip.file('Metadata/project_settings.config', JSON.stringify({ filament_colour: ['#111111', '#22CC44'], filament_type: ['PLA', 'PLA'] }));
+    const paintPath = path.join(dir, `paint-${label}.3mf`);
+    await fs.writeFile(paintPath, await paintZip.generateAsync({ type: 'nodebuffer' }));
+    const paintListed = await listModelPlates(paintPath);
+    assert.deepEqual(paintListed.plates[0].filaments.map(f => f.index), [1, 2], `paint_color whitespace (${label})`);
+    assert.equal(paintListed.plates[0].filaments_complete, true);
+  }
+
+  // 4. P2: Commented-only <item> in 3D/3dmodel.model must NOT count as printable model geometry.
+  const commentGeomZip = new JSZip();
+  commentGeomZip.file('3D/3dmodel.model', `<model unit="millimeter"><resources>${box(1)}</resources><build><!-- <item objectid="1"/> --></build></model>`);
+  commentGeomZip.file('Metadata/model_settings.config', '<config><plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="1"/></model_instance></plate></config>');
+  const cgPath = path.join(dir, 'commented-geom.3mf');
+  await fs.writeFile(cgPath, await commentGeomZip.generateAsync({ type: 'nodebuffer' }));
+  await assert.rejects(listModelPlates(cgPath), /no model or printable plate/i);
+
+  // 5. P3: DTD internal subset entity containing <plate> markup must NOT create a phantom occupied plate.
+  const dtdZip = new JSZip();
+  dtdZip.file('3D/3dmodel.model', `<model unit="millimeter"><resources>${box(1)}</resources><build><item objectid="1"/></build></model>`);
+  dtdZip.file(
+    'Metadata/model_settings.config',
+    `<?xml version="1.0"?><!DOCTYPE config [ <!ENTITY phantom "<plate><metadata key='plater_id' value='9'/><model_instance><metadata key='object_id' value='1'/></model_instance></plate>"> ]><config><plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="1"/><metadata key="instance_id" value="0"/></model_instance></plate></config>`,
+  );
+  const dtdPath = path.join(dir, 'dtd-entity.3mf');
+  await fs.writeFile(dtdPath, await dtdZip.generateAsync({ type: 'nodebuffer' }));
+  assert.deepEqual(await occupiedPlates(dtdPath), [1]);
+  assert.equal((await listModelPlates(dtdPath)).plate_count, 1);
+
+  // 6. P2 (Standards): O(n) readModelObjects scaling — 4,000 parts must complete fast without quadratic blowup.
+  const manyParts = Array.from({ length: 4000 }, (_, i) => `<part id="${i + 2}" subtype="normal_part"><metadata key="name" value="P${i}"/></part>`).join('');
+  const manyXml = `<config><object id="1"><metadata key="name" value="Big"/>${manyParts}<metadata key="extruder" value="2"/></object></config>`;
+  const t0 = performance.now();
+  const parsed = readModelObjects(manyXml);
+  const elapsedMs = performance.now() - t0;
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].parts.length, 4000);
+  assert.equal(parsed[0].name, 'Big');
+  assert.equal(parsed[0].settings.get('extruder'), '2');
+  assert.ok(elapsedMs < 250, `readModelObjects took ${elapsedMs.toFixed(1)}ms on 4,000 parts (expected linear O(n))`);
 });
