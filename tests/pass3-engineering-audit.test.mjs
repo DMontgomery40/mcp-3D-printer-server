@@ -224,11 +224,13 @@ spec = {'for':'Wall hook for a backpack','modelled_on':'Hafele coat hook','mater
   'holds':[{'body':'backpack','mass_g':8000}],'mounts':[{'body':'wall','by':'screw'}]}
 r = of(look([('hook',hook(False)),('held:backpack',bag),('world:wall',wall())], spec), 'screws into wall')
 assert r['status'] == 'not_modelled', r
-spec['hardware'] = [{'body':'a','mass_g':2.5},{'body':'b','mass_g':2.5}]
-r = of(look([('hook',hook(True)),('held:backpack',bag),('world:wall',wall()),('hardware:a',screw(-9)),('hardware:b',screw(9))], spec), 'screws into wall')
+spec['hardware'] = [{'body':'screw a','mass_g':2.5},{'body':'screw b','mass_g':2.5}]
+rows = look([('hook',hook(True)),('held:backpack',bag),('world:wall',wall()),('hardware:screw a',screw(-9)),('hardware:screw b',screw(9))], spec)
+r = of(rows, 'screws into wall')
 # Moments about the bottom edge: 78.5 N * 34 mm / 8 mm / 2 screws = 167 N.
-import re
-assert r['status'] == 'pass' and abs(float(re.search(r'about ([0-9.]+) N', r['says'])[1]) - 167) < 5, r
+assert not bad(rows) and abs(r['gravity_pull_out_n'] - 167) < 1, rows
+# The default press acts towards the wall, about 120 mm below the pivot.
+assert 'pressing backpack' in r['pull_out_case'] and abs(r['pull_out_n'] - (167 + 1.5*120/16)) < 1, r
 `));
 
 test("objects inside a wall and brutal press fits are refused, ordinary ones are not", runtime, () => py(`${world}

@@ -5,6 +5,16 @@ on:
     paths:
       - "src/cad/**"
       - "tests/cad-purpose.test.mjs"
+      - "tests/cad-motion.test.mjs"
+      - "tests/cad-measure.test.mjs"
+      - "tests/cad-structural.test.mjs"
+      - "tests/pass2-engineering-audit.test.mjs"
+      - "tests/pass3-engineering-audit.test.mjs"
+      - "tests/pass3-review-audit.test.mjs"
+      - "tests/pass4-cad-audit.test.mjs"
+      - "tests/cad_motion_check.py"
+      - "tests/cad_measure_check.py"
+      - "tests/structural_check.py"
       - "tests/cad-assembly.test.mjs"
       - "tests/cad-examples.test.mjs"
       - "tests/cad-mesh-regions.test.mjs"
@@ -18,6 +28,16 @@ on:
     paths:
       - "src/cad/**"
       - "tests/cad-purpose.test.mjs"
+      - "tests/cad-motion.test.mjs"
+      - "tests/cad-measure.test.mjs"
+      - "tests/cad-structural.test.mjs"
+      - "tests/pass2-engineering-audit.test.mjs"
+      - "tests/pass3-engineering-audit.test.mjs"
+      - "tests/pass3-review-audit.test.mjs"
+      - "tests/pass4-cad-audit.test.mjs"
+      - "tests/cad_motion_check.py"
+      - "tests/cad_measure_check.py"
+      - "tests/structural_check.py"
       - "tests/cad-assembly.test.mjs"
       - "tests/cad-examples.test.mjs"
       - "tests/cad-mesh-regions.test.mjs"
@@ -35,16 +55,16 @@ jobs:
   cad-purpose:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: "24"
-          cache: npm
+          package-manager-cache: false
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
           cache-dependency-glob: "src/cad/requirements.lock"
-      - run: npm ci --ignore-scripts
+      - run: npm ci
       - run: npm run build
       - name: Install pinned CAD Python runtime
         run: |
@@ -53,7 +73,11 @@ jobs:
       - name: Verify pinned CAD runtime and run purpose tests
         env:
           CAD_PYTHON: ${{ runner.temp }}/cad/runtime/bin/python
+          CAD_TEST_PYTHON: ${{ runner.temp }}/cad/runtime/bin/python
         run: |
           "$CAD_PYTHON" -I -c "import build123d, trimesh, shapely"
           node --test --test-concurrency=2 tests/cad-purpose.test.mjs tests/cad-assembly.test.mjs \
-            tests/cad-mesh-regions.test.mjs tests/cad-interlock*.test.mjs
+            tests/cad-mesh-regions.test.mjs tests/cad-interlock*.test.mjs \
+            tests/cad-motion.test.mjs tests/cad-measure.test.mjs tests/cad-structural.test.mjs \
+            tests/pass2-engineering-audit.test.mjs tests/pass3-engineering-audit.test.mjs \
+            tests/pass3-review-audit.test.mjs tests/pass4-cad-audit.test.mjs

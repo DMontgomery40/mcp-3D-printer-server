@@ -278,7 +278,7 @@ def _best_bridge_scanlines(comp_polys, below_a, below_b, touch_tol=0.60):
         most = max(row["anchored_fraction"] for row in found)
         across = [row for row in found if row["anchored_fraction"] >= max(0.35, 0.5 * most)]
         best = min(across, key=lambda row: row["max_span_mm"]) if across else max(found, key=lambda row: (row["anchored_fraction"], -row["max_span_mm"]))
-        return {**best, "anchored_fraction": most}
+        return best
     return {"angle_deg": 0.0, "anchored_fraction": 0.0, "max_span_mm": 0.0, "p90_span_mm": 0.0}
 
 
@@ -434,6 +434,17 @@ def check_manufacturability(mm, m, material=None, allowable_step_mm=0.35, assemb
         below_polys = s_below.to_polygons() if not s_below.is_empty() else []
         below_a, below_b = _poly_edges(below_polys)
 
+        # Only the faces of an already measured, edge-connected slope at this
+        # slice can account for a flat crown. Its full XY shadow can reach an
+        # unrelated ledge on the same part, even many layers above it.
+        crowns = []
+        if not slope:
+            for low, high, faces, seen in slopes_seen:
+                if low - 0.02 <= z_c <= high + 0.02:
+                    z = tris[faces, :, 2]
+                    here = faces[(z.min(axis=1) <= z_hi) & (z.max(axis=1) >= z_lo)]
+                    if len(here):
+                        crowns.append(seen ^ _shadow(tris[here]).offset(0.1, mf.JoinType.Round))
         for comp in unsupported.decompose():
             if float(comp.area()) < MIN_AREA_MM2:
                 continue
@@ -445,7 +456,7 @@ def check_manufacturability(mm, m, material=None, allowable_step_mm=0.35, assemb
             comp_polys = meas_comp.to_polygons()
             if not comp_polys:
                 continue
-            if not slope and any(z_c >= low - 0.02 and float((meas_comp - seen).area()) <= 0.05 * area for low, seen in slopes_seen):
+            if any(float((meas_comp - crown).area()) <= 0.05 * area for crown in crowns):
                 continue  # the flat part of a slope already measured from where the slope starts
             b = meas_comp.bounds()
             max_depth = _max_projection_depth_mm(comp_polys, b, below_a, below_b)
@@ -495,7 +506,7 @@ def check_manufacturability(mm, m, material=None, allowable_step_mm=0.35, assemb
             }
             regions.append(row)
             if slope:
-                slopes_seen.append((z_c, meas_comp.offset(0.1, mf.JoinType.Round)))
+                slopes_seen.append((z_c, float(tris[z_hi, :, 2].max()), z_hi, meas_comp.offset(0.1, mf.JoinType.Round)))
 
             mat_label = (material or "this material")
             if kind == "partial_support":

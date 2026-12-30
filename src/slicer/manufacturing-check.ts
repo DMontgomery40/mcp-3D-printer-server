@@ -650,6 +650,7 @@ interface FreeAirHairpin {
 interface LayerAnalysisResult {
   regions: ClusteredBridgeRegion[];
   hairpins: FreeAirHairpin[];
+  samplingIncomplete: boolean;
   floatingClusters: {
     layerIndex: number;
     z: number;
@@ -926,6 +927,41 @@ function analyzeLayerAgainstBelow(
   // so separate parts or unrelated small spans never aggregate into a bogus layer-wide failure.
   const qualifying = intervals.filter(iv => iv.len >= 8.0);
   const regions: ClusteredBridgeRegion[] = [];
+  let samplingIncomplete = false;
+  const MAX_REGION_SAMPLES = 2400;
+  const clipSegToBox = (
+    seg: DepositedSeg,
+    minX: number,
+    minY: number,
+    maxX: number,
+    maxY: number,
+  ): { x0: number; y0: number; x1: number; y1: number; len: number; seg: DepositedSeg } | undefined => {
+    const dx = seg.x1 - seg.x0;
+    const dy = seg.y1 - seg.y0;
+    let t0 = 0;
+    let t1 = 1;
+    const clip = (p: number, q: number): boolean => {
+      if (Math.abs(p) < 1e-12) return q >= 0;
+      const r = q / p;
+      if (p < 0) {
+        if (r > t1) return false;
+        if (r > t0) t0 = r;
+      } else {
+        if (r < t0) return false;
+        if (r < t1) t1 = r;
+      }
+      return true;
+    };
+    if (!clip(-dx, seg.x0 - minX) || !clip(dx, maxX - seg.x0) || !clip(-dy, seg.y0 - minY) || !clip(dy, maxY - seg.y0)) {
+      return undefined;
+    }
+    const cx0 = seg.x0 + dx * t0;
+    const cy0 = seg.y0 + dy * t0;
+    const cx1 = seg.x0 + dx * t1;
+    const cy1 = seg.y0 + dy * t1;
+    const clen = Math.hypot(cx1 - cx0, cy1 - cy0);
+    return clen > 1e-6 ? { x0: cx0, y0: cy0, x1: cx1, y1: cy1, len: clen, seg } : undefined;
+  };
   const used = new Uint8Array(qualifying.length);
   for (let i = 0; i < qualifying.length; i++) {
     if (used[i]) continue;
@@ -943,36 +979,94 @@ function analyzeLayerAgainstBelow(
       }
     }
     let maxSpanMm = 0, mouthSpanMm = 0, totalUnsupportedMm = 0, ledgeMm = 0, armMm = 0, steepMm = 0, steepLenMm = 0, longestPathMm = 0;
-    // Sample evenly along the whole region, capped so a large ceiling stays quick.
+    // Sample interior points (always including each clipped unsupported interval's midpoint) within a
+    // bounded per-region sample budget, and report incomplete coverage if the budget is exhausted.
     const regionLen = members.reduce((sum, iv) => sum + iv.len, 0);
-    const spacing = Math.max(0.8, regionLen / 600);
+    // Reserve rounding & odd-midpoint headroom per interval so normal large roofs do not spuriously
+    // trip the sampling cap, while truly massive regions (> MAX_REGION_SAMPLES intervals) report partial coverage.
+    const targetSamples = Math.max(members.length, MAX_REGION_SAMPLES - 2 * members.length);
+    const spacing = Math.max(0.8, regionLen / targetSamples);
+    let sampleIndices: Set<number> | undefined;
+    if (members.length > MAX_REGION_SAMPLES) {
+      samplingIncomplete = true;
+      sampleIndices = new Set<number>();
+      // Always include the longest intervals plus an evenly strided selection across the region.
+      const byLen = members.map((iv, idx) => ({ idx, len: iv.len })).sort((a, b) => b.len - a.len);
+      const topCount = Math.min(256, Math.floor(MAX_REGION_SAMPLES / 4));
+      for (let k = 0; k < topCount && k < byLen.length; k++) sampleIndices.add(byLen[k].idx);
+      const stride = members.length / (MAX_REGION_SAMPLES - sampleIndices.size);
+      for (let k = 0; sampleIndices.size < MAX_REGION_SAMPLES && k < members.length; k++) {
+        sampleIndices.add(Math.min(members.length - 1, Math.floor(k * stride)));
+      }
+    }
+    let regionSamplesUsed = 0;
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (const iv of members) {
+    for (let mi = 0; mi < members.length; mi++) {
+      const iv = members[mi];
       totalUnsupportedMm += iv.len;
       if (iv.len > longestPathMm) longestPathMm = iv.len;
-      let gapMm = 0, ledge = 0, ledgeLen = 0;
-      let next = 0;
+      if (iv.minX < minX) minX = iv.minX;
+      if (iv.minY < minY) minY = iv.minY;
+      if (iv.maxX > maxX) maxX = iv.maxX;
+      if (iv.maxY > maxY) maxY = iv.maxY;
+      if (sampleIndices && !sampleIndices.has(mi)) continue;
+
+      const clipped: Array<{ x0: number; y0: number; x1: number; y1: number; len: number; seg: DepositedSeg }> = [];
+      let clippedLen = 0;
       for (const seg of iv.segs) {
-        const { onBed, band, supportBand } = supportBands(seg);
-        for (; next < seg.len; next += spacing) {
-          if (onBed) continue;
-          const t = next / seg.len;
-          const px = seg.x0 + (seg.x1 - seg.x0) * t;
-          const py = seg.y0 + (seg.y1 - seg.y0) * t;
-          if (px < iv.minX - 0.01 || px > iv.maxX + 0.01 || py < iv.minY - 0.01 || py > iv.maxY + 0.01) continue;
-          const hang = hangAt(px, py, layer.z, below, band, supportBand, seg.halfWidth);
-          // The widest circle that fits in the gap.
-          gapMm = Math.max(gapMm, 2 * hang.reachMm);
-          if (!hang.twoSided && hang.reachMm >= LEDGE_MM) {
-            ledge = Math.max(ledge, hang.reachMm);
-            ledgeLen += spacing;
-          }
-          if (!hang.twoSided && hang.reachMm >= STEEP_LINES * 2 * seg.halfWidth) {
-            steepMm = Math.max(steepMm, hang.reachMm);
-            steepLenMm += spacing;
-          }
+        const c = clipSegToBox(seg, iv.minX - 0.01, iv.minY - 0.01, iv.maxX + 0.01, iv.maxY + 0.01);
+        if (c) {
+          clipped.push(c);
+          clippedLen += c.len;
         }
-        next -= seg.len;
+      }
+      if (!clipped.length || clippedLen <= 1e-6) continue;
+
+      const remainingMembers = sampleIndices ? 1 : (members.length - mi);
+      const remainingBudget = MAX_REGION_SAMPLES - regionSamplesUsed;
+      if (remainingBudget <= 0) {
+        samplingIncomplete = true;
+        continue;
+      }
+      // Keep at least one sample (the midpoint) reserved for each remaining interval in the region.
+      const maxForThis = sampleIndices ? 1 : Math.max(1, remainingBudget - (remainingMembers - 1));
+      const idealCount = Math.max(1, Math.ceil(clippedLen / spacing));
+      // Use an odd count when within budget so the center sample lands on clippedLen / 2.
+      let sampleCount = idealCount <= maxForThis ? idealCount : maxForThis;
+      if (sampleCount % 2 === 0 && sampleCount + 1 <= maxForThis) sampleCount += 1;
+      if (sampleCount < idealCount) {
+        samplingIncomplete = true;
+      }
+      const step = clippedLen / sampleCount;
+
+      let gapMm = 0, ledge = 0, ledgeLen = 0;
+      let segIdx = 0;
+      let segStartArc = 0;
+      for (let k = 0; k < sampleCount; k++) {
+        const targetArc = (k + 0.5) * step;
+        while (segIdx + 1 < clipped.length && segStartArc + clipped[segIdx].len < targetArc) {
+          segStartArc += clipped[segIdx].len;
+          segIdx++;
+        }
+        const c = clipped[segIdx];
+        const seg = c.seg;
+        const { onBed, band, supportBand } = supportBands(seg);
+        regionSamplesUsed++;
+        if (onBed) continue;
+        const localT = c.len > 0 ? Math.min(1, Math.max(0, (targetArc - segStartArc) / c.len)) : 0.5;
+        const px = c.x0 + (c.x1 - c.x0) * localT;
+        const py = c.y0 + (c.y1 - c.y0) * localT;
+        const hang = hangAt(px, py, layer.z, below, band, supportBand, seg.halfWidth);
+        // The widest circle that fits in the gap.
+        gapMm = Math.max(gapMm, 2 * hang.reachMm);
+        if (!hang.twoSided && hang.reachMm >= LEDGE_MM) {
+          ledge = Math.max(ledge, hang.reachMm);
+          ledgeLen += step;
+        }
+        if (!hang.twoSided && hang.reachMm >= STEEP_LINES * 2 * seg.halfWidth) {
+          steepMm = Math.max(steepMm, hang.reachMm);
+          steepLenMm += step;
+        }
       }
       // Across a real opening a straight strand spans its own length, which is
       // longer than the opening when it crosses at an angle or lengthwise.
@@ -987,10 +1081,6 @@ function analyzeLayerAgainstBelow(
       if (iv.role === "overhang_wall" || iv.role === "outer_wall" || iv.role === "inner_wall" || !iv.startAnchored || !iv.endAnchored) {
         mouthSpanMm = Math.max(mouthSpanMm, spanMm, ledgeLen);
       }
-      if (iv.minX < minX) minX = iv.minX;
-      if (iv.minY < minY) minY = iv.minY;
-      if (iv.maxX > maxX) maxX = iv.maxX;
-      if (iv.maxY > maxY) maxY = iv.maxY;
     }
     regions.push({
       layerIndex: layer.layerIndex,
@@ -1089,7 +1179,7 @@ function analyzeLayerAgainstBelow(
     }
   }
 
-  return { regions, hairpins, floatingClusters };
+  return { regions, hairpins, floatingClusters, samplingIncomplete };
 }
 
 export interface AnalyzeGcodeOptions {
@@ -1161,7 +1251,7 @@ export function analyzeSlicedGcode(gcode: string, options: AnalyzeGcodeOptions =
     "bridge_speed","enable_support","thick_bridges","spiral_mode","spiral_vase",
     "filament_bridge_speed","override_process_overhang_speed","nozzle_temperature",
     "curr_bed_type","bed_temperature","textured_plate_temp","hot_plate_temp",
-    "cool_plate_temp","eng_plate_temp","supertack_plate_temp",
+    "cool_plate_temp","eng_plate_temp","supertack_plate_temp","effect_plate_temp",
     "filament_diameter_map","multi_nozzle_diameter_mode",
   ]);
   const meta = (key: string): unknown => project[key] ?? emitted[key] ?? headerMeta[key];
@@ -1348,13 +1438,17 @@ export function analyzeSlicedGcode(gcode: string, options: AnalyzeGcodeOptions =
         coverage = "partial";
         coverageReason = coverageReason ?? "Underlying layer support map was incomplete or evicted.";
       } else {
-        const { regions, hairpins, floatingClusters } = analyzeLayerAgainstBelow(
+        const { regions, hairpins, floatingClusters, samplingIncomplete } = analyzeLayerAgainstBelow(
           slab,
           below,
           modelZBandMm,
           supportZBandMm,
           supportMarginForTool,
         );
+        if (samplingIncomplete) {
+          coverage = "partial";
+          coverageReason = coverageReason ?? "Unsupported region sampling budget exceeded.";
+        }
         for (const r of regions) allBridgeRegions.push(r);
         for (const h of hairpins) allHairpins.push(h);
         for (const fc of floatingClusters) allFloatingClusters.push(fc);

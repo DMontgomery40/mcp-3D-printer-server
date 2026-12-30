@@ -235,14 +235,20 @@ def _stands_on_piece(V, F, label, piece_area, main):
     _, roundness = _hull_shape(plate[:, :2])
     if roundness < 0.8 or size[2] > 0.25 * min(size[0], size[1]):
         return None
-    top, lo, hi = plate[:, 2].max(), plate[:, :2].min(0), plate[:, :2].max(0)
+    from shapely import MultiPoint
+    top = plate[:, 2].max()
+    footprint = MultiPoint(plate[:, :2]).convex_hull
+    # Allow a small reconstruction gap, not an arbitrary object elsewhere in the scan.
+    tolerance = min(3., max(1., 0.2 * size[2]))
     for k in np.argsort(-piece_area):
         if k == main or piece_area[k] < 0.02 * piece_area[main]:
             continue
         piece = V[label == k]
-        middle = (piece[:, :2].min(0) + piece[:, :2].max(0)) / 2
-        height = np.ptp(piece[:, 2])
-        if height > max(5.0, size[2]) and piece[:, 2].min() > top - max(3.0, 0.5 * size[2]) and (middle > lo).all() and (middle < hi).all():
+        bottom = piece[:, 2].min()
+        if abs(bottom - top) > tolerance or np.ptp(piece[:, 2]) <= max(5.0, size[2]):
+            continue
+        foot = MultiPoint(piece[piece[:, 2] <= bottom + tolerance, :2]).convex_hull
+        if footprint.covers(foot.centroid) and footprint.intersection(foot).area >= 0.5 * foot.area:
             return int(k)
     return None
 
@@ -321,7 +327,7 @@ def measure_scan(scan, picture="scan-measure.png", support=True, levels=10):
     profile = []
     framed = trimesh.Trimesh(P, Fk, process=False)
     for h in np.linspace(0, size[2], levels + 2)[1:-1]:
-        section = framed.section(plane_origin=[0, 0, h], plane_normal=[0, 0, 1])
+        section = framed.section(plane_origin=[0, 0, h - cut], plane_normal=[0, 0, 1])
         if section is not None and len(section.vertices) > 1:
             xy = np.asarray(section.vertices)[:, :2]
             profile.append({"z_mm": round(float(h), 1), "length_mm": round(float(np.ptp(xy[:, 0])), 1),

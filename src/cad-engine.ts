@@ -1124,7 +1124,7 @@ export class CadEngine {
           if (bodiesInfo && typeof bodiesInfo === "object") {
             if (Array.isArray(bodiesInfo.below_bed) && bodiesInfo.below_bed.length > 0)
               bodyBlocking.push(`Part extends below the print plate (Z = 0); move it up onto the bed.`);
-            if (Array.isArray(bodiesInfo.above_bed) && bodiesInfo.above_bed.some((r) => !("rests_on" in r)))
+            if (Array.isArray(bodiesInfo.above_bed) && bodiesInfo.above_bed.some((r) => !r.rests_on))
               bodyBlocking.push(`A solid starts floating above the print plate with no underlying support; ground or support it.`);
             if (Array.isArray(bodiesInfo.severed) && bodiesInfo.severed.length > 0)
               bodyBlocking.push(`A labelled body split into disconnected solids; join or label each solid separately.`);
@@ -1143,6 +1143,7 @@ export class CadEngine {
           const result = {
             ...checked,
             ...project,
+            ...(bodyBlocking.length ? { ready: false } : {}),
             // Beside the image paths, where the next step is decided.
             next: refused
               ? `Not selected as final, so it is not yet the model. To make it final: ${refused.slice(0, 3).join(" ")}${refused.length > 3 ? ` (and ${refused.length - 3} more in final_refused)` : ""} Then run again with final: true. Read renders.perspective and renders.use first.`

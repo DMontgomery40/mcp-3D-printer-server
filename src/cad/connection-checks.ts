@@ -1,5 +1,4 @@
-import {nominalGradeMaxC} from "./magnets.js";
-import {arrayPairMatrix,axialPull,coupling,minimizeBilinear,type ArrayPairMatrix,type Coupling,type FieldResult} from "./coupling.js";
+import {arrayPairMatrix,axialPull,couplingField,couplingTemperatureIssue,minimizeBilinear,type ArrayPairMatrix,type Coupling,type FieldResult} from "./coupling.js";
 
 type Finding={requirement:string;status:string;says:string;unverified_capacity?:boolean;fix?:string};
 type Assembly={name:string;between:[string,string];by:string;postprocess_note?:string};
@@ -74,7 +73,7 @@ function shiftedLayout(q:Coupling,deltaGap:number):Coupling{
   return {...q,gap_mm:Math.max(0,q.gap_mm+deltaGap),moving};
 }
 
-function playLayouts(row:Magnetic,q:Coupling,nominal:ReturnType<typeof coupling>){
+function playLayouts(row:Magnetic,q:Coupling,nominal:ReturnType<typeof couplingField>){
   const hasPerSeatPlay=row.seats.length===2*q.fixed.length&&row.seats.some(s=>(s.axial_play_mm??0)>1e-4);
   if(hasPerSeatPlay){
     const movingBase=q.moving??q.fixed.map(s=>({...s,z_mm:(s.z_mm??0)+q.gap_mm,pole:(s.pole==="N"?"S":"N") as "N"|"S"}));
@@ -86,15 +85,15 @@ function playLayouts(row:Magnetic,q:Coupling,nominal:ReturnType<typeof coupling>
       moving:movingBase.map((s,i)=>({...s,z_mm:(s.z_mm??q.gap_mm)-((row.seats[2*i+1].axial_play_mm??0)-(row.seats[2*i+1].away_mm??0))}))};
     const gaps=row.gap_limits_mm??[q.gap_mm,q.gap_mm];
     return [
-      {gap:gaps[0],layout:close,field:coupling(close)},
+      {gap:gaps[0],layout:close,field:couplingField(close)},
       {gap:q.gap_mm,layout:q,field:nominal},
-      {gap:gaps[1],layout:wide,field:coupling(wide)},
+      {gap:gaps[1],layout:wide,field:couplingField(wide)},
     ];
   }
   const gaps=row.gap_limits_mm??[q.gap_mm,q.gap_mm];
   return [...new Set([gaps[0],q.gap_mm,gaps[1]])].map(gap=>{
     const ly=Math.abs(gap-q.gap_mm)<1e-9?q:shiftedLayout(q,gap-q.gap_mm);
-    return {gap,layout:ly,field:ly===q?nominal:coupling(ly)};
+    return {gap,layout:ly,field:ly===q?nominal:couplingField(ly)};
   });
 }
 
@@ -109,7 +108,7 @@ function evaluateConnection(row:Magnetic,companionKinds:string[]=[]) {
       }
     : row.layout;
   const q:Coupling=row.service_c===undefined?base:{...base,service_c:row.service_c};
-  const c=coupling(q);
+  const c=couplingField(q);
   const gaps=row.gap_limits_mm??[q.gap_mm,q.gap_mm];
   const endpoints=playLayouts(row,q,c);
   const safety=row.factor??1;
@@ -392,15 +391,8 @@ function evaluateConnection(row:Magnetic,companionKinds:string[]=[]) {
   if(row.service_c!==undefined&&q.br_t===undefined&&row.service_c>30)
     notes.push("The weak end includes the reversible loss at temperature. Permanent loss needs the supplier curve for this shape.");
   if(!row.gap_limits_mm)notes.push("Nominal separation from use(). Include adhesive thickness and compare the largest and smallest seating gaps before committing.");
-  if(row.service_c!==undefined&&row.rated_c!==undefined&&row.service_c>row.rated_c)issues.push("Service exceeds the stated magnet temperature limit.");
-  if(row.service_c!==undefined&&row.rated_c===undefined){
-    // Unnamed stock gets the lowest usual limit. A low supplied remanence is not neodymium.
-    const ceiling=Math.min(...[...q.fixed,...(q.moving??[])].flatMap(s=>{
-      const br=s.br_t??(s.grade?undefined:q.br_t);
-      return br!==undefined&&!s.grade&&br<1?[]:[nominalGradeMaxC(s.grade??(s.br_t===undefined?q.grade:undefined))];
-    }));
-    if(row.service_c>ceiling)issues.push("Service at "+n(row.service_c)+" °C exceeds the usual "+ceiling+" °C limit for "+(q.grade||q.fixed.some(s=>s.grade)?"this magnet grade":"unnamed neodymium stock")+". Use a higher-temperature grade or give the supplier's rating.");
-  }
+  const temperature=couplingTemperatureIssue({...q,rated_c:row.rated_c});
+  if(temperature)issues.push(temperature);
   if(row.grade_basis==="sensitivity")
     notes.push("Illustrative grade "+(row.illustrative_grade??"cited")+" treated as sensitivity only; full assumed NdFeB range ("+n(weak)+"–"+n(strong)+" N) preserved because actual stock grade is unconfirmed.");
   else if(c.assumption==="assumed-NdFeB-range")

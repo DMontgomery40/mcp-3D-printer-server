@@ -205,7 +205,7 @@ export function beam(q: PrintedLoad & Stock & { core?: Stock & { thickness_mm: n
     const load=q.force_n??(three?q.travel_limit_mm!/(L**3/(48*D)+L/(4*K)):tip?.force_n);
     const bendStrain=three?(load===undefined?undefined:load*L*t/(8*D)):tip?.root_strain;
     const travel=three?(load===undefined?undefined:load*(L**3/(48*D)+L/(4*K))):tip?.travel_mm;
-    return {K,
+    return {K,D,skinE:s,coreE:c,
       peak:load===undefined||value.max_shear_strain===undefined?undefined:value.max_shear_strain*load/(three?2:1),
       bendStrain,
       exceedsThree:three&&travel!==undefined&&travel>.05*L};
@@ -218,12 +218,19 @@ export function beam(q: PrintedLoad & Stock & { core?: Stock & { thickness_mm: n
       evidence:[face,core]};
   const kga=layerCases.map(c=>c.K);
   const maxLayerShear=Math.max(...layerCases.map(c=>c.peak!));
-  const result=printedBeam(q,equivalent,[Math.min(...kga),Math.max(...kga)]);
-  const stress=(s:number,c:number)=>q.force_n!*L*(q.fixture==="three_point" ? .25 : 1)*t*s/(2*inertia(q)*bending(s,c));
-  const stresses="outer_strain" in result?pairs.map(([s,c])=>stress(s,c)):[];
+  const result=printedBeam(q,equivalent,{skin:face,core,shear:[Math.min(...kga),Math.max(...kga)]});
+  // Mixed stiffness cases can govern even when the soft/soft and stiff/stiff
+  // travel endpoints do not. Strain varies linearly through the bonded stack.
+  // Match the reported small-motion strain when present. A split through
+  // identical stock must not change the lever arm at a strength threshold.
+  const strain=(r:typeof layerCases[number])=>"outer_strain" in result?
+    q.force_n!*L*t/((q.fixture==="three_point"?8:2)*r.D):r.bendStrain!;
+  const stresses=layerCases.map(r=>strain(r)*r.skinE);
+  const coreStresses=layerCases.map(r=>strain(r)*fraction*r.coreE);
   return {...result,evidence:[face,core],max_layer_shear_strain:maxLayerShear,core_thickness_mm:q.core.thickness_mm,core_inertia_fraction:w,
-    ...(stresses.length?{nominal_skin_stress_mpa:stress(face.modulus_mpa,core.modulus_mpa),
-      nominal_skin_stress_range_mpa:[Math.min(...stresses),Math.max(...stresses)]}:{}),
+    ...(result.status==="estimate"?{
+      nominal_skin_stress_range_mpa:[Math.min(...stresses),Math.max(...stresses)],
+      core_stress_range_mpa:[Math.min(...coreStresses),Math.max(...coreStresses)]}:{}),
     interface:"Symmetric skins. Ideal bond. Shear scenarios omit interface slip, separation and thermal curvature. No bond rating."};
 }
 

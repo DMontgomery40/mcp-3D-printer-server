@@ -53,7 +53,7 @@ export function compareControls(cfg:Record<string,unknown>,prusa:boolean,plate:n
       else if(type!==req.support_type)say("support_type",req.support_type,type);
     }
     const a=numeric(req.support_threshold_angle),v=numeric(cfg[angle]);
-    if(a!==undefined&&a!==0&&!String(type).includes("manual")){
+    if(a!==undefined&&!String(type).includes("manual")){
       if(v===undefined)missing(angle);
       else if(a!==v)say(angle,a+"°",v+"°");
     }

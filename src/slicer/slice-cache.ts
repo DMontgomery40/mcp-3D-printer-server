@@ -294,20 +294,42 @@ async function keyOf(run: SlicerRun): Promise<{ key: string; scope: "local" | "s
     }
     return named;
   };
+  const FILE_LIST_OPTIONS = new Set(["--load-settings", "--load-filaments"]);
+  const FILE_VALUE_OPTIONS = new Set([
+    "--load-custom-gcodes", "--load", "--load-config", "--datadir",
+    "--outputdir", "--output", "-o", "-j", "-l",
+    "--export-3mf", "--export-slicedata", "--export-settings",
+  ]);
+  const BOOLEAN_FLAGS = new Set([
+    "--allow-newer-file", "--uptodate", "--ensure-on-bed", "--enable-timelapse",
+    "--allow-mix-temp", "--min-save", "--skip-modified-gcodes", "--load-defaultfila",
+    "--dont-arrange", "--external-perimeters-first", "--no-external-perimeters-first",
+    "--ironing", "--no-ironing", "--support-material", "--no-support-material",
+    "--export-gcode", "-g", "-v",
+  ]);
   const resolvedArgs = await Promise.all(run.args.map(async (arg, index) => {
+    const option = run.args[index - 1];
     // Studio's export name is relative to its output directory, unlike
     // --output. Both names are destinations. Never discard an input path.
-    if(run.args[index-1]==="--export-3mf"&&path.basename(arg)===arg&&/\.3mf$/i.test(arg)){
+    if(option==="--export-3mf"&&path.basename(arg)===arg&&/\.3mf$/i.test(arg)){
       const dir=run.args.indexOf("--outputdir");
       if(dir>=0&&run.args[dir+1]){
         const out=outputs.indexOf(path.resolve(run.args[dir+1],arg));
         if(out>=0)return "<output "+out+">";
       }
     }
-    const pieces = ["--load-settings", "--load-filaments"].includes(run.args[index - 1]) ? arg.split(";") : [arg];
-    const parts = await Promise.all(pieces.map(piece => part(piece)));
-    if (parts.some(value => value === undefined)) return undefined;
-    return parts.join(";");
+    if (!arg || arg.startsWith("-")) return arg;
+    if (FILE_LIST_OPTIONS.has(option)) {
+      const parts = await Promise.all(arg.split(";").map(piece => part(piece)));
+      if (parts.some(value => value === undefined)) return undefined;
+      return parts.join(";");
+    }
+    // Only hash known file-valued option arguments or positional inputs (not scalar flag values like --slice 1).
+    const isFileArg = FILE_VALUE_OPTIONS.has(option) ||
+      (!option && arg !== "slice") ||
+      (option !== undefined && (!option.startsWith("-") || BOOLEAN_FLAGS.has(option)));
+    if (!isFileArg) return arg;
+    return part(arg);
   }));
   if (resolvedArgs.some(value => value === undefined)) return undefined;
   const args = resolvedArgs as string[];

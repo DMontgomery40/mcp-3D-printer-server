@@ -7,7 +7,7 @@ Concept: A two-body box prints open with the box and lid side by side. The commo
 What makes this good: Drawing the closed geometry and rotating about one hinge axis makes it possible to compare the installed gaps with the printable layout.
 """
 from build123d import *
-from math import sqrt
+from math import ceil, sqrt
 
 P = {
     "length": 60.0,       # along the hinge (Y), outside
@@ -59,8 +59,11 @@ def build():
     W, hb, hl, t, gap, d = P["width"], P["box_h"], P["lid_h"], P["wall"], P["gap"], P["hinge_off"]
     za = (hb + hl) / 2                                 # pin height: half the closed height, so the opened lid lands on the bed
     lo = za - d - P["knuckle_r"] * sqrt(2)             # lowest wall point a knuckle web may reach and still rise at 45 degrees
-    if 2 * za - lo < hb + 2:                           # the lid's own web would hang below its rim, inside the box's back wall
-        raise ValueError(f"A {hb:g} mm box needs lid_h of at least {hb + 4 - 2 * (d + P['knuckle_r'] * sqrt(2)):.1f} mm, so the lid's knuckle meets the lid and not the box wall.")
+    if lo < 0 or 2 * za - lo < hb + 2:
+        # Both webs must clear the bed when open and the lid web must clear the back wall when closed.
+        reach = d + P["knuckle_r"] * sqrt(2)
+        minimum = ceil(10 * max(2 * reach - hb, hb + 4 - 2 * reach)) / 10
+        raise ValueError(f"A {hb:g} mm box needs lid_h of at least {minimum:.1f} mm to keep the knuckles above the bed and clear of the box wall.")
     at_box = Pos(-(d + W / 2), 0, 0)                   # the pin axis is the Y axis at height za; the box sits on its -X side
     swing_open = Pos(0, 0, za) * Rot(0, 180, 0) * Pos(0, 0, -za)
 

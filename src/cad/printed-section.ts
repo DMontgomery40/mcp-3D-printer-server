@@ -278,7 +278,8 @@ export function measuredBeam(q:PrintedLoad,c:MeasuredSection) {
       ...(!shear || note.length || (lo<=target&&target<hi)?{optional_test:"section"}:{})}})};
 }
 
-export function printedBeam<T extends SectionData>(q:PrintedLoad,stock:T,layerShear?:Range){
+export function printedBeam<T extends SectionData>(q:PrintedLoad,stock:T,layers?:{skin:SectionData;core:SectionData;shear:Range}){
+  const layerShear=layers?.shear;
   const {width_mm:b,thickness_mm:h,span_mm:L,force_n:F,travel_limit_mm:limit,fixture="cantilever"}=q;
   const p=q.printed??{infill_percent:100};
   const {printed,nominal,hollow,linear,solid}=construction(p,q.axis,b,h);
@@ -289,13 +290,15 @@ export function printedBeam<T extends SectionData>(q:PrintedLoad,stock:T,layerSh
   const sparseRefWarning=q.printed && q.printed.infill_percent<100 && sparseRefMatch && Number(sparseRefMatch[1])<100
     ? [`reference modulus is from an already-infilled specimen (${sparseRefMatch[1]}% infill); applying sparse infill scaling double-counts porosity — supply a 100% dense control`]
     : [];
-  const damp=(stock.room_humidity??stock.evidence?.room_humidity)==="not_measured";
+  const damp=(layers?[layers.skin,layers.core]:[stock]).some(s=>(s.room_humidity??s.evidence?.room_humidity)==="not_measured");
+  const humidity="No damp test for this nylon. Published nylons lose up to "+DAMP_NYLON+"x of their dried stiffness when damp. Keep the part dry in service, or test one at room humidity.";
   const review=[...conditions(q,p.dense_control),...conditions(q,p.shear),
     ...conditions(q,p.measured_core).map(item=>"measured core "+item),...sparseRefWarning];
   const point=stock.low===stock.high;
   const one=stock.evidence?.basis==="family"&&stock.evidence.coverage!=="multiple_formulations";
   const short=L<16*h;
   const basic={width_mm:b,thickness_mm:h,span_mm:L,fixture,printed,evidence:[stock],
+    ...(damp&&(F===undefined||limit===undefined)?{humidity}:{}),
     ...(F!==undefined?{force_n:F}:{}),...(review.length?{condition_review:review}:{}),
     ...([p.dense_control,p.shear,p.measured_core].some(c=>c&&(!c.exposure||!c.treatment||!q.exposure||!q.treatment))?
        {assumption:"Unspecified exposure and heat treatment default to indoor and as printed."}:{}),
@@ -387,7 +390,9 @@ export function printedBeam<T extends SectionData>(q:PrintedLoad,stock:T,layerSh
   // rotation, where the load's lever arm shortens.
   function rootStress(){
     const at=(r:NonNullable<ReturnType<typeof solve>>,E:number)=>r.root_strain*E;
-    const range=[at(soft!,stock.low),at(stiff!,stock.high)].sort((x,y)=>x-y) as Range;
+    // The equivalent modulus gives EI, but the outer fibre is made of the skin.
+    const skin=layers?.skin??stock;
+    const range=[at(soft!,skin.low),at(stiff!,skin.high)].sort((x,y)=>x-y) as Range;
     return {nominal_skin_stress_mpa:range[1],nominal_skin_stress_range_mpa:range};
   }
   if(F===undefined)return {...common,travel_mm:[limit,limit],force_at_travel_n:forces,
@@ -402,7 +407,7 @@ export function printedBeam<T extends SectionData>(q:PrintedLoad,stock:T,layerSh
       lo>limit?(!warning&&!finite?"exceeds_inputs":"exceeds_scenarios"):open?"depends_on_inputs":
       damp&&hi!==null&&hi<=limit&&hi*DAMP_NYLON>limit?"check_conditions":
       hi!==null&&hi<=limit?(!warning&&!finite?"within_inputs":"within_scenarios"):"depends_on_inputs",
-    ...(damp&&lo<=limit?{humidity:"No damp test for this nylon. Published nylons lose up to "+DAMP_NYLON+"x of their dried stiffness when damp. Keep the part dry in service, or test one at room humidity."}:{}),
+    ...(damp?{humidity}:{}),
     ...(warning||finite||hi===null||hi>=.8*limit?{optional_test:layerShear?"engineering":solid&&!three?"bend":"section",
       reason:"A measured bending response on this exact section could change the choice."}:{}),
     ...(solid&&!three&&!kga&&!finite?{required_ei_n_mm2:unit/limit,
@@ -413,7 +418,7 @@ export function printedBeam<T extends SectionData>(q:PrintedLoad,stock:T,layerSh
   const shearTravel=[stiff.shear_mm,soft.shear_mm].sort((x,y)=>x-y);
   const bendTravel=[stiff.travel_mm-stiff.shear_mm,soft.travel_mm-soft.shear_mm].sort((x,y)=>x-y);
   return {...common,...(!finite?{bending_only_mm:unit/D,outer_strain:moment*a.far/D,
-      nominal_skin_stress_mpa:moment*a.far/nominal.i,
+      nominal_skin_stress_mpa:moment*a.far/D*(layers?.skin.modulus_mpa??stock.modulus_mpa),
       ...(!point?{outer_strain_range:scale(invert(a.rigidity),moment*a.far),
         nominal_skin_stress_range_mpa:[moment*a.far/nominal.i,moment*a.far/nominal.i]}:{})}:{}),
     components:[stiff,soft].map(r=>({travel_mm:r.travel_mm,bending_mm:r.travel_mm-r.shear_mm,shear_mm:r.shear_mm})),

@@ -480,10 +480,12 @@ const BAMBU_MODEL_PRESETS: Record<string, (nozzle: string) => string> = {
 // Models whose bundled machine presets the Bambu-compatible CLI slicing path
 // can target. The installed slicer must still contain the exact
 // "<model> <nozzle> nozzle" preset; a missing preset stops the slice.
-const SLICE_BAMBU_MODELS = ["p1s", "p1p", "p2s", "x1c", "x1e", "a1", "a1mini", "h2d", "h2s", "h2c", "h3c"] as const;
+const SLICE_BAMBU_MODELS = ["p1s", "p1p", "p2s", "x1c", "x1e", "x2d", "a1", "a1mini", "h2d", "h2dpro", "h2s", "h2c", "h3c"] as const;
 const SLICE_BAMBU_MODEL_PRESETS: Record<string, (nozzle: string) => string> = {
   ...BAMBU_MODEL_PRESETS,
   p2s: (n) => `Bambu Lab P2S ${n} nozzle`,
+  x2d: (n) => `Bambu Lab X2D ${n} nozzle`,
+  h2dpro: (n) => `Bambu Lab H2D Pro ${n} nozzle`,
   h2s: (n) => `Bambu Lab H2S ${n} nozzle`,
   h2c: (n) => `Bambu Lab H2C ${n} nozzle`,
 };

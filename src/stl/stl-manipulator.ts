@@ -35,7 +35,7 @@ import { EventEmitter } from 'events';
 import * as crypto from 'crypto';
 import { detectProfilesRoot } from '../slicer/profile-flatten.js';
 import { listModelPlates } from '../counterpart/model-plates.js';
-import { definedPlates, fitPlatesToBed } from '../slicer/prime-tower-placement.js';
+import { definedPlates, fitPlatesToBed, occupiedPlates } from '../slicer/prime-tower-placement.js';
 import { flattenOrcaFilament, flattenOrcaProcess } from '../slicer/filament-profiles.js';
 import { mergeProcessKeys } from '../slicer/print-quality.js';
 import {
@@ -1362,7 +1362,7 @@ export class STLManipulator extends EventEmitter {
       const outputFileName = path.basename(stlFilePath, '.stl') + '.gcode';
       let outputFilePath = this.operationOutputPath(operationId, outputFileName);
       let args: string[] = [];
-      let bambuExport: { producedPath: string; finalPath: string } | undefined;
+      let bambuExport: { producedPath: string; finalPath: string; expectedOccupied?: number[] } | undefined;
 
       if (progressCallback) progressCallback(0, `Starting slicing with ${slicerType}...`);
 
@@ -1415,12 +1415,16 @@ export class STLManipulator extends EventEmitter {
           const inputPath = cliInput.meshTransformed
             ? await this.transformMeshForCli(stlFilePath, options, bambuOutputDir)
             : is3mf ? await sanitizePartialStudio3mf(placedPath, bambuOutputDir) : stlFilePath;
+          const expectedOccupied = !options.slicePlate && keepsPlateLayout(options, cliInput) && !options.skipObjects
+            ? await occupiedPlates(placedPath)
+            : undefined;
           args = [...buildBambuCliArgs(bundle, bambuOutputDir, exportName, options, cliInput), inputPath];
           bambuExport = {
             producedPath: path.join(bambuOutputDir, exportName),
             // One folder per operation: concurrent slices of same-named inputs
             // must never replace each other's result before it is printed.
             finalPath: this.operationOutputPath(operationId, exportName),
+            expectedOccupied,
           };
           outputFilePath = bambuExport.finalPath;
         } catch (error) {
@@ -1570,7 +1574,7 @@ export class STLManipulator extends EventEmitter {
             throw new Error(`Slicer exited successfully but did not write ${bambuExport.producedPath}.`);
           }
           await normalize3mfMetadata(bambuExport.producedPath);
-          await assertSlicedProjectOutput(bambuExport.producedPath, bambuOptions?.slicePlate);
+          await assertSlicedProjectOutput(bambuExport.producedPath, bambuOptions?.slicePlate, bambuExport.expectedOccupied);
           const explicitPerSlot = Boolean(bambuOptions?.loadFilaments && bambuOptions.loadFilaments.split(';').map(s => s.trim()).filter(Boolean).length > 1);
           await assertSlicedMaterialsMatchProject(bambuOptions?.originalFilamentProject ?? stlFilePath, bambuExport.producedPath, bambuOptions?.slicePlate, explicitPerSlot);
           // An older Studio can ignore a rack argument and still exit successfully.

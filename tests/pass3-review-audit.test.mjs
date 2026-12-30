@@ -100,10 +100,12 @@ test("a project written for one bed has its plates moved to the bed it is sliced
   assert.deepEqual(await places(await tower.fitPlatesToBed(file, area(350, 320), dir)), [[165, 150], [585, 150]]);
   assert.deepEqual(await places(await tower.fitPlatesToBed(file, area(180, 180), dir)), [[80, 80], [296, 80]]);
   assert.equal(await tower.fitPlatesToBed(file, area(256, 256), dir), file, "already on this bed");
-  // Studio moves the plates of a project that names its own printer.
+  // A Studio project saved with its own printable_area stays untouched on that same bed, and moves onto a different
+  // target bed's plate grid when sliced for another printer (Studio CLI --arrange 0 does not relocate plate 2 on its own).
   const own = path.join(dir, "own.3mf");
   await project(own, { plates: 2, at: 118, settings: { printable_area: area(256, 256) } });
-  assert.equal(await tower.fitPlatesToBed(own, area(350, 320), dir), own);
+  assert.equal(await tower.fitPlatesToBed(own, area(256, 256), dir), own, "same declared bed stays untouched");
+  assert.deepEqual(await places(await tower.fitPlatesToBed(own, area(350, 320), dir)), [[165, 150], [585, 150]]);
 });
 
 test("a listed preset keeps its per-nozzle values when its own settings come back", async (t) => {

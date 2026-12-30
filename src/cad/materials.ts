@@ -528,13 +528,10 @@ function passStock(request:StockRequest,supplied?:Inventory,allRuns=false) {
 const DAMP_NYLON_STRENGTH=2.8;
 // A beam that meets its travel limit can still snap. Compare the root stress
 // with published bending strength for the same grade and direction.
-function withStrength(q:NonNullable<Request["beam"]>,out:ReturnType<typeof beam>){
-  if(!("nominal_skin_stress_mpa" in out)||typeof out.nominal_skin_stress_mpa!=="number"||q.core)return out;
-  const range="nominal_skin_stress_range_mpa" in out?out.nominal_skin_stress_range_mpa as [number,number]|undefined:undefined;
-  const demand=Math.max(out.nominal_skin_stress_mpa,...(range??[]));
+function bendingStrength(q:Pick<NonNullable<Request["beam"]>,"grade"|"axis"|"family"|"exposure"|"treatment">,demand:number,core=false){
   const known=planning(q.grade,q.axis,catalog(),q.family,q.exposure,"flexural_strength_mpa",q.treatment);
-  if(!known.range)return {...out,strength:{status:"unknown" as const,root_stress_mpa:demand,
-    reason:"No published bending strength for this grade and direction. Travel alone does not show that it holds."}};
+  if(!known.range)return {status:"unknown" as const,root_stress_mpa:demand,
+    reason:"No published bending strength for this "+(core?"core ":"")+"grade and direction. Travel alone does not show that it holds."};
   // Dried nylon overstates what a part at room humidity holds. The published
   // dry and wet pairs for PA6-CF20 and PA6-GF25 fall to about a third.
   const dried="room_humidity" in known&&known.room_humidity==="not_measured";
@@ -543,11 +540,21 @@ function withStrength(q:NonNullable<Request["beam"]>,out:ReturnType<typeof beam>
   const strength={status,root_stress_mpa:demand,published_mpa:known.range,basis:known.basis,
     ...(dried?{damp_low_mpa:low}:{}),
     limits:"Short-term test strength, not an allowable. Notches, layer defects, fatigue and long-held load all lower it."};
-  if(status==="below_published")return {...out,strength};
-  const reason="Root bending stress "+demand.toFixed(1)+" MPa reaches the "+(dried?"damp-to-dry ":"published ")+low+"–"+high+" MPa bending strength. The part can break before it meets the travel limit.";
+  const reason=status==="below_published"?undefined:(core?"Core bending stress at the root ":"Root bending stress ")+demand.toFixed(1)+" MPa reaches the "+(dried?"damp-to-dry ":"published ")+low+"–"+high+" MPa bending strength. The part can break before it meets the travel limit.";
+  return {...strength,reason};
+}
+
+function withStrength(q:NonNullable<Request["beam"]>,out:ReturnType<typeof beam>){
+  if(!("nominal_skin_stress_mpa" in out)||typeof out.nominal_skin_stress_mpa!=="number")return out;
+  const range="nominal_skin_stress_range_mpa" in out?out.nominal_skin_stress_range_mpa:undefined;
+  const strength=bendingStrength(q,Math.max(out.nominal_skin_stress_mpa,...(range??[])));
+  const core=q.core;
+  const core_strength=core && "core_stress_range_mpa" in out && out.core_stress_range_mpa ?
+    bendingStrength({...core,exposure:core.exposure??q.exposure,treatment:core.treatment??q.treatment},out.core_stress_range_mpa[1],true):undefined;
+  const reason=[strength,core_strength].filter(s=>s?.status!=="unknown").map(s=>s?.reason).filter(Boolean).join(" ");
   const comparison="comparison" in out?out.comparison as {relation:string}|undefined:undefined;
-  return {...out,strength:{...strength,reason},
-    ...(comparison?{comparison:{...comparison,relation:/^exceeds/.test(comparison.relation)?comparison.relation:"check_conditions",reason}}:{})};
+  return {...out,strength,...(core_strength?{core_strength}:{}),
+    ...(comparison&&reason?{comparison:{...comparison,relation:/^exceeds/.test(comparison.relation)?comparison.relation:"check_conditions",reason}}:{})};
 }
 
 function loadedBeam(q:NonNullable<Request["beam"]>){
@@ -604,7 +611,11 @@ function answerLimits(result:Record<string,unknown>){
   const limits:string[]=[];
   const asRecord=(v:unknown)=>v && typeof v==="object" ? v as Record<string,unknown> : {};
   const strength=asRecord(result.strength);
-  if(typeof strength.reason==="string"&&strength.status!=="unknown")limits.push(strength.reason);
+  if(typeof strength.reason==="string")limits.push(strength.reason);
+  const core=asRecord(result.core_strength);
+  if(typeof core.reason==="string")limits.push(core.reason);
+  const humidity=asRecord(result.comparison).humidity??result.humidity;
+  if(typeof humidity==="string")limits.push(humidity);
   const comparison=asRecord(result.comparison).relation;
   if(comparison==="exceeds_inputs" || comparison==="exceeds_scenarios")
     limits.push("Predicted displacement exceeds the supplied limit.");
@@ -656,7 +667,6 @@ function answerLimits(result:Record<string,unknown>){
   }
   if(result.status==="magnet"){
     const demand=asRecord(result.demand).result;
-    if(result.outside_temperature_rating)limits.push("Service exceeds the supplied temperature rating. No usable holding force is established.");
     if(demand==="shortfall")limits.push("The magnetic joint falls short of the specified load.");
     if(demand==="needs-friction")limits.push("Slip remains unresolved without the mating surfaces’ friction.");
   }

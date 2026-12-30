@@ -24,7 +24,7 @@
  * fail loud rather than producing dangerous gcode for hardware we don't own.
  */
 
-import { chooseClearPrimeTowerPosition, type PlateRect } from "./prime-tower-placement.js";
+import { chooseClearPrimeTowerPosition, isTowerPositionReachable, type PlateRect } from "./prime-tower-placement.js";
 import { FilamentSlotsError } from "../refusal.js";
 import fs from "node:fs/promises";
 import { existsSync, realpathSync } from "node:fs";
@@ -176,7 +176,9 @@ async function buildNameIndex(
     ...kinds.map(sub => path.join(profilesRoot, vendor, sub)),
     ...userProfileRoots.flatMap(root => kinds.filter(sub => sub !== "machine").map(sub => path.join(root, sub))),
   ];
-  const filePaths = directories.flatMap(dir => profileJsonFiles(dir));
+  const filePaths = directories.flatMap(dir => {
+    try { return profileJsonFiles(dir); } catch { return []; }
+  });
   const CHUNK_SIZE = 64;
   for (let start = 0; start < filePaths.length; start += CHUNK_SIZE) {
     const batch = filePaths.slice(start, start + CHUNK_SIZE);
@@ -940,12 +942,44 @@ export async function flattenForCli(opts: FlattenOptions): Promise<FlattenedProf
   }
   const byPlate = typeof opts.plateFootprints === "function" && filamentFlats.length >= 2
     ? await opts.plateFootprints(machineFlat["printable_area"]) : Array.isArray(opts.plateFootprints) ? [opts.plateFootprints] : [];
-  // Studio keeps one tower position per plate and puts a plate without one at its own default.
-  const towers = (byPlate.length ? byPlate : [[]]).map(footprints =>
-    chooseClearPrimeTowerPosition(machineFlat, processFlat, footprints, filamentFlats.length) ?? towerForAllNozzles(machineFlat, processFlat));
-  if (towers.some(Boolean)) {
-    processFlat["wipe_tower_x"] = towers.map(tower => String(tower?.x ?? DEFAULT_WIPE_TOWER_X));
-    processFlat["wipe_tower_y"] = towers.map(tower => String(tower?.y ?? DEFAULT_WIPE_TOWER_Y));
+  // Validate saved per-plate tower coordinates against the target bed and shared nozzle reach.
+  // Keep valid authored coordinates, and recompute missing or unreachable positions (for example
+  // an X1C (15, 220) saved entry sliced on an H2D or A1 mini, or a second plate missing an entry).
+  const parseTowerAxis = (raw: unknown): number[] => {
+    if (Array.isArray(raw)) return raw.map(v => Number(v));
+    if (typeof raw === "number" || (typeof raw === "string" && raw.trim() !== "")) return [Number(raw)];
+    return [];
+  };
+  const savedX = parseTowerAxis(processFlat["wipe_tower_x"]);
+  const savedY = parseTowerAxis(processFlat["wipe_tower_y"]);
+  const hasSavedTower = processFlat["wipe_tower_x"] !== undefined || processFlat["wipe_tower_y"] !== undefined;
+  const plateCount = Math.max(byPlate.length, savedX.length, savedY.length, 1);
+  const withoutTower: Record<string, unknown> = { ...processFlat };
+  delete withoutTower["wipe_tower_x"];
+  delete withoutTower["wipe_tower_y"];
+  const towers: Array<{ x: number; y: number } | undefined> = [];
+  let changedTower = false;
+  for (let i = 0; i < plateCount; i++) {
+    const sx = savedX[i], sy = savedY[i];
+    if (sx !== undefined && sy !== undefined && isTowerPositionReachable(machineFlat, processFlat, sx, sy)) {
+      towers.push({ x: sx, y: sy });
+      continue;
+    }
+    const footprints = byPlate[i] ?? [];
+    const computed =
+      chooseClearPrimeTowerPosition(machineFlat, withoutTower, footprints, filamentFlats.length) ??
+      towerForAllNozzles(machineFlat, withoutTower);
+    if (computed || (hasSavedTower && (sx !== undefined || sy !== undefined))) changedTower = true;
+    towers.push(computed);
+  }
+  if (changedTower || (!hasSavedTower && towers.some(Boolean))) {
+    if (towers.some(Boolean)) {
+      processFlat["wipe_tower_x"] = towers.map(tower => String(tower?.x ?? DEFAULT_WIPE_TOWER_X));
+      processFlat["wipe_tower_y"] = towers.map(tower => String(tower?.y ?? DEFAULT_WIPE_TOWER_Y));
+    } else {
+      delete processFlat["wipe_tower_x"];
+      delete processFlat["wipe_tower_y"];
+    }
   }
 
   // Mirror the GUI's auto-extend behavior: when the caller explicitly

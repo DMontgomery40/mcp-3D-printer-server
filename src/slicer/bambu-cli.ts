@@ -18,7 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { inspectProjectFilaments, resolveProjectFilamentPaths } from "./project-filaments.js";
-import { definedPlates, fittedPlateFootprints, slicedPlates } from "./prime-tower-placement.js";
+import { definedPlates, fittedPlateFootprints, occupiedPlates, slicedPlates } from "./prime-tower-placement.js";
 import { flattenForCli, detectProfilesRoot, resolveBblMachineProfile, resolveFilamentColoursForBundle, stripMismatchedFlushVolumes } from "./profile-flatten.js";
 import { h3cNozzleArgs, type FilamentNozzle, type StudioFlow } from "../h3c-nozzles.js";
 import {opticalBase,throughOverhangCap,throughProfile} from "./clarity.js";
@@ -467,8 +467,9 @@ export class BambuCliProfilePreparer {
       }
       return name;
     };
+    const fitToBed = options.arrange !== true && !options.orient;
     const plateFootprints = inputPath && filaments.length >= 2
-      ? (area: unknown) => fittedPlateFootprints(inputPath, options.slicePlate, area, this.tempDir)
+      ? (area: unknown) => fittedPlateFootprints(inputPath, options.slicePlate, area, this.tempDir, fitToBed)
       : undefined;
     const flat = await flattenForCli({
       machineLeaf: leafName(machinePath, machine),
@@ -508,7 +509,7 @@ export class BambuCliProfilePreparer {
         needsResolution(machinePath, machine) ? flat.machinePath : machinePath,
         needsResolution(processPath, processProfile)
           ? flat.processPath
-          : withCliFields(processPath, processProfile, flat.processPath, ["wipe_tower_x", "wipe_tower_y"]),
+          : withCliFields(processPath, processProfile, flat.processPath, ["wipe_tower_x", "wipe_tower_y", "curr_bed_type"]),
       ].join(";"),
       filamentPaths: filaments.map((profile, i) =>
         needsResolution(bundle.filamentPaths[i], profile)
@@ -679,7 +680,7 @@ export function bambuCliFailureReason(exitCode: number | null, outputDir: string
 
 /** Whether a project's plates are kept where they are: several plates, and no request to arrange or orient. */
 export function keepsPlateLayout(options: BambuSliceOptions, input: BambuCliInput): boolean {
-  return input.is3mf && options.arrange === undefined && !options.orient && (input.plates ?? 1) > 1;
+  return input.is3mf && options.arrange !== true && !options.orient && (input.plates ?? 1) > 1;
 }
 
 /** CLI flags for the prepared bundle and caller options (input path appended by the caller). */
@@ -743,7 +744,11 @@ export function buildBambuCliArgs(
  * Metadata/plate_<n>.gcode entry. A .gcode.md5 checksum or the unsliced
  * input geometry is not printable output.
  */
-export async function assertSlicedProjectOutput(outputPath: string, wanted?: number): Promise<string[]> {
+export async function assertSlicedProjectOutput(
+  outputPath: string,
+  wanted?: number,
+  expectedOccupiedPlates?: number[],
+): Promise<string[]> {
   const JSZip = (await import("jszip")).default;
   let zip: InstanceType<typeof JSZip>;
   try {
@@ -757,17 +762,28 @@ export async function assertSlicedProjectOutput(outputPath: string, wanted?: num
     const content = await entry.async("uint8array");
     if (content.length > 0) plates.push(entry.name);
   }
-  // The CLI can report success for a plate it left empty.
-  if (await definedPlates(outputPath) > 0) {
-    const written = await slicedPlates(outputPath);
-    if (!written.length || (wanted && !written.includes(wanted))) {
-      throw new Error(`The slicer wrote no G-code for ${wanted ? `plate ${wanted}` : "any plate"}. Check that the plate exists and that its objects lie inside this printer's bed.`);
+  const written = await slicedPlates(outputPath);
+  if (!written.length || plates.length === 0) {
+    if (await definedPlates(outputPath) > 0 || (wanted && wanted > 0)) {
+      throw new Error(
+        `The slicer wrote no G-code for ${wanted ? `plate ${wanted}` : "any plate"}. Check that the plate exists and that its objects lie inside this printer's bed.`
+      );
     }
-  }
-  if (plates.length === 0) {
     throw new Error(
       `Slicer output ${outputPath} does not contain any nonempty Metadata/plate_<n>.gcode entry; it is not a printable sliced project.`
     );
+  }
+  if (wanted && wanted > 0 && !written.includes(wanted)) {
+    throw new Error(`The slicer wrote no G-code for plate ${wanted}. Check that the plate exists and that its objects lie inside this printer's bed.`);
+  }
+  if (!wanted) {
+    const required = expectedOccupiedPlates?.length ? expectedOccupiedPlates : await occupiedPlates(outputPath);
+    const missing = required.filter(p => !written.includes(p));
+    if (missing.length) {
+      throw new Error(
+        `The slicer wrote no G-code for plate${missing.length > 1 ? "s" : ""} ${missing.join(", ")}. Check that every plate's objects lie inside this printer's bed.`
+      );
+    }
   }
   return plates.sort();
 }

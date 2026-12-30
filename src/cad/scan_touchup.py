@@ -179,7 +179,7 @@ def _remove_spikes(V, F, rounds=4):
     return V, int(moved.sum()), float(np.linalg.norm(V - start, axis=1).max())
 
 
-def _ring_floors(V, loops):
+def _ring_floors(V, loops, adjacent):
     """Rims that lie inside another rim in the same plane bound one open floor between them, as under a ring or a roll of
     tape that stood on a table: (the rims left to cap on their own, the triangles of each such floor). A rim runs
     the other way round when the surface lies outside it, so two separate holes side by side never pair."""
@@ -192,14 +192,23 @@ def _ring_floors(V, loops):
         area = 0.5 * np.cross(pts - centre, np.roll(pts, -1, axis=0) - centre).sum(0)
         size = np.linalg.norm(area)
         n = area / (size + 1e-20)
-        shapes.append((size, n, centre, float(np.abs((pts - centre) @ n).max())))
+        # Measure plane scatter on the actual rim. A wide, flat object does
+        # not license joining openings several millimetres apart.
+        noise = float(np.median(np.abs((pts - centre) @ n))) * 1.4826
+        # Which side of the rim do the triangles left on the scan rise into?
+        # Use the opposite vertex's distance perpendicular to each rim edge.
+        edge = np.roll(pts, -1, axis=0) - pts
+        side = V[[adjacent[a, b] for a, b in zip(loop, loop[1:] + loop[:1])]] - pts
+        altitude = np.linalg.norm(np.cross(edge, side), axis=1) / np.linalg.norm(edge, axis=1)
+        shapes.append((size, n, centre, noise, side / altitude[:, None]))
     order = sorted(range(len(loops)), key=lambda i: -shapes[i][0])
     used, bands = set(), []
     for i in order:
-        size, n, centre, wave = shapes[i]
+        size, n, centre, noise, sides = shapes[i]
         if i in used or size <= 1e-9:
             continue
-        reach = float(np.sqrt(size / np.pi))
+        if np.median(sides @ n) < 0.25:
+            continue
         n = -n                                  # a cap runs each rim backwards, so it faces the other way
         e1 = np.cross(n, [0, 0, 1.0] if abs(n[2]) < 0.9 else [1.0, 0, 0])
         e1 /= np.linalg.norm(e1)
@@ -212,8 +221,13 @@ def _ring_floors(V, loops):
         for j in order:
             if j == i or j in used or shapes[j][0] >= size:
                 continue
-            tilt, off = float(shapes[j][1] @ n), abs(float((shapes[j][2] - centre) @ n))
-            if tilt > 0.9 and off <= 0.1 * reach + wave:
+            _, other_n, other_centre, other_noise, other_sides = shapes[j]
+            tolerance = max(1e-5, 3 * np.hypot(noise, other_noise))
+            # Both walls must rise away from the same floor. A hole in a
+            # horizontal top face has no such wall, even on a thin disc.
+            if (other_n @ n > 0.9 and abs((other_centre - centre) @ n) <= tolerance
+                    and np.quantile(np.abs((V[loops[j]] - centre) @ n), 0.9) <= tolerance
+                    and np.median(other_sides @ n) < -0.25):
                 hole = Polygon(flat(loops[j]))
                 if hole.is_valid and outer.contains(hole) and not any(q.intersects(hole) for _, q in inner):
                     inner.append((j, hole))
@@ -230,7 +244,8 @@ def _ring_floors(V, loops):
 def _fill_holes(V, F, FT, max_rim=2000):
     directed = np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]])
     _, inv, cnt = np.unique(np.sort(directed, axis=1), axis=0, return_inverse=True, return_counts=True)
-    rim = directed[cnt[inv.reshape(-1)] == 1]
+    boundary = np.flatnonzero(cnt[inv.reshape(-1)] == 1)
+    rim = directed[boundary]
     if not len(rim):
         return V, F, FT, 0
     adj = {}
@@ -261,7 +276,9 @@ def _fill_holes(V, F, FT, max_rim=2000):
                 corner.setdefault(int(vi), int(ti))
     Vs, Fs, FTs = [V], [F], [FT]
     n = len(V)
-    loops, bands = _ring_floors(V, loops)
+    opposite = F[boundary % len(F), (boundary // len(F) + 2) % 3]
+    adjacent = {(int(a), int(b)): int(c) for (a, b), c in zip(rim, opposite)}
+    loops, bands = _ring_floors(V, loops, adjacent)
     for tris in bands:
         Fs.append(tris)
         if FT is not None:
