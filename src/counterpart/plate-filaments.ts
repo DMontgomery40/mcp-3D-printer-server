@@ -298,8 +298,12 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
   // Painting decides an unsliced plate's filaments, and marks painted parts on every plate. Unsliced plates' meshes
   // come first, so the read budget goes to the filament lists before the painted marks.
   const paintPaths = new Set<string>();
-  for (const sliced of [false, true]) for (const plate of plates) if (!!plate.slicedFilamentIds === sliced) for (const objectId of plate.objectIds)
-    for (const path of components.get(objectId)?.values() ?? []) paintPaths.add(path);
+  for (const sliced of [false, true]) for (const plate of plates) if (!!plate.slicedFilamentIds === sliced) {
+    for (const objectId of plate.objectIds)
+      for (const path of components.get(objectId)?.values() ?? []) paintPaths.add(path);
+    if (plate.allItems) for (const item of buildItems)
+      for (const path of components.get(item.objectId)?.values() ?? []) paintPaths.add(path);
+  }
   // A build item whose object is itself the mesh (a plain 3MF) keeps its painting in the root model.
   const ROOT_MODEL = "3D/3dmodel.model";
   if (buildItems.some(item => rootMeshes.has(item.objectId))) paintPaths.add(ROOT_MODEL);
@@ -357,8 +361,9 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
       const object = objects.get(objectId);
       const meshes = components.get(objectId);
       const entry = (id: string, name: string, filament: number) => {
-        const path = meshes?.get(id) ?? (id === objectId && rootMeshes.has(objectId) ? ROOT_MODEL : undefined);
-        const paint = path ? painting.get(`${path}#${id}`) : undefined;
+        const path = meshes?.get(id) ?? (!meshes && rootMeshes.has(objectId) ? ROOT_MODEL : undefined);
+        const paintId = meshes?.has(id) ? id : objectId;
+        const paint = path ? painting.get(`${path}#${paintId}`) : undefined;
         const placed = componentCounts.get(objectId)?.get(id) ?? 1;
         drawn.push({ object_id: Number(id), build_object_id: Number(objectId), ...(path && path !== "3D/3dmodel.model" ? { path: `/${path}` } : {}),
           name: name || modelNames.get(id) || modelNames.get(objectId) || "",
@@ -388,18 +393,17 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
     for (const objectId of printing) {
       const object = objects.get(objectId);
       if (!object) continue;
-      const parts = object.parts.length ? object.parts : [noPart];
-      for (const part of parts) {
-        if (["negative_part", "support_blocker", "support_enforcer"].includes(part.subtype)) continue;
+      const objComponents = components.get(objectId);
+      const hasRootMesh = rootMeshes.has(objectId);
+      const coveredComponentIds = new Set<string>();
+      const applyPart = (part: Part, meshPath: string | undefined, meshId: string | undefined) => {
         const { effective, overrides } = partFilaments(object, part);
         const label = part.name || object.name;
-        const meshId = part.id || objectId;
-        const path = components.get(objectId)?.get(part.id) ?? (rootMeshes.has(objectId) && meshId === objectId ? ROOT_MODEL : undefined);
-        const paint = path ? painting.get(`${path}#${meshId}`) : undefined;
+        const paint = meshPath && meshId ? painting.get(`${meshPath}#${meshId}`) : undefined;
         // Its mesh is past the read limits: any declared filament may be painted on, so all of them are offered
         // (a spare row, never a missing one), and the plate is marked incomplete.
         // A sliced plate needs no painting: Studio's plate_N.json names its filaments, whatever another plate shares.
-        if (path && unread.has(path) && part.subtype === "normal_part" && !plate.slicedFilamentIds) {
+        if (meshPath && unread.has(meshPath) && part.subtype === "normal_part" && !plate.slicedFilamentIds) {
           incomplete.add(plate.number);
           for (let index = 1; index <= declared; index++) add(index);
         }
@@ -408,6 +412,28 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
         // longer needs its underlying colour, but explicit features still count.
         const covered = part.subtype === "normal_part" && paint && !paint.ownFilament;
         for (const index of covered ? overrides : effective) add(index, label);
+      };
+      if (object.parts.length) {
+        for (const part of object.parts) {
+          if (part.id) coveredComponentIds.add(part.id);
+          if (["negative_part", "support_blocker", "support_enforcer"].includes(part.subtype)) continue;
+          const compPath = objComponents?.get(part.id);
+          const meshPath = compPath ?? (!objComponents && hasRootMesh ? ROOT_MODEL : undefined);
+          const meshId = compPath ? part.id : (!objComponents && hasRootMesh ? objectId : undefined);
+          applyPart(part, meshPath, meshId);
+        }
+        // Any component mesh present in 3D/3dmodel.model whose ID was omitted from model_settings.config <part> list.
+        if (objComponents) {
+          for (const [cid, compPath] of objComponents) {
+            if (!coveredComponentIds.has(cid)) applyPart({ ...noPart, id: cid }, compPath, cid);
+          }
+        }
+      } else if (objComponents?.size) {
+        for (const [cid, compPath] of objComponents) {
+          applyPart({ ...noPart, id: cid }, compPath, cid);
+        }
+      } else {
+        applyPart(noPart, hasRootMesh ? ROOT_MODEL : undefined, hasRootMesh ? objectId : undefined);
       }
       for (const extruder of rangeExtruders.get(objectId) ?? []) add(extruder, object.name);
       // Support and raft as the slice resolves them: each setting the object's own, else the project's, one key at a
@@ -426,15 +452,20 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
     // else filament 1 (ModelVolume::extruder_id's default).
     if (!used.size && (plate.objectIds.some(id => !objects.has(id)) || (!objects.size && buildItems.length)))
       for (const key of FEATURES) add(global(key) > 0 ? global(key) : 1);
-    // Painting on such an object's own mesh prints its painted filaments (and respects the unread-mesh fallback).
+    // Painting and unread-mesh fallback for plain 3MF objects omitted from model_settings.config.
     for (const index of items) {
       const objectId = itemObject[index];
-      if (objectId && buildItems[index]?.printable !== false && !objects.get(objectId)?.parts.length && rootMeshes.has(objectId)) {
-        if (unread.has(ROOT_MODEL) && !plate.slicedFilamentIds) {
+      if (!objectId || buildItems[index]?.printable === false || objects.has(objectId)) continue;
+      const objComponents = components.get(objectId);
+      const refs: Array<[string, string]> = objComponents?.size
+        ? [...objComponents.entries()].map(([cid, p]) => [p, cid])
+        : rootMeshes.has(objectId) ? [[ROOT_MODEL, objectId]] : [];
+      for (const [meshPath, meshId] of refs) {
+        if (unread.has(meshPath) && !plate.slicedFilamentIds) {
           incomplete.add(plate.number);
           for (let f = 1; f <= declared; f++) add(f);
         }
-        for (const state of painting.get(`${ROOT_MODEL}#${objectId}`)?.states ?? []) add(state, objects.get(objectId)?.name || undefined);
+        for (const state of painting.get(`${meshPath}#${meshId}`)?.states ?? []) add(state);
       }
     }
     // A mixed filament slot prints as its component filaments (PartPlate.cpp:1437-1449, expand_mixed_filaments in

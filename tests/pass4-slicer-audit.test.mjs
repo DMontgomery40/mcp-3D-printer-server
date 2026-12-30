@@ -990,4 +990,41 @@ test('Pass 4: root namespace reset guard, oversized painted root mesh fallback, 
   const t0 = performance.now();
   assert.throws(() => readModelObjects(deepXml), /maximum supported depth/i);
   assert.ok(performance.now() - t0 < 50, 'depth guard must fail immediately in O(1) time');
+
+  // 6. P2: Painted root mesh with a different <part id="1"/> (object id="10") AND component object with omitted <part> metadata
+  //    both preserve painted filaments and apply the unread-mesh fallback consistently.
+  const mismatchPrefix = `<?xml version="1.0"?><model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="10" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/><vertex x="0" y="0" z="1"/></vertices><triangles>`;
+  const mismatchSuffix = `<triangle v1="0" v2="1" v3="2"/><triangle v1="0" v2="1" v3="3" paint_color="8"/></triangles></mesh></object></resources><build><item objectid="10"/></build></model>`;
+  const mismatchBuf = Buffer.concat([Buffer.from(mismatchPrefix, 'utf8'), filler, Buffer.from(mismatchSuffix, 'utf8')]);
+  const mismatchSettings = Buffer.from('<config><object id="10"><metadata key="name" value="Peg"/><metadata key="extruder" value="1"/><part id="1" subtype="normal_part"><metadata key="name" value="peg"/></part></object><plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="10"/><metadata key="instance_id" value="0"/></model_instance></plate></config>');
+  const mismatchArchive = {
+    names: () => ['3D/3dmodel.model', 'Metadata/model_settings.config', 'Metadata/project_settings.config'],
+    has: (name) => ['3D/3dmodel.model', 'Metadata/model_settings.config', 'Metadata/project_settings.config'].includes(name),
+    sizeOf: (name) => (name === '3D/3dmodel.model' ? mismatchBuf.length : name === 'Metadata/model_settings.config' ? mismatchSettings.length : name === 'Metadata/project_settings.config' ? projJsonBuf.length : undefined),
+    read: async (name) => (name === '3D/3dmodel.model' ? mismatchBuf : name === 'Metadata/model_settings.config' ? mismatchSettings : name === 'Metadata/project_settings.config' ? projJsonBuf : undefined),
+  };
+  const mmDefault = await listModelPlates('mismatch-root.3mf', { archive: mismatchArchive });
+  assert.deepEqual(mmDefault.plates[0].filaments.map(f => f.index), [1, 2]);
+  assert.equal(mmDefault.plates[0].filaments_complete, false);
+  const mmFull = await listModelPlates('mismatch-root.3mf', {
+    archive: mismatchArchive,
+    paintLimits: { meshBytes: 256 * 1024 * 1024, totalBytes: 256 * 1024 * 1024 },
+  });
+  assert.deepEqual(mmFull.plates[0].filaments.map(f => f.index), [1, 2]);
+  assert.equal(mmFull.plates[0].filaments_complete, true);
+
+  // Missing <part id="2"/> metadata on a component object still preserves painted filament 2.
+  const noPartZip = new JSZip();
+  noPartZip.file(
+    '3D/3dmodel.model',
+    `<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="1" type="model"><components><component objectid="2"/></components></object><object id="2" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="10" y="0" z="0"/><vertex x="0" y="10" z="0"/><vertex x="0" y="0" z="10"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/><triangle v1="0" v2="1" v3="3" paint_color="8"/></triangles></mesh></object></resources><build><item objectid="1"/></build></model>`,
+  );
+  noPartZip.file('Metadata/model_settings.config', '<config><object id="1"><metadata key="name" value="NoPartMeta"/><metadata key="extruder" value="1"/></object><plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="1"/><metadata key="instance_id" value="0"/></model_instance></plate></config>');
+  noPartZip.file('Metadata/project_settings.config', JSON.stringify({ filament_colour: ['#111111', '#22CC44'], filament_type: ['PLA', 'PLA'] }));
+  const noPartPath = path.join(dir, 'no-part-meta.3mf');
+  await fs.writeFile(noPartPath, await noPartZip.generateAsync({ type: 'nodebuffer' }));
+  const noPartListed = await listModelPlates(noPartPath);
+  assert.deepEqual(noPartListed.plates[0].filaments.map(f => f.index), [1, 2]);
+  assert.equal(noPartListed.plates[0].filaments_complete, true);
+  assert.equal(noPartListed.plates[0].parts[0].painted, true);
 });
