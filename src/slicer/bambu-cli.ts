@@ -18,7 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { inspectProjectFilaments, resolveProjectFilamentPaths } from "./project-filaments.js";
-import { definedPlates, extractPlateFootprints, slicedPlates } from "./prime-tower-placement.js";
+import { definedPlates, fittedPlateFootprints, slicedPlates } from "./prime-tower-placement.js";
 import { flattenForCli, detectProfilesRoot, resolveBblMachineProfile, resolveFilamentColoursForBundle, stripMismatchedFlushVolumes } from "./profile-flatten.js";
 import { h3cNozzleArgs, type FilamentNozzle, type StudioFlow } from "../h3c-nozzles.js";
 import {opticalBase,throughOverhangCap,throughProfile} from "./clarity.js";
@@ -467,7 +467,7 @@ export class BambuCliProfilePreparer {
       return name;
     };
     const plateFootprints = inputPath && filaments.length >= 2
-      ? (area: unknown) => extractPlateFootprints(inputPath, options.slicePlate, area)
+      ? (area: unknown) => fittedPlateFootprints(inputPath, options.slicePlate, area, this.tempDir)
       : undefined;
     const flat = await flattenForCli({
       machineLeaf: leafName(machinePath, machine),
@@ -676,6 +676,11 @@ export function bambuCliFailureReason(exitCode: number | null, outputDir: string
   return known ? `${known.sentence} [${known.code}]` : undefined;
 }
 
+/** Whether a project's plates are kept where they are: several plates, and no request to arrange or orient. */
+export function keepsPlateLayout(options: BambuSliceOptions, input: BambuCliInput): boolean {
+  return input.is3mf && options.arrange === undefined && !options.orient && (input.plates ?? 1) > 1;
+}
+
 /** CLI flags for the prepared bundle and caller options (input path appended by the caller). */
 export function buildBambuCliArgs(
   bundle: BambuSettingsBundle,
@@ -708,7 +713,7 @@ export function buildBambuCliArgs(
   // Left alone, Studio rearranges a project it did not write. That moves
   // parts and packs every plate onto the first, so a layout is kept.
   if (options.arrange !== undefined) args.push("--arrange", options.arrange ? "1" : "0");
-  else if (input.is3mf && !options.orient && (input.plates ?? 1) > 1) args.push("--arrange", "0");
+  else if (keepsPlateLayout(options, input)) args.push("--arrange", "0");
   if (options.repetitions !== undefined) {
     // Both Bambu Studio and OrcaSlicer copy standalone STL objects with --clone-objects.
     if (!input.is3mf) args.push("--clone-objects", String(options.repetitions));
@@ -754,7 +759,7 @@ export async function assertSlicedProjectOutput(outputPath: string, wanted?: num
   // The CLI can report success for a plate it left empty.
   if (await definedPlates(outputPath) > 0) {
     const written = await slicedPlates(outputPath);
-    if (!written.length || (wanted && written.length > 1 && !written.includes(wanted))) {
+    if (!written.length || (wanted && !written.includes(wanted))) {
       throw new Error(`The slicer wrote no G-code for ${wanted ? `plate ${wanted}` : "any plate"}. Check that the plate exists and that its objects lie inside this printer's bed.`);
     }
   }

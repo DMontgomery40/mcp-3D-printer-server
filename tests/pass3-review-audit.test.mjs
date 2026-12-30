@@ -65,15 +65,15 @@ test("a short arm held at one end needs review", () => {
 
 // --- Slicer settings --------------------------------------------------------
 
-const project = async (file, { gcode = [], plates = 4 } = {}) => {
+const project = async (file, { gcode = [], plates = 4, at = 100, settings = {} } = {}) => {
   // A 20 mm square on each plate at the same spot, in Studio's grid for a 256 mm bed (two columns, 307.2 mm apart).
   const zip = new JSZip();
-  const items = Array.from({ length: plates }, (_, i) => [i + 1, 100 + (i % 2) * 307.2, 100 - Math.floor(i / 2) * 307.2]);
+  const items = Array.from({ length: plates }, (_, i) => [i + 1, at + (i % 2) * 307.2, at - Math.floor(i / 2) * 307.2]);
   zip.file("3D/3dmodel.model", `<model unit="millimeter"><resources>${items.map(([id]) => `<object id="${id}" type="model"><mesh><vertices>
     <vertex x="0" y="0" z="0"/><vertex x="20" y="0" z="0"/><vertex x="0" y="20" z="0"/><vertex x="20" y="20" z="5"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object>`).join("")}
     </resources><build>${items.map(([id, x, y]) => `<item objectid="${id}" transform="1 0 0 0 1 0 0 0 1 ${x} ${y} 0"/>`).join("")}</build></model>`);
   zip.file("Metadata/model_settings.config", `<config>${items.map(([id]) => `<plate><metadata key="plater_id" value="${id}"/><model_instance><metadata key="object_id" value="${id}"/></model_instance></plate>`).join("")}</config>`);
-  zip.file("Metadata/project_settings.config", JSON.stringify({ filament_colour: ["#FF0000", "#00FF00"] }));
+  zip.file("Metadata/project_settings.config", JSON.stringify({ filament_colour: ["#FF0000", "#00FF00"], ...settings }));
   for (const n of gcode) zip.file(`Metadata/plate_${n}.gcode`, "G1 X1 E1\n");
   await fs.writeFile(file, await zip.generateAsync({ type: "nodebuffer" }));
 };
@@ -88,6 +88,22 @@ test("every plate of a project is measured in its own bed frame for the prime to
       assert.ok(Math.abs(box[key] - value) < 1e-6, `plate ${plate}: ${JSON.stringify(box)}`);
   }
   assert.equal(await tower.definedPlates(file), 4);
+});
+
+test("a project written for one bed has its plates moved to the bed it is sliced for", async (t) => {
+  const dir = await scratch(t), file = path.join(dir, "two.3mf"), area = (x, y) => ["0x0", `${x}x0`, `${x}x${y}`, `0x${y}`];
+  // 20 mm squares on the centres of two 256 mm plates, 307.2 mm apart, as cad_run writes them.
+  await project(file, { plates: 2, at: 118 });
+  const places = async (from) => [...(await (await JSZip.loadAsync(await fs.readFile(from))).file("3D/3dmodel.model").async("string"))
+    .matchAll(/<item [^>]*transform="([^"]*)"/g)].map((m) => m[1].split(" ").slice(9, 11).map(Number));
+  // Studio's grid step is 1.2 beds: plate 2 starts at 420 mm on an H2D (350 x 320) and at 216 mm on an A1 mini (180 x 180).
+  assert.deepEqual(await places(await tower.fitPlatesToBed(file, area(350, 320), dir)), [[165, 150], [585, 150]]);
+  assert.deepEqual(await places(await tower.fitPlatesToBed(file, area(180, 180), dir)), [[80, 80], [296, 80]]);
+  assert.equal(await tower.fitPlatesToBed(file, area(256, 256), dir), file, "already on this bed");
+  // Studio moves the plates of a project that names its own printer.
+  const own = path.join(dir, "own.3mf");
+  await project(own, { plates: 2, at: 118, settings: { printable_area: area(256, 256) } });
+  assert.equal(await tower.fitPlatesToBed(own, area(350, 320), dir), own);
 });
 
 test("a listed preset keeps its per-nozzle values when its own settings come back", async (t) => {

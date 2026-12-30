@@ -35,7 +35,7 @@ import { EventEmitter } from 'events';
 import * as crypto from 'crypto';
 import { detectProfilesRoot } from '../slicer/profile-flatten.js';
 import { listModelPlates } from '../counterpart/model-plates.js';
-import { definedPlates } from '../slicer/prime-tower-placement.js';
+import { definedPlates, fitPlatesToBed } from '../slicer/prime-tower-placement.js';
 import { flattenOrcaFilament, flattenOrcaProcess } from '../slicer/filament-profiles.js';
 import { mergeProcessKeys } from '../slicer/print-quality.js';
 import {
@@ -44,6 +44,7 @@ import {
   bambuCliFailureReason,
   readCliResult,
   buildBambuCliArgs,
+  keepsPlateLayout,
   planBambuCliInput,
   type BambuCliSlicerType,
   type BambuSliceOptions,
@@ -1408,9 +1409,12 @@ export class STLManipulator extends EventEmitter {
           );
           bambuOutputDir = fs.mkdtempSync(path.join(this.tempDir, `${operationId}-bambu-output-`));
           // The transformed/sanitized copy lives in the run's output directory, which is removed afterwards.
+          const machineFile = bundle.settingsArg?.split(';')[0];
+          const placedPath = machineFile && keepsPlateLayout(options, cliInput)
+            ? await fitPlatesToBed(stlFilePath, JSON.parse(fs.readFileSync(machineFile, 'utf8')).printable_area, bambuOutputDir) : stlFilePath;
           const inputPath = cliInput.meshTransformed
             ? await this.transformMeshForCli(stlFilePath, options, bambuOutputDir)
-            : is3mf ? await sanitizePartialStudio3mf(stlFilePath, bambuOutputDir) : stlFilePath;
+            : is3mf ? await sanitizePartialStudio3mf(placedPath, bambuOutputDir) : stlFilePath;
           args = [...buildBambuCliArgs(bundle, bambuOutputDir, exportName, options, cliInput), inputPath];
           bambuExport = {
             producedPath: path.join(bambuOutputDir, exportName),

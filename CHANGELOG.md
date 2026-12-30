@@ -17,7 +17,8 @@
   - The sliced-toolpath check also catches slopes of 12–15° and short arms held at one end.
   - Scan touch-up keeps the size of boxes, balls and pencil points, closes the underside of a ring as a ring, and leaves off a separate turntable. A flat piece that might be part of the object is reported as `possible_support` instead of removed.
   - A ball held in its socket counts as retained, and a ball that fits through the mouth does not.
-- Slicing a 3MF with several plates in Bambu Studio or OrcaSlicer keeps its layout. Studio used to move everything to the first plate, so a request for plate 2 came back empty and was reported as a success. An empty result for the selected plate is now an error, and the prime tower is placed in each plate's own frame.
+- Slicing a 3MF with several plates in Bambu Studio keeps its layout. Studio used to move everything to the first plate, so a request for plate 2 came back empty and was reported as a success. A plate that comes out without G-code is now an error. Projects written by the design engine are placed on the bed they are sliced for, checked with real two-plate slices for the A1 mini, X1C, H2D and H2C.
+- The prime tower has its own position on every plate, and stays on an A1 mini's bed. Two-colour projects used to fail there with "G-code outside of the printable area".
 - Custom filament settings keep the separate values of each nozzle. Bambu's own ASA and PPA-CF temperatures are accepted on printers without a heated chamber.
 - `support_threshold_angle: 0` leaves Bambu Studio's own angle in place, because Studio's command line accepts only 1 to 90.
 

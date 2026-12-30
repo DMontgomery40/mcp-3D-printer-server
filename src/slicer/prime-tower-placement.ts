@@ -1,4 +1,9 @@
-import { inspectSafe3mfFile, readSafe3mfArchive } from "../safety/archive.js";
+import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
+import type JSZip from "jszip";
+import { inspectSafe3mfFile, readSafe3mfArchive, reproducibleProject } from "../safety/archive.js";
+import { MACHINE_LIMITS } from "../safety/limits.js";
 import { plateOrigin } from "./plate-frame.js";
 
 export interface PlateRect {
@@ -157,6 +162,131 @@ export async function slicedPlates(threeMfPath: string): Promise<number[]> {
   }).sort((a, b) => a - b);
 }
 
+/** Each build item's object and its exact XY bounds in the project's own frame. */
+async function itemBounds(zip: JSZip): Promise<Array<{ objectId: string; rect: PlateRect }>> {
+  const modelEntry = Object.keys(zip.files).find((k) => k.toLowerCase() === "3d/3dmodel.model");
+  if (!modelEntry) return [];
+  const parsedByPath = new Map<string, ParsedModel>();
+  const loadModel = async (entryPath: string): Promise<ParsedModel | undefined> => {
+    const norm = entryPath.replace(/^\/+/, "").toLowerCase();
+    if (parsedByPath.has(norm)) return parsedByPath.get(norm);
+    const actualKey = Object.keys(zip.files).find((k) => k.toLowerCase() === norm);
+    if (!actualKey) return undefined;
+    const xml = await zip.files[actualKey]!.async("string");
+    const parsed = parseModelXml(xml);
+    parsedByPath.set(norm, parsed);
+    return parsed;
+  };
+
+  const rootModel = await loadModel(modelEntry);
+  const bounds: Array<{ objectId: string; rect: PlateRect }> = [];
+  for (const item of rootModel?.buildItems ?? []) {
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    const visit = async (modelPath: string, objectId: string, mat: Mat34, depth: number): Promise<void> => {
+      if (depth > 8) return;
+      const m = await loadModel(modelPath);
+      if (!m) return;
+      const coords = m.meshes.get(objectId);
+      if (coords) {
+        for (let i = 0; i < coords.length; i += 3) {
+          const [x, y] = applyPointXY(mat, coords[i]!, coords[i + 1]!, coords[i + 2]!);
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+      const comps = m.components.get(objectId);
+      if (comps) {
+        for (const comp of comps) {
+          await visit(comp.path ?? modelPath, comp.objectId, mulTransform(mat, comp.transform), depth + 1);
+        }
+      }
+    };
+    await visit(modelEntry, item.objectId, item.transform, 0);
+    if (Number.isFinite(minX) && Number.isFinite(maxX) && Number.isFinite(minY) && Number.isFinite(maxY)) {
+      bounds.push({ objectId: item.objectId, rect: { minX, maxX, minY, maxY } });
+    }
+  }
+  return bounds;
+}
+
+/** Beds a project without a printer may have been laid out for: ours, largest first. */
+const LAYOUT_BEDS: Array<[number, number]> = [...new Set(["256x256", ...Object.values(MACHINE_LIMITS).map(m => `${m.volume[0]}x${m.volume[1]}`)])]
+  .map(size => size.split("x").map(Number) as [number, number]).sort((a, b) => b[0] * b[1] - a[0] * a[1]);
+
+/**
+ * A copy of a several-plate 3MF whose plates sit in the grid of the bed it is sliced for. Studio moves the plates
+ * itself when the project names its printer. A project without one, such as cad_run writes, keeps the grid of the
+ * bed it was written for, and on a larger or smaller bed its later plates miss theirs. Objects keep their places
+ * on the plate relative to its centre. Returns the same path when nothing has to move or the layout is not clear.
+ */
+export async function fitPlatesToBed(threeMfPath: string, printableArea: unknown, workDir: string): Promise<string> {
+  const target = parsePointsRect(printableArea);
+  if (!target || !/\.3mf$/i.test(threeMfPath) || await definedPlates(threeMfPath) < 2) return threeMfPath;
+  const { zip } = await readSafe3mfArchive(threeMfPath);
+  const read = async (name: string) => zip.file(name)?.async("string");
+  try {
+    if (parsePointsRect(JSON.parse(await read("Metadata/project_settings.config") ?? "{}").printable_area)) return threeMfPath;
+  } catch { return threeMfPath; }
+  const settings = await read("Metadata/model_settings.config"), model = await read("3D/3dmodel.model");
+  if (!settings || !model) return threeMfPath;
+  const plates = (settings.match(/<plate>/g) ?? []).length, plateOf = new Map<string, number>();
+  for (let plate = 1; plate <= plates; plate++) {
+    for (const id of plateInfoFromConfig(settings, plate)?.ids ?? []) {
+      if (plateOf.has(id)) return threeMfPath;      // copies of one object on two plates share its id
+      plateOf.set(id, plate);
+    }
+  }
+  const placed = (await itemBounds(zip)).flatMap(({ objectId, rect }) => {
+    const plate = plateOf.get(objectId);
+    return plate ? [{ plate, rect }] : [];
+  });
+  const centres = new Map<number, [number, number]>();
+  for (const plate of new Set(placed.map(item => item.plate))) {
+    const own = placed.filter(item => item.plate === plate).map(item => item.rect);
+    centres.set(plate, [(Math.min(...own.map(r => r.minX)) + Math.max(...own.map(r => r.maxX))) / 2,
+      (Math.min(...own.map(r => r.minY)) + Math.max(...own.map(r => r.maxY))) / 2]);
+  }
+  const bed: [number, number] = [target.maxX - target.minX, target.maxY - target.minY];
+  // How far the plates are off centre if the project was laid out for this bed; undefined if a part leaves its plate.
+  const offCentre = (size: [number, number]): number | undefined => {
+    const off = Math.max(...[...centres].map(([plate, centre]) => {
+      const [x, y] = plateOrigin(plate, plates, size);
+      return Math.hypot(centre[0] - x - size[0] / 2, centre[1] - y - size[1] / 2);
+    }));
+    if (off < .01) return off;
+    for (const { plate, rect } of placed) {
+      const [x, y] = plateOrigin(plate, plates, size);
+      if (rect.minX < x - .01 || rect.minY < y - .01 || rect.maxX > x + size[0] + .01 || rect.maxY > y + size[1] + .01) return undefined;
+    }
+    return off;
+  };
+  if (!placed.length) return threeMfPath;
+  // Our own writer centres every plate, so its bed fits exactly. Any other layout that already fits stays as it is.
+  const fits = LAYOUT_BEDS.flatMap(size => { const off = offCentre(size); return off === undefined ? [] : [{ size, off }]; })
+    .sort((a, b) => a.off - b.off);
+  const here = offCentre(bed);
+  if (!fits.length || (here !== undefined && !(fits[0].off < .01 && here > .01))) return threeMfPath;
+  const from = fits[0].size;
+  const moved = model.replace(/<item\b[^>]*>/g, tag => {
+    const plate = plateOf.get(readAttr(tag, "objectid") ?? "");
+    if (!plate) return tag;
+    const [x, y] = plateOrigin(plate, plates, from), [toX, toY] = plateOrigin(plate, plates, bed);
+    const m = [...parseTransform(readAttr(tag, "transform"))];
+    m[9] += toX + (target.minX + target.maxX) / 2 - x - from[0] / 2;
+    m[10] += toY + (target.minY + target.maxY) / 2 - y - from[1] / 2;
+    const transform = m.map(v => Number(v.toFixed(6))).join(" ");
+    return /\stransform\s*=/.test(tag) ? tag.replace(/(\stransform\s*=\s*)(?:"[^"]*"|'[^']*')/, `$1"${transform}"`)
+      : tag.replace(/\s*\/?>$/, end => ` transform="${transform}"${end.trim()}`);
+  });
+  zip.file("3D/3dmodel.model", moved, { createFolders: false });
+  await fs.mkdir(workDir, { recursive: true });
+  const out = path.join(workDir, `placed-${randomUUID()}-${path.basename(threeMfPath)}`);
+  await fs.writeFile(out, await reproducibleProject(zip).generateAsync({ type: "nodebuffer", compression: "STORE" }), { flag: "wx", mode: 0o600 });
+  return out;
+}
+
 /**
  * Extracts exact transformed XY bounding boxes for all build items on the selected plate of a 3MF,
  * without modifying the source file. Returns `[]` for non-3MF or unreadable inputs.
@@ -165,88 +295,69 @@ export async function extractPlateFootprints(threeMfPath: string, plate?: number
   if (!/\.3mf$/i.test(threeMfPath)) return [];
   try {
     const { zip } = await readSafe3mfArchive(threeMfPath);
-    const modelEntry = Object.keys(zip.files).find((k) => k.toLowerCase() === "3d/3dmodel.model");
-    if (!modelEntry) return [];
-    const parsedByPath = new Map<string, ParsedModel>();
-    const loadModel = async (entryPath: string): Promise<ParsedModel | undefined> => {
-      const norm = entryPath.replace(/^\/+/, "").toLowerCase();
-      if (parsedByPath.has(norm)) return parsedByPath.get(norm);
-      const actualKey = Object.keys(zip.files).find((k) => k.toLowerCase() === norm);
-      if (!actualKey) return undefined;
-      const xml = await zip.files[actualKey]!.async("string");
-      const parsed = parseModelXml(xml);
-      parsedByPath.set(norm, parsed);
-      return parsed;
-    };
-
-    const rootModel = await loadModel(modelEntry);
-    if (!rootModel || !rootModel.buildItems.length) return [];
-
-    let allowedIds: Set<string> | undefined;
-    let originX = 0, originY = 0, plates = 0;
-    if (plate && plate > 0) {
-      const cfgKey = Object.keys(zip.files).find((k) => k.toLowerCase() === "metadata/model_settings.config");
-      if (cfgKey) {
-        const cfgXml = await zip.files[cfgKey]!.async("string");
-        const info = plateInfoFromConfig(cfgXml, plate);
-        plates = (cfgXml.match(/<plate>/g) ?? []).length;
-        if (info) {
-          allowedIds = info.ids;
-          originX = info.originX;
-          originY = info.originY;
-        }
-      }
-      // Plates sit in Studio's grid, sized by the target printer's bed. The
-      // project may name no printer, so the caller's machine profile decides.
-      if (plate >= 2 && originX === 0 && originY === 0) {
-        let area = printableArea;
-        const projKey = Object.keys(zip.files).find((k) => k.toLowerCase() === "metadata/project_settings.config");
-        if (projKey) {
-          try {
-            const proj = JSON.parse(await zip.files[projKey]!.async("string")) as Record<string, unknown>;
-            if (parsePointsRect(proj.printable_area)) area = proj.printable_area;
-          } catch { /* ignore */ }
-        }
-        const bed = parsePointsRect(area);
-        if (bed && plates >= plate && bed.maxX > bed.minX && bed.maxY > bed.minY)
-          [originX, originY] = plateOrigin(plate, plates, [bed.maxX - bed.minX, bed.maxY - bed.minY]);
-      }
-    }
-    if (allowedIds && allowedIds.size === 0) return [];
-
-    const footprints: PlateRect[] = [];
-    for (const item of rootModel.buildItems) {
-      if (allowedIds && !allowedIds.has(item.objectId)) continue;
-      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-      const visit = async (modelPath: string, objectId: string, mat: Mat34, depth: number): Promise<void> => {
-        if (depth > 8) return;
-        const m = await loadModel(modelPath);
-        if (!m) return;
-        const coords = m.meshes.get(objectId);
-        if (coords) {
-          for (let i = 0; i < coords.length; i += 3) {
-            const [x, y] = applyPointXY(mat, coords[i]!, coords[i + 1]!, coords[i + 2]!);
-            if (x < minX) minX = x;
-            if (x > maxX) maxX = x;
-            if (y < minY) minY = y;
-            if (y > maxY) maxY = y;
-          }
-        }
-        const comps = m.components.get(objectId);
-        if (comps) {
-          for (const comp of comps) {
-            await visit(comp.path ?? modelPath, comp.objectId, mulTransform(mat, comp.transform), depth + 1);
-          }
-        }
-      };
-      await visit(modelEntry, item.objectId, item.transform, 0);
-      if (Number.isFinite(minX) && Number.isFinite(maxX) && Number.isFinite(minY) && Number.isFinite(maxY)) {
-        footprints.push({ minX: minX - originX, maxX: maxX - originX, minY: minY - originY, maxY: maxY - originY });
-      }
-    }
-    return footprints;
+    return await footprintsOnPlate(zip, await itemBounds(zip), plate, printableArea);
   } catch {
     return [];
+  }
+}
+
+async function footprintsOnPlate(zip: JSZip, items: Awaited<ReturnType<typeof itemBounds>>, plate?: number, printableArea?: unknown): Promise<PlateRect[]> {
+  if (!items.length) return [];
+
+  let allowedIds: Set<string> | undefined;
+  let originX = 0, originY = 0, plates = 0;
+  if (plate && plate > 0) {
+    const cfgKey = Object.keys(zip.files).find((k) => k.toLowerCase() === "metadata/model_settings.config");
+    if (cfgKey) {
+      const cfgXml = await zip.files[cfgKey]!.async("string");
+      const info = plateInfoFromConfig(cfgXml, plate);
+      plates = (cfgXml.match(/<plate>/g) ?? []).length;
+      if (info) {
+        allowedIds = info.ids;
+        originX = info.originX;
+        originY = info.originY;
+      }
+    }
+    // Plates sit in Studio's grid, sized by the target printer's bed. The
+    // project may name no printer, so the caller's machine profile decides.
+    if (plate >= 2 && originX === 0 && originY === 0) {
+      let area = printableArea;
+      const projKey = Object.keys(zip.files).find((k) => k.toLowerCase() === "metadata/project_settings.config");
+      if (projKey) {
+        try {
+          const proj = JSON.parse(await zip.files[projKey]!.async("string")) as Record<string, unknown>;
+          if (parsePointsRect(proj.printable_area)) area = proj.printable_area;
+        } catch { /* ignore */ }
+      }
+      const bed = parsePointsRect(area);
+      if (bed && plates >= plate && bed.maxX > bed.minX && bed.maxY > bed.minY)
+        [originX, originY] = plateOrigin(plate, plates, [bed.maxX - bed.minX, bed.maxY - bed.minY]);
+    }
+  }
+  if (allowedIds && allowedIds.size === 0) return [];
+
+  return items.filter(item => !allowedIds || allowedIds.has(item.objectId)).map(({ rect }) => (
+    { minX: rect.minX - originX, maxX: rect.maxX - originX, minY: rect.minY - originY, maxY: rect.maxY - originY }));
+}
+
+/**
+ * The footprints on each plate once fitPlatesToBed has placed them on this bed, plate 1 first. With one plate
+ * selected the others come back empty, since nothing on them is sliced.
+ */
+export async function fittedPlateFootprints(threeMfPath: string, plate: number | undefined, printableArea: unknown, workDir: string): Promise<PlateRect[][]> {
+  if (!/\.3mf$/i.test(threeMfPath)) return [];
+  let fitted = threeMfPath;
+  try {
+    const plates = await definedPlates(threeMfPath);
+    if (plates < 2) return [await extractPlateFootprints(threeMfPath, plate, printableArea)];
+    fitted = await fitPlatesToBed(threeMfPath, printableArea, workDir);
+    const { zip } = await readSafe3mfArchive(fitted), items = await itemBounds(zip), found: PlateRect[][] = [];
+    for (let n = 1; n <= plates; n++) found.push(plate && plate !== n ? [] : await footprintsOnPlate(zip, items, n, printableArea));
+    return found;
+  } catch {
+    return [];     // the slice itself reports a project it cannot read
+  } finally {
+    if (fitted !== threeMfPath) await fs.rm(fitted, { force: true });
   }
 }
 
@@ -356,8 +467,10 @@ export function chooseClearPrimeTowerPosition(
   const defX = clamp(DEFAULT_WIPE_TOWER_X, minX, maxX);
   const defY = clamp(DEFAULT_WIPE_TOWER_Y, minY, maxY);
   const defRect = towerRect(defX, defY);
-  // If Studio's default position already clears all models and exclusion zones, leave it alone.
-  if (clearOfExcludes(defRect) && minObjectClearance(defRect) >= 10) return undefined;
+  // If Studio's default position already clears all models and exclusion zones, leave it alone. On a small bed
+  // that default lies off the plate, so the nearest place inside has to be written out.
+  if (clearOfExcludes(defRect) && minObjectClearance(defRect) >= 10)
+    return DEFAULT_WIPE_TOWER_X < bed.maxX && DEFAULT_WIPE_TOWER_Y < bed.maxY ? undefined : { x: defX, y: defY };
 
   for (const requiredClearance of [10, 6]) {
     let best: { x: number; y: number; clearance: number; distToDefault: number } | undefined;
