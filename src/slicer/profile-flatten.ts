@@ -966,7 +966,12 @@ export async function flattenForCli(opts: FlattenOptions): Promise<FlattenedProf
     }
     const computed =
       chooseClearPrimeTowerPosition(machineFlat, withoutTower, footprints, filamentFlats.length) ??
-      towerForAllNozzles(machineFlat, withoutTower);
+      towerForAllNozzles(machineFlat, withoutTower) ??
+      // When replacing a colliding or invalid saved tower and Studio's default is clear,
+      // emit the default explicitly so Bambu Studio cannot retain the project's colliding coordinates.
+      (hasSavedTower && isTowerPositionReachable(machineFlat, withoutTower, DEFAULT_WIPE_TOWER_X, DEFAULT_WIPE_TOWER_Y, footprints)
+        ? { x: DEFAULT_WIPE_TOWER_X, y: DEFAULT_WIPE_TOWER_Y }
+        : undefined);
     if (computed || (hasSavedTower && (sx !== undefined || sy !== undefined))) changedTower = true;
     towers.push(computed);
   }

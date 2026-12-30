@@ -131,7 +131,10 @@ function metadataValue(xml: string, keyName: string): string | undefined {
   return undefined;
 }
 
-function plateInfoFromConfig(xml: string, plate: number): { ids: Set<string>; originX: number; originY: number } | undefined {
+function plateInfoFromConfig(
+  xml: string,
+  plate: number,
+): { ids: Set<string>; originX: number; originY: number; hasExplicitOrigin: boolean } | undefined {
   const plateRe = /<plate\b[^>]*>([\s\S]*?)<\/plate>/g;
   let m: RegExpExecArray | null;
   let foundAny = false;
@@ -148,12 +151,40 @@ function plateInfoFromConfig(xml: string, plate: number): { ids: Set<string>; or
         if (oid) ids.add(oid);
       }
       // Bambu Studio lays out Plate >= 2 at plate_origin offset in model space.
-      const ox = Number(metadataValue(body, "plate_origin_x") ?? 0);
-      const oy = Number(metadataValue(body, "plate_origin_y") ?? 0);
-      return { ids, originX: Number.isFinite(ox) ? ox : 0, originY: Number.isFinite(oy) ? oy : 0 };
+      const rawOx = metadataValue(body, "plate_origin_x");
+      const rawOy = metadataValue(body, "plate_origin_y");
+      const ox = Number(rawOx ?? 0);
+      const oy = Number(rawOy ?? 0);
+      const hasExplicitOrigin = (rawOx !== undefined && Number.isFinite(ox)) || (rawOy !== undefined && Number.isFinite(oy));
+      return { ids, originX: Number.isFinite(ox) ? ox : 0, originY: Number.isFinite(oy) ? oy : 0, hasExplicitOrigin };
     }
   }
-  return foundAny ? { ids: new Set(), originX: 0, originY: 0 } : undefined;
+  return foundAny ? { ids: new Set(), originX: 0, originY: 0, hasExplicitOrigin: false } : undefined;
+}
+
+/** Per-copy printable flags from root 3D/3dmodel.model <build><item .../>, in build order per objectid. */
+function buildItemPrintableFlags(modelBytes: Buffer | undefined): Map<string, boolean[]> {
+  const flags = new Map<string, boolean[]>();
+  if (!modelBytes || !modelBytes.length) return flags;
+  const start = modelBytes.lastIndexOf("<build");
+  const slice = start >= 0
+    ? modelBytes.subarray(start).toString("utf8")
+    : (modelBytes.length <= 2 * 1024 * 1024 ? modelBytes.toString("utf8") : modelBytes.subarray(-2 * 1024 * 1024).toString("utf8"));
+  const buildMatch = slice.match(/<(?:\w+:)?build\b[^>]*>([\s\S]*?)<\/(?:\w+:)?build>/);
+  if (!buildMatch) return flags;
+  const itemRe = /<(?:\w+:)?item\b([^>]*)\/?>/g;
+  let im: RegExpExecArray | null;
+  while ((im = itemRe.exec(buildMatch[1]!)) !== null) {
+    const attrs = im[1]!;
+    const oid = readAttr(attrs, "objectid");
+    if (!oid) continue;
+    const rawPrintable = readAttr(attrs, "printable");
+    const printable = rawPrintable !== "0" && rawPrintable?.toLowerCase() !== "false";
+    const list = flags.get(oid) ?? [];
+    list.push(printable);
+    flags.set(oid, list);
+  }
+  return flags;
 }
 
 /** How many build plates a 3MF lays its objects out on; 0 when it does not say. */
@@ -169,6 +200,8 @@ export async function occupiedPlates(threeMfPath: string, skipObjects?: string):
   const { archive } = await inspectSafe3mfFile(threeMfPath);
   const xml = (await archive.read("Metadata/model_settings.config"))?.toString("utf8");
   if (!xml) return [];
+  const modelEntry = archive.names().find((n) => n.toLowerCase() === "3d/3dmodel.model");
+  const itemPrintable = buildItemPrintableFlags(modelEntry ? await archive.read(modelEntry) : undefined);
   const skipSet = new Set(
     (skipObjects ?? "")
       .split(/[,;\s]+/)
@@ -197,10 +230,22 @@ export async function occupiedPlates(threeMfPath: string, skipObjects?: string):
       if (metadataValue(instBody, "printable") === "0") continue;
       const objectId = metadataValue(instBody, "object_id");
       if (objectId && nonPrintableObjects.has(objectId)) continue;
+      if (objectId) {
+        const flags = itemPrintable.get(objectId);
+        if (flags && flags.length > 0) {
+          const rawInst = metadataValue(instBody, "instance_id");
+          const idx = rawInst !== undefined ? Number(rawInst) : 0;
+          if (Number.isInteger(idx) && idx >= 0 && idx < flags.length) {
+            if (!flags[idx]) continue;
+          } else if (flags.every((f) => !f)) {
+            continue;
+          }
+        }
+      }
       if (skipSet.size > 0) {
+        // Bambu Studio --skip-objects matches identify_id only, never object_id.
         const identifyId = metadataValue(instBody, "identify_id");
-        const skipKey = identifyId ?? objectId;
-        if (skipKey && skipSet.has(skipKey)) continue;
+        if (identifyId && skipSet.has(identifyId)) continue;
       }
       hasActiveInstance = true;
       break;
@@ -303,12 +348,17 @@ export async function fitPlatesToBed(threeMfPath: string, printableArea: unknown
   const settings = await read("Metadata/model_settings.config"), model = await read("3D/3dmodel.model");
   if (!settings || !model) return threeMfPath;
   const plates = (settings.match(/<plate\b/g) ?? []).length, plateOf = new Map<string, number>();
+  const explicitOrigins = new Map<number, [number, number]>();
   for (let plate = 1; plate <= plates; plate++) {
-    for (const id of plateInfoFromConfig(settings, plate)?.ids ?? []) {
+    const info = plateInfoFromConfig(settings, plate);
+    if (info?.hasExplicitOrigin) explicitOrigins.set(plate, [info.originX, info.originY]);
+    for (const id of info?.ids ?? []) {
       if (plateOf.has(id)) return threeMfPath;      // copies of one object on two plates share its id
       plateOf.set(id, plate);
     }
   }
+  const sourceOriginFor = (plate: number, size: [number, number]): [number, number] =>
+    explicitOrigins.get(plate) ?? plateOrigin(plate, plates, size);
   const placed = (await itemBounds(zip)).flatMap(({ objectId, rect }) => {
     const plate = plateOf.get(objectId);
     return plate ? [{ plate, rect }] : [];
@@ -322,12 +372,12 @@ export async function fitPlatesToBed(threeMfPath: string, printableArea: unknown
   // How far the plates are off centre if the project was laid out for this bed; undefined if a part leaves its plate.
   const offCentre = (size: [number, number]): number | undefined => {
     const off = Math.max(...[...centres].map(([plate, centre]) => {
-      const [x, y] = plateOrigin(plate, plates, size);
+      const [x, y] = sourceOriginFor(plate, size);
       return Math.hypot(centre[0] - x - size[0] / 2, centre[1] - y - size[1] / 2);
     }));
     if (off < .01) return off;
     for (const { plate, rect } of placed) {
-      const [x, y] = plateOrigin(plate, plates, size);
+      const [x, y] = sourceOriginFor(plate, size);
       if (rect.minX < x - .01 || rect.minY < y - .01 || rect.maxX > x + size[0] + .01 || rect.maxY > y + size[1] + .01) return undefined;
     }
     return off;
@@ -349,7 +399,7 @@ export async function fitPlatesToBed(threeMfPath: string, printableArea: unknown
   const moved = model.replace(/<item\b[^>]*>/g, tag => {
     const plate = plateOf.get(readAttr(tag, "objectid") ?? "");
     if (!plate) return tag;
-    const [x, y] = plateOrigin(plate, plates, from), [toX, toY] = plateOrigin(plate, plates, bed);
+    const [x, y] = sourceOriginFor(plate, from), [toX, toY] = plateOrigin(plate, plates, bed);
     const m = [...parseTransform(readAttr(tag, "transform"))];
     m[9] += toX + (target.minX + target.maxX) / 2 - x - from[0] / 2;
     m[10] += toY + (target.minY + target.maxY) / 2 - y - from[1] / 2;
@@ -358,6 +408,22 @@ export async function fitPlatesToBed(threeMfPath: string, printableArea: unknown
       : tag.replace(/\s*\/?>$/, end => ` transform="${transform}"${end.trim()}`);
   });
   zip.file("3D/3dmodel.model", moved, { createFolders: false });
+  if (explicitOrigins.size > 0) {
+    // Keep explicit plate_origin_x / plate_origin_y synchronized with the relocated target grid
+    // so downstream footprint extraction and Bambu Studio see the moved plate origins.
+    const updatedSettings = settings.replace(/<plate\b[^>]*>[\s\S]*?<\/plate>/g, (plateBlock) => {
+      const pid = Number(metadataValue(plateBlock, "plater_id"));
+      if (!Number.isInteger(pid) || pid < 1) return plateBlock;
+      const [toX, toY] = plateOrigin(pid, plates, bed);
+      return plateBlock.replace(/<metadata\b([^>]*)\/?>/g, (metaTag, attrs: string) => {
+        const key = readAttr(attrs, "key");
+        if (key === "plate_origin_x") return `<metadata key="plate_origin_x" value="${Number(toX.toFixed(6))}"/>`;
+        if (key === "plate_origin_y") return `<metadata key="plate_origin_y" value="${Number(toY.toFixed(6))}"/>`;
+        return metaTag;
+      });
+    });
+    zip.file("Metadata/model_settings.config", updatedSettings, { createFolders: false });
+  }
   if (projectSettings) {
     const updated = { ...projectSettings, printable_area: printableArea };
     zip.file("Metadata/project_settings.config", JSON.stringify(updated, null, 2), { createFolders: false });

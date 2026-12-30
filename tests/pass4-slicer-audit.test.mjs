@@ -16,7 +16,8 @@ import {
   keepsPlateLayout,
 } from '../dist/slicer/bambu-cli.js';
 import { compareControls } from '../dist/slicer/compare-controls.js';
-import { chooseClearPrimeTowerPosition, definedPlates, occupiedPlates } from '../dist/slicer/prime-tower-placement.js';
+import { chooseClearPrimeTowerPosition, definedPlates, fitPlatesToBed, fittedPlateFootprints, occupiedPlates } from '../dist/slicer/prime-tower-placement.js';
+import { listModelPlates } from '../dist/counterpart/model-plates.js';
 import { profileJsonFiles } from '../dist/slicer/profile-files.js';
 import { flattenForCli } from '../dist/slicer/profile-flatten.js';
 import { sliceCacheKey } from '../dist/slicer/slice-cache.js';
@@ -537,4 +538,91 @@ test('Pass 4: profileJsonFiles skips an unreadable subdirectory without discardi
   } finally {
     await fs.chmod(blocked, 0o755);
   }
+});
+
+test('Pass 4: occupiedPlates matches skip_objects by identify_id only and respects per-copy build item printable="0"', async () => {
+  const dir = await trackedMkdtemp(path.join(os.tmpdir(), 'pass4-skip-printable-'));
+  const overlapZip = new JSZip();
+  overlapZip.file('3D/3dmodel.model', '<model unit="millimeter"><resources><object id="1" type="model"/><object id="2" type="model"/></resources><build><item objectid="1" printable="1"/><item objectid="2" printable="1"/></build></model>');
+  overlapZip.file('Metadata/model_settings.config', '<config><plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="1"/><metadata key="instance_id" value="0"/><metadata key="identify_id" value="2"/></model_instance></plate><plate><metadata key="plater_id" value="2"/><model_instance><metadata key="object_id" value="2"/><metadata key="instance_id" value="0"/></model_instance></plate></config>');
+  const overlapPath = path.join(dir, 'overlap.3mf');
+  await fs.writeFile(overlapPath, await overlapZip.generateAsync({ type: 'nodebuffer' }));
+  assert.deepEqual(await occupiedPlates(overlapPath, '2'), [2]);
+
+  const copyZip = new JSZip();
+  copyZip.file('3D/3dmodel.model', '<model unit="millimeter"><resources><object id="1" type="model"/></resources><build><item objectid="1" printable="1"/><item objectid="1" printable="0"/></build></model>');
+  copyZip.file('Metadata/model_settings.config', '<config><plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="1"/><metadata key="instance_id" value="0"/><metadata key="identify_id" value="11"/></model_instance></plate><plate><metadata key="plater_id" value="2"/><model_instance><metadata key="object_id" value="1"/><metadata key="instance_id" value="1"/><metadata key="identify_id" value="12"/></model_instance></plate></config>');
+  const copyPath = path.join(dir, 'copy-unprintable.3mf');
+  await fs.writeFile(copyPath, await copyZip.generateAsync({ type: 'nodebuffer' }));
+  assert.deepEqual(await occupiedPlates(copyPath), [1]);
+});
+
+test('Pass 4: colliding saved tower emits explicit default override on P1S and fitPlatesToBed updates explicit plate_origin_x/y', async () => {
+  const root = await trackedMkdtemp(path.join(os.tmpdir(), 'pass4-tower-origin-'));
+  const profiles = path.join(root, 'profiles');
+  for (const kind of ['machine', 'process', 'filament']) {
+    await fs.mkdir(path.join(profiles, 'BBL', kind), { recursive: true });
+  }
+  await fs.writeFile(path.join(profiles, 'BBL', 'cli_config.json'), JSON.stringify({
+    printer: { 'Bambu Lab P1S': { downward_check: { 'Bambu Lab P1S 0.4 nozzle': ['Bambu Lab P1S 0.4 nozzle'] } } },
+  }));
+  await fs.writeFile(path.join(profiles, 'BBL', 'machine', 'Bambu Lab P1S 0.4 nozzle.json'), JSON.stringify({
+    type: 'machine', from: 'system', instantiation: 'true',
+    name: 'Bambu Lab P1S 0.4 nozzle', printer_model: 'Bambu Lab P1S',
+    nozzle_diameter: ['0.4'], default_nozzle_volume_type: ['Standard'],
+    printable_area: ['0x0', '256x0', '256x256', '0x256'],
+  }));
+  await fs.writeFile(path.join(profiles, 'BBL', 'process', '0.20mm Standard @BBL X1C.json'), JSON.stringify({
+    type: 'process', from: 'system', instantiation: 'true',
+    name: '0.20mm Standard @BBL X1C', compatible_printers: ['Bambu Lab P1S 0.4 nozzle'],
+  }));
+  await fs.writeFile(path.join(profiles, 'BBL', 'filament', 'Generic PLA @BBL X1C.json'), JSON.stringify({
+    type: 'filament', from: 'system', instantiation: 'true',
+    name: 'Generic PLA @BBL X1C', filament_type: ['PLA'],
+    compatible_printers: ['Bambu Lab P1S 0.4 nozzle'],
+  }));
+
+  const centered = { minX: 90, maxX: 166, minY: 100, maxY: 156 };
+  const flat = await flattenForCli({
+    machineLeaf: 'Bambu Lab P1S 0.4 nozzle',
+    processLeaf: '0.20mm Standard @BBL X1C',
+    filamentLeaves: ['Generic PLA @BBL X1C', 'Generic PLA @BBL X1C'],
+    profilesRoot: profiles,
+    tempDir: path.join(root, 'p1s-out'),
+    projectTowerPosition: { wipe_tower_x: ['110'], wipe_tower_y: ['110'] },
+    plateFootprints: async () => [[centered]],
+  });
+  const proc = JSON.parse(await fs.readFile(flat.processPath, 'utf8'));
+  assert.deepEqual(proc.wipe_tower_x, ['15']);
+  assert.deepEqual(proc.wipe_tower_y, ['220']);
+
+  const zip = new JSZip();
+  const box = (id) => `<object id="${id}" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="20" y="0" z="0"/><vertex x="20" y="20" z="0"/><vertex x="0" y="20" z="0"/><vertex x="0" y="0" z="10"/><vertex x="20" y="0" z="10"/><vertex x="20" y="20" z="10"/><vertex x="0" y="20" z="10"/></vertices><triangles><triangle v1="0" v2="2" v3="1"/><triangle v1="4" v2="5" v3="6"/></triangles></mesh></object>`;
+  zip.file('3D/3dmodel.model', `<model unit="millimeter"><resources>${box(1)}${box(2)}</resources><build><item objectid="1" transform="1 0 0 0 1 0 0 0 1 118 118 0"/><item objectid="2" transform="1 0 0 0 1 0 0 0 1 425.2 118 0"/></build></model>`);
+  zip.file('Metadata/model_settings.config', '<config><plate><metadata key="plater_id" value="1"/><metadata key="plate_origin_x" value="0"/><metadata key="plate_origin_y" value="0"/><model_instance><metadata key="object_id" value="1"/></model_instance></plate><plate><metadata key="plater_id" value="2"/><metadata key="plate_origin_x" value="307.2"/><metadata key="plate_origin_y" value="0"/><model_instance><metadata key="object_id" value="2"/></model_instance></plate></config>');
+  zip.file('Metadata/project_settings.config', JSON.stringify({ printable_area: ['0x0', '256x0', '256x256', '0x256'] }));
+  const src = path.join(root, 'explicit-origin.3mf');
+  await fs.writeFile(src, await zip.generateAsync({ type: 'nodebuffer' }));
+  const a1mBed = ['0x0', '180x0', '180x180', '0x180'];
+  const moved = await fitPlatesToBed(src, a1mBed, root);
+  const movedCfg = await (await JSZip.loadAsync(await fs.readFile(moved))).file('Metadata/model_settings.config').async('string');
+  assert.match(movedCfg, /key="plate_origin_x" value="216"/);
+  const fps = await fittedPlateFootprints(src, undefined, a1mBed, root, true);
+  assert.equal(fps.length, 2);
+  assert.deepEqual(fps[1][0], { minX: 80, maxX: 100, minY: 80, maxY: 100 });
+});
+
+test('Pass 4: listModelPlates parses reversed XML attributes on multi-plate projects', async () => {
+  const dir = await trackedMkdtemp(path.join(os.tmpdir(), 'pass4-list-plates-'));
+  const zip = new JSZip();
+  zip.file('3D/3dmodel.model', '<model unit="millimeter"><resources><object id="1" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="10" y="0" z="0"/><vertex x="0" y="10" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object><object id="2" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="10" y="0" z="0"/><vertex x="0" y="10" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object></resources><build><item objectid="1"/><item objectid="2"/></build></model>');
+  zip.file('Metadata/model_settings.config', '<config><object id="1"><metadata value="Base" key="name"/></object><object id="2"><metadata value="Lid" key="name"/></object><plate><metadata value="1" key="plater_id"/><metadata value="Plate One" key="plater_name"/><model_instance><metadata value="1" key="object_id"/><metadata value="0" key="instance_id"/><metadata value="11" key="identify_id"/></model_instance></plate><plate><metadata value="2" key="plater_id"/><metadata value="Plate Two" key="plater_name"/><model_instance><metadata value="2" key="object_id"/><metadata value="0" key="instance_id"/><metadata value="21" key="identify_id"/></model_instance></plate></config>');
+  const file = path.join(dir, 'reversed.3mf');
+  await fs.writeFile(file, await zip.generateAsync({ type: 'nodebuffer' }));
+  const listed = await listModelPlates(file);
+  assert.equal(listed.plate_count, 2);
+  assert.equal(listed.plates[0].name, 'Plate One');
+  assert.deepEqual(listed.plates[0].instances, [{ identify_id: 11, name: 'Base' }]);
+  assert.equal(listed.plates[1].name, 'Plate Two');
+  assert.deepEqual(listed.plates[1].instances, [{ identify_id: 21, name: 'Lid' }]);
 });

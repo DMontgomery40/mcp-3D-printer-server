@@ -92,35 +92,62 @@ export async function listModelPlates(filePath: string, options: { thumbnails?: 
   if (metadata.get("Designer")) result.designer = metadata.get("Designer");
   if (metadata.get("License")) result.licence = metadata.get("License");
 
+const readXmlAttr = (attrs: string, name: string): string | undefined => {
+  const m = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(attrs);
+  return m?.[1] ?? m?.[2];
+};
+const metadataValue = (block: string, keyName: string): string | undefined => {
+  for (const m of block.matchAll(/<metadata\b([^>]*)\/?>/g)) {
+    if (readXmlAttr(m[1], "key") === keyName) return readXmlAttr(m[1], "value");
+  }
+  return undefined;
+};
+const metadataValues = (block: string, keyName: string): string[] => {
+  const out: string[] = [];
+  for (const m of block.matchAll(/<metadata\b([^>]*)\/?>/g)) {
+    if (readXmlAttr(m[1], "key") === keyName) {
+      const val = readXmlAttr(m[1], "value");
+      if (val !== undefined) out.push(val);
+    }
+  }
+  return out;
+};
+
   const settings = await text("Metadata/model_settings.config");
-  const objects = new Map([...settings.matchAll(/<object\b[^>]*\bid="(\d+)"[^>]*>([\s\S]*?)<\/object>/g)].map(match => {
-    const name = /<metadata\s+key="name"\s+value="([^"]*)"/.exec(match[2]);
-    return [match[1], words(name?.[1] ?? "")];
+  const objects = new Map([...settings.matchAll(/<object\b([^>]*)>([\s\S]*?)<\/object>/g)].flatMap(match => {
+    const id = readXmlAttr(match[1], "id");
+    if (!id || !/^\d+$/.test(id)) return [];
+    const name = metadataValue(match[2], "name");
+    return [[id, words(name ?? "")] as const];
   }));
   const plates = new Map<number, ModelPlate>();
   const layouts = new Map<number, PlateLayout>();
   // A plate number out of range is skipped, as a slicer would not show it.
   const valid = (number: number) => Number.isSafeInteger(number) && number >= 1 && number <= MAX_PLATES;
   for (const match of settings.matchAll(/<plate\b[^>]*>([\s\S]*?)<\/plate>/g)) {
-    const id = /<metadata\s+key="plater_id"\s+value="(\d+)"/.exec(match[1]);
-    if (!id) continue;
-    const number = Number(id[1]);
+    const idRaw = metadataValue(match[1], "plater_id");
+    if (!idRaw || !/^\d+$/.test(idRaw)) continue;
+    const number = Number(idRaw);
     if (!valid(number)) continue;
-    const name = /<metadata\s+key="plater_name"\s+value="([^"]*)"/.exec(match[1]);
-    const instances = [...match[1].matchAll(/<model_instance>([\s\S]*?)<\/model_instance>/g)].flatMap(instance => {
-      const object = /<metadata\s+key="object_id"\s+value="(\d+)"/.exec(instance[1])?.[1];
-      const identify = Number(/<metadata\s+key="identify_id"\s+value="(\d+)"/.exec(instance[1])?.[1]);
-      return object !== undefined && Number.isSafeInteger(identify) && identify > 0
+    const name = metadataValue(match[1], "plater_name");
+    const instanceBlocks = [...match[1].matchAll(/<model_instance\b[^>]*>([\s\S]*?)<\/model_instance>/g)];
+    const instances = instanceBlocks.flatMap(instance => {
+      const object = metadataValue(instance[1], "object_id");
+      const identifyRaw = metadataValue(instance[1], "identify_id");
+      const identify = identifyRaw && /^\d+$/.test(identifyRaw) ? Number(identifyRaw) : NaN;
+      return object !== undefined && /^\d+$/.test(object) && Number.isSafeInteger(identify) && identify > 0
         ? [{ identify_id: identify, name: objects.get(object) ?? "" }] : [];
     }).slice(0, MAX_INSTANCES_PER_PLATE);
-    layouts.set(number, { number, objectIds: [...match[1].matchAll(/<metadata\s+key="object_id"\s+value="(\d+)"/g)].map(item => item[1]),
-      instances: [...match[1].matchAll(/<model_instance>([\s\S]*?)<\/model_instance>/g)].flatMap(instance => {
-        const objectId = /<metadata\s+key="object_id"\s+value="(\d+)"/.exec(instance[1])?.[1];
-        const instanceId = Number(/<metadata\s+key="instance_id"\s+value="(\d+)"/.exec(instance[1])?.[1] ?? 0);
-        return objectId ? [{ objectId, instanceId }] : [];
+    const objectIds = metadataValues(match[1], "object_id").filter(v => /^\d+$/.test(v));
+    layouts.set(number, { number, objectIds,
+      instances: instanceBlocks.flatMap(instance => {
+        const objectId = metadataValue(instance[1], "object_id");
+        const instanceRaw = metadataValue(instance[1], "instance_id");
+        const instanceId = instanceRaw && /^\d+$/.test(instanceRaw) ? Number(instanceRaw) : 0;
+        return objectId && /^\d+$/.test(objectId) ? [{ objectId, instanceId }] : [];
       }) });
-    plates.set(number, { index: number - 1, name: words(name?.[1] ?? "") || `Plate ${number}`, sliced: false, instances, filaments: [], filaments_complete: true, build_items: [], parts: [],
-      objects: [...match[1].matchAll(/<metadata\s+key="object_id"\s+value="(\d+)"/g)].flatMap(item => objects.get(item[1]) ? [objects.get(item[1])!] : []) });
+    plates.set(number, { index: number - 1, name: words(name ?? "") || `Plate ${number}`, sliced: false, instances, filaments: [], filaments_complete: true, build_items: [], parts: [],
+      objects: objectIds.flatMap(item => objects.get(item) ? [objects.get(item)!] : []) });
   }
   for (const name of archive.names()) {
     const match = /^Metadata\/plate_([1-9]\d*)\.(json|gcode)$/.exec(name);

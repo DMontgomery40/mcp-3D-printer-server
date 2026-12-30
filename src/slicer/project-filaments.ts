@@ -124,13 +124,25 @@ export function isHeterogeneousProject(slots: ProjectFilamentSlot[], usedSlots?:
   return classes.slice(1).some((other) => !classesCompatible(first, other, true));
 }
 
+function readXmlAttr(attrs: string, name: string): string | undefined {
+  const m = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(attrs);
+  return m?.[1] ?? m?.[2];
+}
+
 function extractUsedSlots(xml: string, plate?: number): Set<number> | undefined {
   let allowedIds: Set<string> | undefined;
   if (plate && plate > 0) {
     for (const pm of xml.matchAll(/<plate\b[^>]*>([\s\S]*?)<\/plate>/g)) {
-      const pid = pm[1]!.match(/<metadata\b[^>]*key="plater_id"[^>]*value="(\d+)"/)?.[1];
+      let pid: string | undefined;
+      const oids: string[] = [];
+      for (const mm of pm[1]!.matchAll(/<metadata\b([^>]*)\/?>/g)) {
+        const key = readXmlAttr(mm[1]!, "key");
+        const val = readXmlAttr(mm[1]!, "value");
+        if (key === "plater_id" && val && /^\d+$/.test(val)) pid = val;
+        if (key === "object_id" && val) oids.push(val);
+      }
       if (pid && Number(pid) === plate) {
-        allowedIds = new Set([...pm[1]!.matchAll(/<metadata\b[^>]*key="object_id"[^>]*value="([^"]+)"/g)].map((m) => m[1]!));
+        allowedIds = new Set(oids);
         break;
       }
     }

@@ -215,7 +215,7 @@ VEHICLE_SURFACE = re.compile(r"\b" + _RIDE + r"(?:'s)?[ -]+(?:doors?|seats?|beds
 # The vehicle must be the thing meant, not a word in another's name: "car keys", "bike helmet", "boat paddle". And a hook
 # "to hang my bike" carries the bike, where one "attached to my bike" rides on it.
 ABOARD = re.compile(r"\b(?:in|inside|on|onto|aboard|of|for|(?:attach|clip|clamp|mount|fix|bolt|strap|fasten|stick|tape|secure|screw)\w*\s+to)\s+"
-                    r"(?:(?:the|my|our|your|his|her|their|a|an)\s+)?(?:(?!(?:hang|hold|stor|park|charg|carry)\w*\b)[\w'-]+\s+){0,2}?" + _RIDE +
+                    r"(?:(?:the|my|our|your|his|her|their|a|an)\s+)?(?:(?!(?:hang|hold|stor|park|charg|carry)\w*\b|(?:for|of|in|inside|on|onto|aboard|to|from|with|without|at|by|and|or)\b)[\w'-]+\s+){0,2}?" + _RIDE +
                     r"\b(?=\s*(?:$|[^\w\s]|(?:s\s|that|which|who|while|when|where|with|without|so|and|or|in|on|at|by|to|for|from|near|next|beside|under|during|dash\w*|doors?|floors?|windows?|seats?|vents?|cup|console|trunk|cabs?|frames?|handlebars?|bars?|stem|interior|cabin|deck|rails?|mounts?|holders?)\b))", re.I)
 TOY = re.compile(r'\b(model|toy|rc|r/c|die-?cast|matchbox|hot wheels|slot|lego)\s+(cars?|trucks?|vans?|vehicles?|boats?|bikes?|motorcycles?)\b|\b(cars?|trucks?|vans?|bikes?|boats?|scooters?|motorcycles?)\s+keys?\b', re.I)
 SCREEN = re.compile(r'\b(phones?|iphones?|smartphones?|tablets?|ipads?|screens?|displays?|monitors?|kindles?|e-?readers?)\b', re.I)

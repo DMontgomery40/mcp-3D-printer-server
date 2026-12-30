@@ -85,7 +85,19 @@ type Settings = Map<string, string>;
 interface Part { id: string; subtype: string; name: string; settings: Settings }
 interface ObjectEntry { id: string; name: string; settings: Settings; parts: Part[] }
 
-const metadataOf = (block: string): Settings => new Map([...block.matchAll(/<metadata\s+key="([^"]+)"\s+value="([^"]*)"\s*\/?>/g)].map(match => [match[1], match[2]]));
+const readXmlAttr = (attrs: string, name: string): string | undefined => {
+  const m = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(attrs);
+  return m?.[1] ?? m?.[2];
+};
+const metadataOf = (block: string): Settings => {
+  const map: Settings = new Map();
+  for (const match of block.matchAll(/<metadata\b([^>]*)\/?>/g)) {
+    const key = readXmlAttr(match[1], "key");
+    const value = readXmlAttr(match[1], "value");
+    if (key !== undefined && value !== undefined) map.set(key, value);
+  }
+  return map;
+};
 
 /** model_settings.config objects with their own settings and parts (parts never nest). */
 export function readModelObjects(settings: string): ObjectEntry[] {
