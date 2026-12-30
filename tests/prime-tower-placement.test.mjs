@@ -71,3 +71,10 @@ test('returns undefined when bed is genuinely full (never mutes or hides real co
   const fullBed = [{ minX: 10, maxX: 320, minY: 10, maxY: 310 }];
   assert.equal(chooseClearPrimeTowerPosition(H3C_MACHINE, { prime_tower_width: '35' }, fullBed, 2), undefined);
 });
+
+test('checks actual configured prime_tower_width > 65 mm instead of shrinking to a surrogate', () => {
+  // On 256x256 with a model covering X=[0,160] across Y=[0,256], a 100 mm tower cannot fit anywhere inside X=[0,256].
+  const wideModel = [{ minX: 0, maxX: 160, minY: 0, maxY: 256 }];
+  const pos = chooseClearPrimeTowerPosition(P1S_MACHINE, { prime_tower_width: '100', prime_tower_brim_width: '3' }, wideModel, 2);
+  assert.equal(pos, undefined);
+});

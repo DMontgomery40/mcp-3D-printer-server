@@ -140,10 +140,18 @@ function extractUsedSlots(xml: string, plate?: number): Set<number> | undefined 
   for (const obj of readModelObjects(xml)) {
     if (allowedIds && allowedIds.size > 0 && !allowedIds.has(obj.id)) continue;
     const objExt = Number(obj.settings.get("extruder"));
-    if (Number.isInteger(objExt) && objExt > 0) used.add(objExt);
+    const effectiveObjExt = Number.isInteger(objExt) && objExt > 0 ? objExt : 1;
+    if (obj.parts.length === 0) {
+      used.add(effectiveObjExt);
+      continue;
+    }
     for (const part of obj.parts) {
-      const ext = Number(part.settings.get("extruder") ?? obj.settings.get("extruder"));
-      if (Number.isInteger(ext) && ext > 0) used.add(ext);
+      const partExt = Number(part.settings.get("extruder"));
+      if (!part.subtype || part.subtype === "normal_part") {
+        used.add(Number.isInteger(partExt) && partExt > 0 ? partExt : effectiveObjExt);
+      } else if (part.subtype === "modifier_part" && Number.isInteger(partExt) && partExt > 0) {
+        used.add(partExt);
+      }
     }
   }
   return used.size ? used : undefined;

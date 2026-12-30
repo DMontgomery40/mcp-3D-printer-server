@@ -543,10 +543,10 @@ function towerBoundsForMachine(
     };
   }
   const rawWidth = Number(processFlat["prime_tower_width"] ?? DEFAULT_PRIME_TOWER_WIDTH);
-  const towerW = Number.isFinite(rawWidth) && rawWidth > 0 ? Math.min(Math.max(rawWidth, 25), 65) : DEFAULT_PRIME_TOWER_WIDTH;
+  const towerW = Number.isFinite(rawWidth) && rawWidth > 0 ? Math.max(rawWidth, 25) : DEFAULT_PRIME_TOWER_WIDTH;
   const towerD = Math.min(towerW, 45);
   const rawBrim = Number(processFlat["prime_tower_brim_width"] ?? DEFAULT_PRIME_TOWER_BRIM);
-  const brim = Number.isFinite(rawBrim) && rawBrim >= 0 ? Math.min(rawBrim, 15) : DEFAULT_PRIME_TOWER_BRIM;
+  const brim = Number.isFinite(rawBrim) && rawBrim >= 0 ? rawBrim : DEFAULT_PRIME_TOWER_BRIM;
   const excludes = parseExcludeRects(machineFlat["bed_exclude_area"]);
   return { rawReach, legal, towerW, towerD, brim, excludes };
 }

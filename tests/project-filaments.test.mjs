@@ -12,6 +12,7 @@ const distDir = process.env.SLICE_TEST_DIST
 
 const {
   inspectProjectFilaments,
+  isHeterogeneousProject,
   resolveProjectFilamentPaths,
   assertSlicedMaterialsMatchProject,
 } = await import(pathToFileURL(path.join(distDir, 'slicer/project-filaments.js')).href);
@@ -404,6 +405,37 @@ test('hardening: distinct TPU hardnesses, filled vs unfilled, support, Tier 3 sp
       userDirs: [crossUserDir],
     });
     assert.deepEqual(crossRes.filamentPaths, [crossSys['Bambu PLA Basic @BBL H3C.json']]);
+
+    // 8. Implicit slot-1 assignment (absent or extruder="0") counts as used alongside slot 2 so heterogeneous PLA+TPU stays heterogeneous.
+    const implicitSlot1 = path.join(root, 'implicit-slot1.3mf');
+    await write3mf(
+      implicitSlot1,
+      {
+        filament_type: ['PLA', 'TPU'],
+        filament_ids: ['GFA00', 'GFU04'],
+      },
+      `<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <object id="1"><part id="1" subtype="normal_part"><metadata key="extruder" value="0"/></part></object>
+  <object id="2"><part id="2" subtype="normal_part"><metadata key="extruder" value="2"/></part></object>
+  <plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="1"/></model_instance><model_instance><metadata key="object_id" value="2"/></model_instance></plate>
+</config>`,
+    );
+    const implicitInfo = await inspectProjectFilaments(implicitSlot1, 1);
+    assert.ok(implicitInfo?.usedSlots?.has(1) && implicitInfo?.usedSlots?.has(2));
+    assert.equal(isHeterogeneousProject(implicitInfo.slots, implicitInfo.usedSlots), true);
+    const implicitRes = resolveProjectFilamentPaths({
+      info: implicitInfo,
+      filamentPaths: [sys['Bambu TPU 85A @BBL H3C.json']],
+      explicitFilaments: false,
+      printerPreset: 'Bambu Lab H3C 0.4 nozzle',
+      systemDirs: [sysDir],
+      userDirs: [userDir],
+    });
+    assert.deepEqual(implicitRes.filamentPaths, [
+      usr['Bambu PLA Basic @BBL H3C.json'],
+      sys['Bambu TPU 85A @BBL H3C.json'],
+    ]);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
