@@ -5,6 +5,15 @@ import type JSZip from "jszip";
 import { inspectSafe3mfFile, readSafe3mfArchive, reproducibleProject } from "../safety/archive.js";
 import { MACHINE_LIMITS } from "../safety/limits.js";
 import { plateOrigin } from "./plate-frame.js";
+import {
+  extractBuildElementFromModelBytes,
+  extractXmlElements,
+  parseXmlAttrs,
+  readMetadataMap,
+  readXmlAttr,
+  replaceXmlAttrValue,
+  scanXmlTags,
+} from "./xml-scan.js";
 
 export interface PlateRect {
   minX: number;
@@ -57,109 +66,79 @@ function applyPointXY(m: Mat34, x: number, y: number, z: number): [number, numbe
   ];
 }
 
-function readAttr(tag: string, name: string): string | undefined {
-  const re = new RegExp(`(?:^|\\s)(?:[a-zA-Z0-9_-]+:)?${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`);
-  const m = tag.match(re);
-  return m?.[1] ?? m?.[2];
-}
-
 interface ParsedModel {
-  meshes: Map<string, number[]>; // objectId -> flat [x,y,z, ...]
+  meshes: Map<string, number[]>;
   components: Map<string, Array<{ objectId: string; path?: string; transform: Mat34 }>>;
   buildItems: Array<{ objectId: string; transform: Mat34 }>;
 }
 
-function stripXmlComments(xml: string): string {
-  return xml.replace(/<!--[\s\S]*?-->/g, "");
-}
-
 function parseModelXml(xml: string): ParsedModel {
-  const clean = stripXmlComments(xml);
   const meshes = new Map<string, number[]>();
   const components = new Map<string, Array<{ objectId: string; path?: string; transform: Mat34 }>>();
   const buildItems: Array<{ objectId: string; transform: Mat34 }> = [];
 
-  const objRe = /<object\b((?:"[^"]*"|'[^']*'|[^>"'])*)>([\s\S]*?)<\/object>/g;
-  let objMatch: RegExpExecArray | null;
-  while ((objMatch = objRe.exec(clean)) !== null) {
-    const id = readAttr(objMatch[1]!, "id");
+  for (const obj of extractXmlElements(xml, "object")) {
+    const id = readXmlAttr(obj.attrsText, "id");
     if (!id) continue;
-    const body = objMatch[2]!;
     const coords: number[] = [];
-    const vertRe = /<vertex\b((?:"[^"]*"|'[^']*'|[^>"'])*)\/>/g;
-    let vm: RegExpExecArray | null;
-    while ((vm = vertRe.exec(body)) !== null) {
-      const x = Number(readAttr(vm[1]!, "x"));
-      const y = Number(readAttr(vm[1]!, "y"));
-      const z = Number(readAttr(vm[1]!, "z"));
-      if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
-        coords.push(x, y, z);
+    const comps: Array<{ objectId: string; path?: string; transform: Mat34 }> = [];
+    for (const tag of scanXmlTags(obj.body)) {
+      if (tag.kind === "close") continue;
+      if (tag.localName === "vertex") {
+        const attrs = parseXmlAttrs(tag.attrsText);
+        const x = Number(attrs.get("x"));
+        const y = Number(attrs.get("y"));
+        const z = Number(attrs.get("z"));
+        if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
+          coords.push(x, y, z);
+        }
+      } else if (tag.localName === "component") {
+        const attrs = parseXmlAttrs(tag.attrsText);
+        const cid = attrs.get("objectid");
+        if (!cid) continue;
+        const cpath = attrs.get("path")?.replace(/^\/+/, "");
+        comps.push({ objectId: cid, ...(cpath ? { path: cpath } : {}), transform: parseTransform(attrs.get("transform")) });
       }
     }
     if (coords.length) meshes.set(id, coords);
-
-    const comps: Array<{ objectId: string; path?: string; transform: Mat34 }> = [];
-    const compRe = /<component\b((?:"[^"]*"|'[^']*'|[^>"'])*)\/?>/g;
-    let cm: RegExpExecArray | null;
-    while ((cm = compRe.exec(body)) !== null) {
-      const cid = readAttr(cm[1]!, "objectid");
-      if (!cid) continue;
-      const cpath = readAttr(cm[1]!, "path")?.replace(/^\/+/, "");
-      comps.push({ objectId: cid, ...(cpath ? { path: cpath } : {}), transform: parseTransform(readAttr(cm[1]!, "transform")) });
-    }
     if (comps.length) components.set(id, comps);
   }
 
-  const buildMatch = clean.match(/<(?:\w+:)?build\b(?:"[^"]*"|'[^']*'|[^>"'])*>([\s\S]*?)<\/(?:\w+:)?build>/);
-  if (buildMatch) {
-    const itemRe = /<(?:\w+:)?item\b((?:"[^"]*"|'[^']*'|[^>"'])*)\/?>/g;
-    let im: RegExpExecArray | null;
-    while ((im = itemRe.exec(buildMatch[1]!)) !== null) {
-      const attrs = im[1]!;
-      const printable = readAttr(attrs, "printable");
+  const builds = extractXmlElements(xml, "build");
+  const buildEl = builds.length ? builds[builds.length - 1] : undefined;
+  if (buildEl) {
+    for (const tag of scanXmlTags(buildEl.body)) {
+      if (tag.kind === "close" || tag.localName !== "item") continue;
+      const attrs = parseXmlAttrs(tag.attrsText);
+      const printable = attrs.get("printable");
       if (printable === "0" || printable?.toLowerCase() === "false") continue;
-      const oid = readAttr(attrs, "objectid");
+      const oid = attrs.get("objectid");
       if (!oid) continue;
-      buildItems.push({ objectId: oid, transform: parseTransform(readAttr(attrs, "transform")) });
+      buildItems.push({ objectId: oid, transform: parseTransform(attrs.get("transform")) });
     }
   }
   return { meshes, components, buildItems };
-}
-
-function metadataValue(xml: string, keyName: string): string | undefined {
-  const re = /<metadata\b((?:"[^"]*"|'[^']*'|[^>"'])*)\/?>/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(xml)) !== null) {
-    const attrs = m[1]!;
-    if (readAttr(attrs, "key") === keyName) return readAttr(attrs, "value");
-  }
-  return undefined;
 }
 
 function plateInfoFromConfig(
   xml: string,
   plate: number,
 ): { ids: Set<string>; originX?: number; originY?: number } | undefined {
-  const clean = stripXmlComments(xml);
-  const plateRe = /<plate\b(?:"[^"]*"|'[^']*'|[^>"'])*>([\s\S]*?)<\/plate>/g;
-  let m: RegExpExecArray | null;
-  let foundAny = false;
-  while ((m = plateRe.exec(clean)) !== null) {
-    foundAny = true;
-    const body = m[1]!;
-    const platerId = Number(metadataValue(body, "plater_id"));
+  const plateEls = extractXmlElements(xml, "plate");
+  if (!plateEls.length) return undefined;
+  for (const plateEl of plateEls) {
+    const meta = readMetadataMap(plateEl.body);
+    const platerId = Number(meta.get("plater_id"));
     if (Number.isInteger(platerId) && platerId === plate) {
       const ids = new Set<string>();
-      const instRe = /<model_instance\b(?:"[^"]*"|'[^']*'|[^>"'])*>([\s\S]*?)<\/model_instance>/g;
-      let im: RegExpExecArray | null;
-      while ((im = instRe.exec(body)) !== null) {
-        const oid = metadataValue(im[1]!, "object_id");
+      for (const inst of extractXmlElements(plateEl.body, "model_instance")) {
+        const oid = readMetadataMap(inst.body).get("object_id");
         if (oid) ids.add(oid);
       }
       // Bambu Studio lays out Plate >= 2 at plate_origin offset in model space.
       // Resolve each axis independently so declaring only one axis keeps the other axis's grid default.
-      const rawOx = metadataValue(body, "plate_origin_x");
-      const rawOy = metadataValue(body, "plate_origin_y");
+      const rawOx = meta.get("plate_origin_x");
+      const rawOy = meta.get("plate_origin_y");
       const ox = rawOx !== undefined ? Number(rawOx) : undefined;
       const oy = rawOy !== undefined ? Number(rawOy) : undefined;
       return {
@@ -169,28 +148,20 @@ function plateInfoFromConfig(
       };
     }
   }
-  return foundAny ? { ids: new Set() } : undefined;
+  return { ids: new Set() };
 }
 
 /** Per-copy printable flags from root 3D/3dmodel.model <build><item .../>, in build order per objectid. */
 function buildItemPrintableFlags(modelBytes: Buffer | undefined): Map<string, boolean[]> {
   const flags = new Map<string, boolean[]>();
-  if (!modelBytes || !modelBytes.length) return flags;
-  const start = modelBytes.lastIndexOf("<build");
-  const slice = stripXmlComments(
-    start >= 0
-      ? modelBytes.subarray(start).toString("utf8")
-      : (modelBytes.length <= 2 * 1024 * 1024 ? modelBytes.toString("utf8") : modelBytes.subarray(-2 * 1024 * 1024).toString("utf8")),
-  );
-  const buildMatch = slice.match(/<(?:\w+:)?build\b(?:"[^"]*"|'[^']*'|[^>"'])*>([\s\S]*?)<\/(?:\w+:)?build>/);
-  if (!buildMatch) return flags;
-  const itemRe = /<(?:\w+:)?item\b((?:"[^"]*"|'[^']*'|[^>"'])*)\/?>/g;
-  let im: RegExpExecArray | null;
-  while ((im = itemRe.exec(buildMatch[1]!)) !== null) {
-    const attrs = im[1]!;
-    const oid = readAttr(attrs, "objectid");
+  const buildEl = extractBuildElementFromModelBytes(modelBytes);
+  if (!buildEl) return flags;
+  for (const tag of scanXmlTags(buildEl.body)) {
+    if (tag.kind === "close" || tag.localName !== "item") continue;
+    const attrs = parseXmlAttrs(tag.attrsText);
+    const oid = attrs.get("objectid");
     if (!oid) continue;
-    const rawPrintable = readAttr(attrs, "printable");
+    const rawPrintable = attrs.get("printable");
     const printable = rawPrintable !== "0" && rawPrintable?.toLowerCase() !== "false";
     const list = flags.get(oid) ?? [];
     list.push(printable);
@@ -203,7 +174,7 @@ function buildItemPrintableFlags(modelBytes: Buffer | undefined): Map<string, bo
 export async function definedPlates(threeMfPath: string): Promise<number> {
   const { archive } = await inspectSafe3mfFile(threeMfPath);
   const settings = await archive.read("Metadata/model_settings.config");
-  return (stripXmlComments(settings?.toString("utf8") ?? "").match(/<plate\b/g) ?? []).length;
+  return extractXmlElements(settings?.toString("utf8") ?? "", "plate").length;
 }
 
 /** 1-based plate numbers declared in Metadata/model_settings.config that hold at least one printable non-skipped object. */
@@ -212,7 +183,6 @@ export async function occupiedPlates(threeMfPath: string, skipObjects?: string):
   const { archive } = await inspectSafe3mfFile(threeMfPath);
   const rawXml = (await archive.read("Metadata/model_settings.config"))?.toString("utf8");
   if (!rawXml) return [];
-  const xml = stripXmlComments(rawXml);
   const modelEntry = archive.names().find((n) => n.toLowerCase() === "3d/3dmodel.model");
   const itemPrintable = buildItemPrintableFlags(modelEntry ? await archive.read(modelEntry) : undefined);
   const skipSet = new Set(
@@ -222,31 +192,24 @@ export async function occupiedPlates(threeMfPath: string, skipObjects?: string):
       .filter(Boolean),
   );
   const nonPrintableObjects = new Set<string>();
-  const objRe = /<object\b((?:"[^"]*"|'[^']*'|[^>"'])*)>([\s\S]*?)<\/object>/g;
-  let om: RegExpExecArray | null;
-  while ((om = objRe.exec(xml)) !== null) {
-    const id = readAttr(om[1]!, "id");
-    if (id && metadataValue(om[2]!, "printable") === "0") nonPrintableObjects.add(id);
+  for (const obj of extractXmlElements(rawXml, "object")) {
+    const id = readXmlAttr(obj.attrsText, "id");
+    if (id && readMetadataMap(obj.body).get("printable") === "0") nonPrintableObjects.add(id);
   }
   const plates: number[] = [];
-  const plateRe = /<plate\b(?:"[^"]*"|'[^']*'|[^>"'])*>([\s\S]*?)<\/plate>/g;
-  let m: RegExpExecArray | null;
-  while ((m = plateRe.exec(xml)) !== null) {
-    const body = m[1]!;
-    const id = Number(metadataValue(body, "plater_id"));
+  for (const plateEl of extractXmlElements(rawXml, "plate")) {
+    const id = Number(readMetadataMap(plateEl.body).get("plater_id"));
     if (!Number.isInteger(id) || id < 1) continue;
-    const instRe = /<model_instance\b(?:"[^"]*"|'[^']*'|[^>"'])*>([\s\S]*?)<\/model_instance>/g;
-    let im: RegExpExecArray | null;
     let hasActiveInstance = false;
-    while ((im = instRe.exec(body)) !== null) {
-      const instBody = im[1]!;
-      if (metadataValue(instBody, "printable") === "0") continue;
-      const objectId = metadataValue(instBody, "object_id");
+    for (const inst of extractXmlElements(plateEl.body, "model_instance")) {
+      const meta = readMetadataMap(inst.body);
+      if (meta.get("printable") === "0") continue;
+      const objectId = meta.get("object_id");
       if (objectId && nonPrintableObjects.has(objectId)) continue;
       if (objectId) {
         const flags = itemPrintable.get(objectId);
         if (flags && flags.length > 0) {
-          const rawInst = metadataValue(instBody, "instance_id");
+          const rawInst = meta.get("instance_id");
           const idx = rawInst !== undefined ? Number(rawInst) : 0;
           if (Number.isInteger(idx) && idx >= 0 && idx < flags.length) {
             if (!flags[idx]) continue;
@@ -257,7 +220,7 @@ export async function occupiedPlates(threeMfPath: string, skipObjects?: string):
       }
       if (skipSet.size > 0) {
         // Bambu Studio --skip-objects matches identify_id only, never object_id.
-        const identifyId = metadataValue(instBody, "identify_id");
+        const identifyId = meta.get("identify_id");
         if (identifyId && skipSet.has(identifyId)) continue;
       }
       hasActiveInstance = true;
@@ -360,7 +323,7 @@ export async function fitPlatesToBed(threeMfPath: string, printableArea: unknown
   }
   const settings = await read("Metadata/model_settings.config"), model = await read("3D/3dmodel.model");
   if (!settings || !model) return threeMfPath;
-  const plates = (stripXmlComments(settings).match(/<plate\b/g) ?? []).length, plateOf = new Map<string, number>();
+  const plates = extractXmlElements(settings, "plate").length, plateOf = new Map<string, number>();
   const explicitOrigins = new Map<number, { x?: number; y?: number }>();
   for (let plate = 1; plate <= plates; plate++) {
     const info = plateInfoFromConfig(settings, plate);
@@ -414,44 +377,54 @@ export async function fitPlatesToBed(threeMfPath: string, printableArea: unknown
     if (!fits.length || (here !== undefined && !(fits[0].off < .01 && here > .01))) return threeMfPath;
     from = fits[0].size;
   }
-  const moved = model.replace(/<!--[\s\S]*?-->|<(?:\w+:)?item\b(?:"[^"]*"|'[^']*'|[^>"'])*>/g, tag => {
-    if (tag.startsWith("<!--")) return tag;
-    const plate = plateOf.get(readAttr(tag, "objectid") ?? "");
-    if (!plate) return tag;
+  const itemSplices: Array<{ start: number; end: number; text: string }> = [];
+  for (const tag of scanXmlTags(model)) {
+    if (tag.kind === "close" || tag.localName !== "item") continue;
+    const attrs = parseXmlAttrs(tag.attrsText);
+    const plate = plateOf.get(attrs.get("objectid") ?? "");
+    if (!plate) continue;
     const [x, y] = sourceOriginFor(plate, from), [toX, toY] = plateOrigin(plate, plates, bed);
-    const m = [...parseTransform(readAttr(tag, "transform"))];
+    const m = [...parseTransform(attrs.get("transform"))];
     m[9] += toX + (target.minX + target.maxX) / 2 - x - from[0] / 2;
     m[10] += toY + (target.minY + target.maxY) / 2 - y - from[1] / 2;
     const transform = m.map(v => Number(v.toFixed(6))).join(" ");
-    return /\stransform\s*=/.test(tag) ? tag.replace(/(\stransform\s*=\s*)(?:"[^"]*"|'[^']*')/, `$1"${transform}"`)
-      : tag.replace(/\s*\/?>$/, end => ` transform="${transform}"${end.trim()}`);
-  });
+    const rawTag = model.slice(tag.start, tag.end);
+    const replacement = attrs.has("transform")
+      ? replaceXmlAttrValue(rawTag, "transform", transform)
+      : rawTag.replace(/\s*\/?>$/, end => ` transform="${transform}"${end.trim()}`);
+    itemSplices.push({ start: tag.start, end: tag.end, text: replacement });
+  }
+  let moved = model;
+  for (const s of itemSplices.sort((a, b) => b.start - a.start)) {
+    moved = moved.slice(0, s.start) + s.text + moved.slice(s.end);
+  }
   zip.file("3D/3dmodel.model", moved, { createFolders: false });
   if (explicitOrigins.size > 0) {
     // Keep explicit plate_origin_x / plate_origin_y synchronized with the relocated target grid
-    // while preserving original XML tag structure (self-closing or paired) and comments.
-    const replaceValueAttr = (tag: string, value: string): string =>
-      tag.replace(/(\bvalue\s*=\s*)(?:"[^"]*"|'[^']*')/, `$1"${value}"`);
-    const updatedSettings = settings.replace(
-      /<!--[\s\S]*?-->|<plate\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?<\/plate>/g,
-      (block) => {
-        if (block.startsWith("<!--")) return block;
-        const pid = Number(metadataValue(stripXmlComments(block), "plater_id"));
-        if (!Number.isInteger(pid) || pid < 1) return block;
-        const [toX, toY] = plateOrigin(pid, plates, bed);
-        return block.replace(
-          /<!--[\s\S]*?-->|<metadata\b((?:"[^"]*"|'[^']*'|[^>"'])*)\/?>/g,
-          (metaTag, attrs: string | undefined) => {
-            if (attrs === undefined) return metaTag;
-            const key = readAttr(attrs, "key");
-            if (key === "plate_origin_x") return replaceValueAttr(metaTag, String(Number(toX.toFixed(6))));
-            if (key === "plate_origin_y") return replaceValueAttr(metaTag, String(Number(toY.toFixed(6))));
-            return metaTag;
-          },
-        );
-      },
-    );
-    zip.file("Metadata/model_settings.config", updatedSettings, { createFolders: false });
+    // using real lexical XML tags so comments (including <!-- </plate> -->) and paired tags stay intact.
+    const splices: Array<{ start: number; end: number; text: string }> = [];
+    for (const plateEl of extractXmlElements(settings, "plate")) {
+      const pid = Number(readMetadataMap(plateEl.body).get("plater_id"));
+      if (!Number.isInteger(pid) || pid < 1) continue;
+      const [toX, toY] = plateOrigin(pid, plates, bed);
+      for (const tag of scanXmlTags(plateEl.body)) {
+        if (tag.kind === "close" || tag.localName !== "metadata") continue;
+        const key = readXmlAttr(tag.attrsText, "key");
+        if (key === "plate_origin_x" || key === "plate_origin_y") {
+          const absStart = plateEl.bodyStart + tag.start;
+          const absEnd = plateEl.bodyStart + tag.end;
+          const nextVal = String(Number((key === "plate_origin_x" ? toX : toY).toFixed(6)));
+          splices.push({ start: absStart, end: absEnd, text: replaceXmlAttrValue(settings.slice(absStart, absEnd), "value", nextVal) });
+        }
+      }
+    }
+    if (splices.length) {
+      let updatedSettings = settings;
+      for (const s of splices.sort((a, b) => b.start - a.start)) {
+        updatedSettings = updatedSettings.slice(0, s.start) + s.text + updatedSettings.slice(s.end);
+      }
+      zip.file("Metadata/model_settings.config", updatedSettings, { createFolders: false });
+    }
   }
   if (projectSettings) {
     const updated = { ...projectSettings, printable_area: printableArea };
@@ -489,7 +462,7 @@ async function footprintsOnPlate(zip: JSZip, items: Awaited<ReturnType<typeof it
     if (cfgKey) {
       const cfgXml = await zip.files[cfgKey]!.async("string");
       const info = plateInfoFromConfig(cfgXml, plate);
-      plates = (stripXmlComments(cfgXml).match(/<plate\b/g) ?? []).length;
+      plates = extractXmlElements(cfgXml, "plate").length;
       if (info) {
         allowedIds = info.ids;
         explicitOriginX = info.originX;

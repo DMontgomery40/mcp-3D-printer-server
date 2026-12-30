@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { readSafe3mfArchive } from "../safety/archive.js";
 import { readModelObjects } from "../counterpart/plate-filaments.js";
+import { extractXmlElements, readMetadataMap, readMetadataValues } from "./xml-scan.js";
 import { catalog } from "../cad/grade-book.js";
 import { expandedResin, familyIncludes, key, proposalMaterial } from "../cad/grade-labels.js";
 import { identity, product } from "../cad/estimate.js";
@@ -124,32 +125,19 @@ export function isHeterogeneousProject(slots: ProjectFilamentSlot[], usedSlots?:
   return classes.slice(1).some((other) => !classesCompatible(first, other, true));
 }
 
-function readXmlAttr(attrs: string, name: string): string | undefined {
-  const m = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(attrs);
-  return m?.[1] ?? m?.[2];
-}
-
 function extractUsedSlots(xml: string, plate?: number): Set<number> | undefined {
-  const clean = xml.replace(/<!--[\s\S]*?-->/g, "");
   let allowedIds: Set<string> | undefined;
   if (plate && plate > 0) {
-    for (const pm of clean.matchAll(/<plate\b(?:"[^"]*"|'[^']*'|[^>"'])*>([\s\S]*?)<\/plate>/g)) {
-      let pid: string | undefined;
-      const oids: string[] = [];
-      for (const mm of pm[1]!.matchAll(/<metadata\b((?:"[^"]*"|'[^']*'|[^>"'])*)\/?>/g)) {
-        const key = readXmlAttr(mm[1]!, "key");
-        const val = readXmlAttr(mm[1]!, "value");
-        if (key === "plater_id" && val && /^\d+$/.test(val)) pid = val;
-        if (key === "object_id" && val) oids.push(val);
-      }
-      if (pid && Number(pid) === plate) {
-        allowedIds = new Set(oids);
+    for (const plateEl of extractXmlElements(xml, "plate")) {
+      const pid = readMetadataMap(plateEl.body).get("plater_id");
+      if (pid && /^\d+$/.test(pid) && Number(pid) === plate) {
+        allowedIds = new Set(readMetadataValues(plateEl.body, "object_id"));
         break;
       }
     }
   }
   const used = new Set<number>();
-  for (const obj of readModelObjects(clean)) {
+  for (const obj of readModelObjects(xml)) {
     if (allowedIds && allowedIds.size > 0 && !allowedIds.has(obj.id)) continue;
     const objExt = Number(obj.settings.get("extruder"));
     if (Number.isInteger(objExt) && objExt > 0) used.add(objExt);

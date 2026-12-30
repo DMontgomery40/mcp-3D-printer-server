@@ -8,7 +8,7 @@ import JSZip from 'jszip';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
-import { analyzeSlicedGcode } from '../dist/slicer/manufacturing-check.js';
+import { analyzeSlicedArtifact, analyzeSlicedGcode } from '../dist/slicer/manufacturing-check.js';
 import { compileCustomFilamentProfile } from '../dist/slicer/filament-presets.js';
 import {
   assertSlicedProjectOutput,
@@ -670,4 +670,56 @@ test('Pass 4: XML comments, paired metadata tags, partial plate_origin axes, pro
   assert.equal(gtListed.plates[0].name, 'Parts > 30 mm');
   assert.deepEqual(gtListed.plates[0].instances, [{ identify_id: 7, name: 'Lid > 30 mm' }]);
   assert.deepEqual(gtListed.plates[0].filaments.map(f => f.index), [2]);
+});
+
+test('Pass 4: lexical XML scanner handles self-closing sibling parts, trailing commented build, single-quoted model ids, commented </plate>, and skipped objects with > in name', async () => {
+  const dir = await trackedMkdtemp(path.join(os.tmpdir(), 'pass4-xml-lex-'));
+  const box = (id, q = '"') => `<object id=${q}${id}${q} type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="20" y="0" z="0"/><vertex x="20" y="20" z="0"/><vertex x="0" y="20" z="0"/><vertex x="0" y="0" z="10"/><vertex x="20" y="0" z="10"/><vertex x="20" y="20" z="10"/><vertex x="0" y="20" z="10"/></vertices><triangles><triangle v1="0" v2="2" v3="1"/><triangle v1="4" v2="5" v3="6"/></triangles></mesh></object>`;
+
+  // 1. Self-closing <part/> followed by paired <part>...</part> must keep both parts (filaments [1, 2]).
+  const partZip = new JSZip();
+  partZip.file('3D/3dmodel.model', `<model unit="millimeter"><resources><object id="1" type="model"><components><component objectid="2"/><component objectid="3"/></components></object>${box(2)}${box(3)}</resources><build><item objectid="1"/></build></model>`);
+  partZip.file('Metadata/model_settings.config', '<config><object id="1"><metadata key="name" value="TwoPart"/><metadata key="extruder" value="1"/><part id="2" subtype="normal_part"/><part id="3" subtype="normal_part"><metadata key="extruder" value="2"/></part></object><plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="1"/><metadata key="instance_id" value="0"/><metadata key="identify_id" value="11"/></model_instance></plate></config>');
+  partZip.file('Metadata/project_settings.config', JSON.stringify({ filament_colour: ['#111111', '#22CC44'], filament_type: ['PLA', 'PETG'] }));
+  const partPath = path.join(dir, 'self-close-part.3mf');
+  await fs.writeFile(partPath, await partZip.generateAsync({ type: 'nodebuffer' }));
+  const partListed = await listModelPlates(partPath);
+  assert.deepEqual(partListed.plates[0].filaments.map(f => f.index), [1, 2]);
+
+  // 2. Commented <build> after real <build> + single-quoted object/item ids + commented <item>:
+  //    both occupiedPlates AND listModelPlates must see plate 1 & plate 2 with their filaments!
+  const buildCommentZip = new JSZip();
+  buildCommentZip.file('3D/3dmodel.model', `<model unit="millimeter"><resources>${box(1, "'")}${box(2, "'")}</resources><build><item objectid='1' printable='1'/><!-- <item objectid='2' printable='0'/> --><item objectid='2' printable='1'/></build><!-- <build><item objectid="2" printable="0"/></build> --></model>`);
+  buildCommentZip.file('Metadata/model_settings.config', '<config><object id="1"><metadata key="name" value="One"/><metadata key="extruder" value="1"/></object><object id="2"><metadata key="name" value="Two"/><metadata key="extruder" value="2"/></object><plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="1"/><metadata key="instance_id" value="0"/><metadata key="identify_id" value="11"/></model_instance></plate><plate><metadata key="plater_id" value="2"/><model_instance><metadata key="object_id" value="2"/><metadata key="instance_id" value="0"/><metadata key="identify_id" value="21"/></model_instance></plate></config>');
+  buildCommentZip.file('Metadata/project_settings.config', JSON.stringify({ filament_colour: ['#111111', '#22CC44'], filament_type: ['PLA', 'PETG'] }));
+  const buildCommentPath = path.join(dir, 'build-comment.3mf');
+  await fs.writeFile(buildCommentPath, await buildCommentZip.generateAsync({ type: 'nodebuffer' }));
+  assert.deepEqual(await occupiedPlates(buildCommentPath), [1, 2]);
+  const bcListed = await listModelPlates(buildCommentPath);
+  assert.deepEqual(bcListed.plates[0].filaments.map(f => f.index), [1]);
+  assert.deepEqual(bcListed.plates[1].filaments.map(f => f.index), [2]);
+
+  // 3. <!-- </plate> --> inside plate 2 before plate_origin_x must NOT stop relocation from updating 307.2 -> 216.
+  const commentCloseZip = new JSZip();
+  commentCloseZip.file('3D/3dmodel.model', `<model unit="millimeter"><resources>${box(1)}${box(2)}</resources><build><item objectid="1" transform="1 0 0 0 1 0 0 0 1 118 118 0"/><item objectid="2" transform="1 0 0 0 1 0 0 0 1 425.2 118 0"/></build></model>`);
+  commentCloseZip.file('Metadata/model_settings.config', '<config><plate><metadata key="plater_id" value="1"/><metadata key="plate_origin_x" value="0"/><model_instance><metadata key="object_id" value="1"/></model_instance></plate><plate><metadata key="plater_id" value="2"/><!-- </plate> --><metadata key="plate_origin_x" value="307.2"/><metadata key="plate_origin_y" value="0"/><model_instance><metadata key="object_id" value="2"/></model_instance></plate></config>');
+  commentCloseZip.file('Metadata/project_settings.config', JSON.stringify({ printable_area: ['0x0', '256x0', '256x256', '0x256'] }));
+  const ccPath = path.join(dir, 'comment-close-plate.3mf');
+  await fs.writeFile(ccPath, await commentCloseZip.generateAsync({ type: 'nodebuffer' }));
+  const a1mBed = ['0x0', '180x0', '180x180', '0x180'];
+  const ccMoved = await fitPlatesToBed(ccPath, a1mBed, dir);
+  const ccCfg = await (await JSZip.loadAsync(await fs.readFile(ccMoved))).file('Metadata/model_settings.config').async('string');
+  assert.match(ccCfg, /key="plate_origin_x" value="216"/);
+  const ccFps = await fittedPlateFootprints(ccPath, undefined, a1mBed, dir, true);
+  assert.deepEqual(ccFps[1][0], { minX: 80, maxX: 100, minY: 80, maxY: 100 });
+
+  // 4. <object name="Lid > 30 mm" skipped="true"/> and skipped='true' must NOT be counted as active objects.
+  const sliceZip = new JSZip();
+  sliceZip.file('Metadata/plate_1.gcode', '; nozzle_diameter = 0.4\n; layer_height = 0.2\n; filament_type = PLA\n; LAYER:0\n; Z:0.2\n; TYPE:Outer wall\nG1 X10 Y10 E0\nG1 X20 Y10 E1\n');
+  sliceZip.file('Metadata/slice_info.config', `<config><plate><metadata key="index" value="1"/><metadata key="label_object_enabled" value="true"/><object name="Base" skipped="false"/><object name="Lid > 30 mm" skipped="true"/><object name="Cap" skipped='true'/></plate></config>`);
+  const slicePath = path.join(dir, 'slice-skip.3mf');
+  await fs.writeFile(slicePath, await sliceZip.generateAsync({ type: 'nodebuffer' }));
+  const report = await analyzeSlicedArtifact(slicePath, { plateIndex: 0 });
+  assert.equal(report.objects.count, 1);
+  assert.equal(report.objects.skip_object_ready, false);
 });

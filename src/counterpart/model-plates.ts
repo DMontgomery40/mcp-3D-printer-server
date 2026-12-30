@@ -8,6 +8,7 @@
  * is one plate. Only bounded metadata is read; nothing is extracted or run.
  */
 import { inspectSafe3mfFile, type Safe3mfInspector } from "../safety/archive.js";
+import { extractXmlElements, readMetadataMap, readMetadataValues, readXmlAttr } from "../slicer/xml-scan.js";
 import { PAINT_LIMITS, plateFilaments, type PaintLimits, type PlateFilament, type PlateLayout, type PlatePart } from "./plate-filaments.js";
 
 export interface ModelPlate {
@@ -92,61 +93,39 @@ export async function listModelPlates(filePath: string, options: { thumbnails?: 
   if (metadata.get("Designer")) result.designer = metadata.get("Designer");
   if (metadata.get("License")) result.licence = metadata.get("License");
 
-const XML_ATTRS = /(?:"[^"]*"|'[^']*'|[^>"'])*/;
-const XML_METADATA_RE = /<metadata\b((?:"[^"]*"|'[^']*'|[^>"'])*)\/?>/g;
-const stripXmlComments = (xml: string): string => xml.replace(/<!--[\s\S]*?-->/g, "");
-const readXmlAttr = (attrs: string, name: string): string | undefined => {
-  const m = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(attrs);
-  return m?.[1] ?? m?.[2];
-};
-const metadataValue = (block: string, keyName: string): string | undefined => {
-  for (const m of block.matchAll(XML_METADATA_RE)) {
-    if (readXmlAttr(m[1], "key") === keyName) return readXmlAttr(m[1], "value");
-  }
-  return undefined;
-};
-const metadataValues = (block: string, keyName: string): string[] => {
-  const out: string[] = [];
-  for (const m of block.matchAll(XML_METADATA_RE)) {
-    if (readXmlAttr(m[1], "key") === keyName) {
-      const val = readXmlAttr(m[1], "value");
-      if (val !== undefined) out.push(val);
-    }
-  }
-  return out;
-};
-void XML_ATTRS;
-
-  const settings = stripXmlComments(await text("Metadata/model_settings.config"));
-  const objects = new Map([...settings.matchAll(/<object\b((?:"[^"]*"|'[^']*'|[^>"'])*)>([\s\S]*?)<\/object>/g)].flatMap(match => {
-    const id = readXmlAttr(match[1], "id");
+  const settings = await text("Metadata/model_settings.config");
+  const objects = new Map(extractXmlElements(settings, "object").flatMap(obj => {
+    const id = readXmlAttr(obj.attrsText, "id");
     if (!id || !/^\d+$/.test(id)) return [];
-    const name = metadataValue(match[2], "name");
+    const name = readMetadataMap(obj.body).get("name");
     return [[id, words(name ?? "")] as const];
   }));
   const plates = new Map<number, ModelPlate>();
   const layouts = new Map<number, PlateLayout>();
   // A plate number out of range is skipped, as a slicer would not show it.
   const valid = (number: number) => Number.isSafeInteger(number) && number >= 1 && number <= MAX_PLATES;
-  for (const match of settings.matchAll(/<plate\b(?:"[^"]*"|'[^']*'|[^>"'])*>([\s\S]*?)<\/plate>/g)) {
-    const idRaw = metadataValue(match[1], "plater_id");
+  for (const plateEl of extractXmlElements(settings, "plate")) {
+    const plateMeta = readMetadataMap(plateEl.body);
+    const idRaw = plateMeta.get("plater_id");
     if (!idRaw || !/^\d+$/.test(idRaw)) continue;
     const number = Number(idRaw);
     if (!valid(number)) continue;
-    const name = metadataValue(match[1], "plater_name");
-    const instanceBlocks = [...match[1].matchAll(/<model_instance\b(?:"[^"]*"|'[^']*'|[^>"'])*>([\s\S]*?)<\/model_instance>/g)];
-    const instances = instanceBlocks.flatMap(instance => {
-      const object = metadataValue(instance[1], "object_id");
-      const identifyRaw = metadataValue(instance[1], "identify_id");
+    const name = plateMeta.get("plater_name");
+    const instanceEls = extractXmlElements(plateEl.body, "model_instance");
+    const instances = instanceEls.flatMap(instance => {
+      const m = readMetadataMap(instance.body);
+      const object = m.get("object_id");
+      const identifyRaw = m.get("identify_id");
       const identify = identifyRaw && /^\d+$/.test(identifyRaw) ? Number(identifyRaw) : NaN;
       return object !== undefined && /^\d+$/.test(object) && Number.isSafeInteger(identify) && identify > 0
         ? [{ identify_id: identify, name: objects.get(object) ?? "" }] : [];
     }).slice(0, MAX_INSTANCES_PER_PLATE);
-    const objectIds = metadataValues(match[1], "object_id").filter(v => /^\d+$/.test(v));
+    const objectIds = readMetadataValues(plateEl.body, "object_id").filter(v => /^\d+$/.test(v));
     layouts.set(number, { number, objectIds,
-      instances: instanceBlocks.flatMap(instance => {
-        const objectId = metadataValue(instance[1], "object_id");
-        const instanceRaw = metadataValue(instance[1], "instance_id");
+      instances: instanceEls.flatMap(instance => {
+        const m = readMetadataMap(instance.body);
+        const objectId = m.get("object_id");
+        const instanceRaw = m.get("instance_id");
         const instanceId = instanceRaw && /^\d+$/.test(instanceRaw) ? Number(instanceRaw) : 0;
         return objectId && /^\d+$/.test(objectId) ? [{ objectId, instanceId }] : [];
       }) });
@@ -181,7 +160,7 @@ void XML_ATTRS;
   if (!result.plates.length) {
     result.plates.push({ index: 0, name: "Plate 1", objects: [], instances: [], sliced: false, filaments: [], filaments_complete: true, build_items: [], parts: [] });
     // Without plates every object is on the one plate.
-    layouts.set(1, { number: 1, allItems: true, objectIds: [...settings.matchAll(/<object\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/g)].flatMap(match => { const id = readXmlAttr(match[1], "id"); return id && /^\d+$/.test(id) ? [id] : []; }) });
+    layouts.set(1, { number: 1, allItems: true, objectIds: extractXmlElements(settings, "object").flatMap(obj => { const id = readXmlAttr(obj.attrsText, "id"); return id && /^\d+$/.test(id) ? [id] : []; }) });
   }
   const geometry = has("item") && (has("mesh") || has("component"));
   if (!geometry) {

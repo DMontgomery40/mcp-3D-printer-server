@@ -85,35 +85,29 @@ type Settings = Map<string, string>;
 interface Part { id: string; subtype: string; name: string; settings: Settings }
 interface ObjectEntry { id: string; name: string; settings: Settings; parts: Part[] }
 
-const stripXmlComments = (xml: string): string => xml.replace(/<!--[\s\S]*?-->/g, "");
-const readXmlAttr = (attrs: string, name: string): string | undefined => {
-  const m = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(attrs);
-  return m?.[1] ?? m?.[2];
-};
-const metadataOf = (block: string): Settings => {
-  const map: Settings = new Map();
-  for (const match of block.matchAll(/<metadata\b((?:"[^"]*"|'[^']*'|[^>"'])*)\/?>/g)) {
-    const key = readXmlAttr(match[1], "key");
-    const value = readXmlAttr(match[1], "value");
-    if (key !== undefined && value !== undefined) map.set(key, value);
-  }
-  return map;
-};
+import { extractXmlElements, parseXmlAttrs, readMetadataMap, readXmlAttr, scanXmlTags } from "../slicer/xml-scan.js";
+
+const metadataOf = (block: string): Settings => readMetadataMap(block);
 
 /** model_settings.config objects with their own settings and parts (parts never nest). */
 export function readModelObjects(settings: string): ObjectEntry[] {
-  const clean = stripXmlComments(settings);
-  return [...clean.matchAll(/<object\b((?:"[^"]*"|'[^']*'|[^>"'])*)>([\s\S]*?)<\/object>/g)].flatMap(match => {
-    const id = readXmlAttr(match[1], "id");
+  return extractXmlElements(settings, "object").flatMap(obj => {
+    const id = readXmlAttr(obj.attrsText, "id");
     if (!id || !/^\d+$/.test(id)) return [];
-    // A part may be self-closing (<part id="1" subtype="normal_part"/>): it has no settings of its own.
-    const parts = [...match[2].matchAll(/<part\b((?:"[^"]*"|'[^']*'|[^>"'])*)(?:\/>|>([\s\S]*?)<\/part>)/g)].map(part => {
-      const own = metadataOf(part[2] ?? "");
-      const pid = readXmlAttr(part[1], "id");
-      const subtype = readXmlAttr(part[1], "subtype");
+    const partEls = extractXmlElements(obj.body, "part");
+    const parts = partEls.map(part => {
+      const own = metadataOf(part.body);
+      const attrs = parseXmlAttrs(part.attrsText);
+      const pid = attrs.get("id");
+      const subtype = attrs.get("subtype");
       return { id: pid && /^\d+$/.test(pid) ? pid : "", subtype: subtype ?? "normal_part", name: words(own.get("name") ?? ""), settings: own };
     });
-    const own = metadataOf(match[2].replace(/<part\b(?:"[^"]*"|'[^']*'|[^>"'])*(?:\/>|>[\s\S]*?<\/part>)/g, ""));
+    // Strip part spans before reading object-level metadata so part metadata never leaks to the object.
+    let ownXml = obj.body;
+    for (const part of [...partEls].sort((a, b) => b.start - a.start)) {
+      ownXml = ownXml.slice(0, part.start) + ownXml.slice(part.end);
+    }
+    const own = metadataOf(ownXml);
     return [{ id, name: words(own.get("name") ?? ""), settings: own, parts }];
   });
 }
@@ -189,19 +183,22 @@ async function readPainting(zip: ArchiveReader, paths: Set<string>, limits: Pain
     const bytes = await readArchiveBytes(zip, path);
     if (!bytes) continue;
     if (bytes.length > limits.meshBytes || (total += bytes.length) > limits.totalBytes) { unread.add(path); continue; }
-    if (!bytes.includes("paint_color=\"")) continue;
+    if (!bytes.includes("paint_color=") && !bytes.includes("paint_color =")) continue;
     const text = bytes.toString("utf8");
-    for (const object of text.matchAll(/<object\b[^>]*\bid="(\d+)"[^>]*>([\s\S]*?)<\/object>/g)) {
+    for (const obj of extractXmlElements(text, "object")) {
+      const oid = readXmlAttr(obj.attrsText, "id");
+      if (!oid || !/^\d+$/.test(oid)) continue;
       const paint: MeshPaint = { states: new Set(), ownFilament: false };
-      for (const triangle of object[2].matchAll(/<triangle\b([^>]*)\/?>/g)) {
-        const value = /\bpaint_color="([0-9A-Fa-f]*)"/.exec(triangle[1])?.[1];
-        if (!value) { paint.ownFilament = true; continue; }
+      for (const tag of scanXmlTags(obj.body)) {
+        if (tag.kind === "close" || tag.localName !== "triangle") continue;
+        const value = readXmlAttr(tag.attrsText, "paint_color");
+        if (!value || !/^[0-9A-Fa-f]*$/.test(value)) { paint.ownFilament = true; continue; }
         for (const state of paintedStates(value)) {
           if (state === 0) paint.ownFilament = true;
           else paint.states.add(state);
         }
       }
-      result.set(`${path}#${object[1]}`, paint);
+      result.set(`${path}#${oid}`, paint);
     }
   }
   return { painting: result, unread };
@@ -277,34 +274,43 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
   const componentCounts = new Map<string, Map<string, number>>();
   const modelNames = new Map<string, string>();
   // An <object .../> closes itself: its (empty) body never runs on into the next object's.
-  for (const object of model.matchAll(/<(?:\w+:)?object\b([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:\w+:)?object>)/g)) {
-    const objectId = /\bid="(\d+)"/.exec(object[1])?.[1];
-    if (!objectId) continue;
-    const body = object[2] ?? "";
-    const named = /\bname="([^"]*)"/.exec(object[1])?.[1];
+  for (const obj of extractXmlElements(model, "object")) {
+    const objAttrs = parseXmlAttrs(obj.attrsText);
+    const objectId = objAttrs.get("id");
+    if (!objectId || !/^\d+$/.test(objectId)) continue;
+    const named = objAttrs.get("name");
     if (named) modelNames.set(objectId, words(named));
-    if (/<(?:\w+:)?mesh[\s>]/.test(body)) rootMeshes.add(objectId);
     const parts = new Map<string, string>();
     const counts = new Map<string, number>();
-    for (const component of body.matchAll(/<(?:\w+:)?component\b([^>]*)\/?>/g)) {
-      const path = /\b(?:\w+:)?path="\/?([^"]+)"/.exec(component[1])?.[1];
-      const id = /\bobjectid="(\d+)"/.exec(component[1])?.[1];
-      // Studio keys a component by (path, objectid); one without p:path names a mesh object in the root model
-      // itself, keyed by the root's empty path (bbs_3mf.cpp:4131-4148, 3891).
-      if (id) { parts.set(id, path || "3D/3dmodel.model"); counts.set(id, (counts.get(id) ?? 0) + 1); }
+    for (const tag of scanXmlTags(obj.body)) {
+      if (tag.kind === "close") continue;
+      if (tag.localName === "mesh") rootMeshes.add(objectId);
+      else if (tag.localName === "component") {
+        const compAttrs = parseXmlAttrs(tag.attrsText);
+        const compPath = compAttrs.get("path")?.replace(/^\/+/, "");
+        const id = compAttrs.get("objectid");
+        // Studio keys a component by (path, objectid); one without p:path names a mesh object in the root model
+        // itself, keyed by the root's empty path (bbs_3mf.cpp:4131-4148, 3891).
+        if (id && /^\d+$/.test(id)) { parts.set(id, compPath || "3D/3dmodel.model"); counts.set(id, (counts.get(id) ?? 0) + 1); }
+      }
     }
     if (parts.size) { components.set(objectId, parts); componentCounts.set(objectId, counts); }
   }
   // Model object order (1-based in layer_config_ranges.xml): the build items' order, as Studio creates the objects.
-  const buildItems = [...model.matchAll(/<(?:\w+:)?item\b([^>]*)\/?>/g)].map(item => item[1]);
-  const order = [...new Set(buildItems.flatMap(item => /\bobjectid="(\d+)"/.exec(item)?.[1] ?? []))];
+  const buildEls = extractXmlElements(model, "build");
+  const buildBody = buildEls.length ? buildEls[buildEls.length - 1].body : model;
+  const buildItems = scanXmlTags(buildBody)
+    .filter(tag => tag.kind !== "close" && tag.localName === "item")
+    .map(tag => parseXmlAttrs(tag.attrsText));
+  const order = [...new Set(buildItems.flatMap(attrs => { const id = attrs.get("objectid"); return id && /^\d+$/.test(id) ? [id] : []; }))];
   // Each build item adds its object's next instance, with its own printable flag (bbs_3mf.cpp:4183-4185, 4375-4380);
   // a plate names its copies by object_id and instance_id (bbs_3mf.cpp:4717-4719), and the CLI skips each copy that
   // isn't printable (PartPlate.cpp:1311-1322).
   const printableItems = new Map<string, boolean[]>();
   for (const item of buildItems) {
-    const id = /\bobjectid="(\d+)"/.exec(item)?.[1];
-    if (id) printableItems.set(id, [...(printableItems.get(id) ?? []), !/\bprintable="(?:0|false)"/.test(item)]);
+    const id = item.get("objectid");
+    const printableRaw = item.get("printable")?.toLowerCase();
+    if (id && /^\d+$/.test(id)) printableItems.set(id, [...(printableItems.get(id) ?? []), printableRaw !== "0" && printableRaw !== "false"]);
   }
   const printableCopy = (objectId: string, instanceId?: number) => {
     const flags = printableItems.get(objectId);
@@ -314,21 +320,30 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
 
   const rangeExtruders = new Map<string, number[]>();
   const ranges = await configText(zip, "Metadata/layer_config_ranges.xml");
-  for (const object of ranges.matchAll(/<object\b[^>]*\bid="(\d+)"[^>]*>([\s\S]*?)<\/object>/g)) {
-    const objectId = order[Number(object[1]) - 1];
+  for (const obj of extractXmlElements(ranges, "object")) {
+    const idxRaw = readXmlAttr(obj.attrsText, "id");
+    if (!idxRaw || !/^\d+$/.test(idxRaw)) continue;
+    const objectId = order[Number(idxRaw) - 1];
     if (!objectId) continue;
     // A range's extruder sets all three feature filaments; a range's own feature filament overrides one
     // (apply_to_print_region_config and resolve_filament_value, PrintObject.cpp:3069-3079, 3134-3137).
-    rangeExtruders.set(objectId, [...object[2].matchAll(/<option\s+opt_key="(?:extruder|wall_filament|sparse_infill_filament|solid_infill_filament)"\s*>\s*(\d+)\s*<\/option>/g)].map(match => Number(match[1])).filter(id => id > 0));
+    rangeExtruders.set(objectId, extractXmlElements(obj.body, "option").flatMap(opt => {
+      const key = readXmlAttr(opt.attrsText, "opt_key");
+      if (!key || !["extruder", "wall_filament", "sparse_infill_filament", "solid_infill_filament"].includes(key)) return [];
+      const n = Number(opt.body.trim());
+      return Number.isInteger(n) && n > 0 ? [n] : [];
+    }));
   }
   const toolChanges = new Map<number, number[]>();
   const custom = await configText(zip, "Metadata/custom_gcode_per_layer.xml");
-  for (const plate of custom.matchAll(/<plate>([\s\S]*?)<\/plate>/g)) {
-    const id = Number(/<plate_info\b[^>]*\bid="(\d+)"/.exec(plate[1])?.[1]);
+  for (const plateEl of extractXmlElements(custom, "plate")) {
+    const plateTags = scanXmlTags(plateEl.body);
+    const infoTag = plateTags.find(tag => tag.kind !== "close" && tag.localName === "plate_info");
+    const id = Number(infoTag ? readXmlAttr(infoTag.attrsText, "id") : NaN);
     if (!Number.isInteger(id)) continue;
-    toolChanges.set(id, [...plate[1].matchAll(/<layer\b([^>]*)\/?>/g)]
-      .filter(layer => /\btype="2"/.test(layer[1]))
-      .map(layer => Number(/\bextruder="(\d+)"/.exec(layer[1])?.[1])));
+    toolChanges.set(id, plateTags
+      .filter(tag => tag.kind !== "close" && tag.localName === "layer" && readXmlAttr(tag.attrsText, "type") === "2")
+      .map(tag => Number(readXmlAttr(tag.attrsText, "extruder"))));
   }
 
   // Painting decides an unsliced plate's filaments, and marks painted parts on every plate. Unsliced plates' meshes
@@ -338,7 +353,7 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
     for (const path of components.get(objectId)?.values() ?? []) paintPaths.add(path);
   // A build item whose object is itself the mesh (a plain 3MF) keeps its painting in the root model.
   const ROOT_MODEL = "3D/3dmodel.model";
-  if (buildItems.some(item => rootMeshes.has(/\bobjectid="(\d+)"/.exec(item)?.[1] ?? ""))) paintPaths.add(ROOT_MODEL);
+  if (buildItems.some(item => rootMeshes.has(item.get("objectid") ?? ""))) paintPaths.add(ROOT_MODEL);
   const { painting, unread } = await readPainting(zip, paintPaths, limits);
   // Plates with a part whose painting couldn't be read: they list every declared filament and say they're incomplete.
   const incomplete = new Set<number>();
@@ -372,7 +387,7 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
   const plateItems = new Map<number, number[]>();
   const plateParts = new Map<number, PlatePart[]>();
   const partsTruncated = new Map<number, number>();
-  const itemObject = buildItems.map(item => /\bobjectid="(\d+)"/.exec(item)?.[1]);
+  const itemObject = buildItems.map(item => { const id = item.get("objectid"); return id && /^\d+$/.test(id) ? id : undefined; });
   // The plate's copies as root build items (0-based, in build order): a copy is its object's instance_id-th item.
   const plateItemsOf = (plate: PlateLayout) => {
     const items = new Set<number>();
