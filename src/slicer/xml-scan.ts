@@ -60,6 +60,8 @@ export interface Parsed3mfModel {
 }
 
 export interface Parsed3mfGeometry {
+  /** Scale factor from the document's declared 3MF `unit` attribute to millimetres (`NaN` if unsupported). */
+  unitScale: number;
   meshes: Map<string, number[]>;
   components: Map<string, Array<{ objectId: string; path?: string; transform?: string }>>;
   buildItems: Array<{ objectId: string; transform?: string }>;
@@ -429,12 +431,22 @@ export function parse3mfModel(input: Buffer | string | undefined, defaultPath = 
   return { hasModel, hasMesh, hasComponent, hasBuildItem, metadata, objectNames, rootMeshes, nonEmptyMeshes, components, componentRefs, componentCounts, buildItems };
 }
 
+const THREE_MF_UNIT_TO_MM: Record<string, number> = {
+  micron: 0.001,
+  millimeter: 1,
+  centimeter: 10,
+  inch: 25.4,
+  foot: 304.8,
+  meter: 1000,
+};
+
 /** Parses mesh vertex coordinates, component references, and printable core `<build>` items from a 3MF model file. */
 export function parse3mfModelGeometry(xml: string): Parsed3mfGeometry {
   const meshes = new Map<string, number[]>();
   const components = new Map<string, Array<{ objectId: string; path?: string; transform?: string }>>();
   let buildItems: Array<{ objectId: string; transform?: string }> = [];
-  if (!xml) return { meshes, components, buildItems };
+  let unitScale = 1;
+  if (!xml) return { unitScale, meshes, components, buildItems };
 
   const stack: Array<{ local: string; core: boolean; declaresP: boolean }> = [];
   let rootNs: string | undefined;
@@ -457,6 +469,13 @@ export function parse3mfModelGeometry(xml: string): Parsed3mfGeometry {
       if (is3mfCoreNs(tag.uri) && tag.local === "model") {
         rootNs = tag.uri;
         core = true;
+        const rawUnit = exactAttr(tag.attributes, "unit");
+        if (rawUnit !== undefined) {
+          const key = rawUnit.trim().toLowerCase();
+          unitScale = Object.prototype.hasOwnProperty.call(THREE_MF_UNIT_TO_MM, key)
+            ? THREE_MF_UNIT_TO_MM[key]!
+            : Number.NaN;
+        }
       }
     } else {
       core = rootNs !== undefined && tag.uri === rootNs;
@@ -539,7 +558,7 @@ export function parse3mfModelGeometry(xml: string): Parsed3mfGeometry {
   });
 
   feedXml(parser, xml);
-  return { meshes, components, buildItems };
+  return { unitScale, meshes, components, buildItems };
 }
 
 /** Streams a 3MF mesh file and visits each `<triangle>` under `<model>/<resources>/<object>/<mesh>/<triangles>`. */

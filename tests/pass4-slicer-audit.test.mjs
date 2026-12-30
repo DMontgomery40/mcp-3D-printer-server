@@ -16,7 +16,7 @@ import {
   keepsPlateLayout,
 } from '../dist/slicer/bambu-cli.js';
 import { compareControls } from '../dist/slicer/compare-controls.js';
-import { chooseClearPrimeTowerPosition, definedPlates, fitPlatesToBed, fittedPlateFootprints, occupiedPlates } from '../dist/slicer/prime-tower-placement.js';
+import { chooseClearPrimeTowerPosition, definedPlates, extractPlateFootprints, fitPlatesToBed, fittedPlateFootprints, occupiedPlates } from '../dist/slicer/prime-tower-placement.js';
 import { listModelPlates } from '../dist/counterpart/model-plates.js';
 import { partMeshes } from '../dist/counterpart/part-meshes.js';
 import { readModelObjects, studioSettings } from '../dist/counterpart/plate-filaments.js';
@@ -1108,4 +1108,110 @@ test('Pass 4: root mesh object_id parity, partial part metadata geometry export,
   const ujExport = await partMeshes({ three_mf_path: unslicedJsonPath, out_dir: path.join(dir, 'out-uj') });
   assert.equal(ujExport.parts.length, 1);
   assert.equal(ujExport.skipped, undefined);
+});
+
+test('Pass 4: non-millimetre 3MF units (centimetre and inch) normalize bounds for prime-tower checks and plate relocation', async () => {
+  const dir = await trackedMkdtemp(path.join(os.tmpdir(), 'pass4-3mf-units-'));
+  const bed256 = ['0x0', '256x0', '256x256', '0x256'];
+  const bed180 = ['0x0', '180x0', '180x180', '0x180'];
+  const boxInUnit = (id, x0Mm, x1Mm, y0Mm, y1Mm, scale) => {
+    const [x0, x1, y0, y1, z1] = [x0Mm, x1Mm, y0Mm, y1Mm, 10].map(v => Number((v / scale).toFixed(6)));
+    return `<object id="${id}" type="model"><mesh><vertices><vertex x="${x0}" y="${y0}" z="0"/><vertex x="${x1}" y="${y0}" z="0"/><vertex x="${x1}" y="${y1}" z="0"/><vertex x="${x0}" y="${y1}" z="0"/><vertex x="${x0}" y="${y0}" z="${z1}"/><vertex x="${x1}" y="${y0}" z="${z1}"/><vertex x="${x1}" y="${y1}" z="${z1}"/><vertex x="${x0}" y="${y1}" z="${z1}"/></vertices><triangles><triangle v1="0" v2="2" v3="1"/><triangle v1="4" v2="5" v3="6"/></triangles></mesh></object>`;
+  };
+
+  // 1. Tower collision parity: box at X=20..95 mm, Y=200..245 mm with saved tower (8, 20) mm.
+  // Millimetre, centimetre, and inch encodings must all yield identical mm footprints and retain (8, 20).
+  const profiles = path.join(dir, 'profiles');
+  for (const sub of ['machine', 'process', 'filament']) {
+    await fs.mkdir(path.join(profiles, 'BBL', sub), { recursive: true });
+  }
+  await fs.writeFile(path.join(profiles, 'BBL', 'cli_config.json'), JSON.stringify({
+    printer: { 'Bambu Lab P1S': { downward_check: { 'Bambu Lab P1S 0.4 nozzle': ['Bambu Lab P1S 0.4 nozzle'] } } },
+  }));
+  await fs.writeFile(path.join(profiles, 'BBL', 'machine', 'Bambu Lab P1S 0.4 nozzle.json'), JSON.stringify({
+    type: 'machine', from: 'system', instantiation: 'true',
+    name: 'Bambu Lab P1S 0.4 nozzle', printer_model: 'Bambu Lab P1S',
+    printable_area: bed256,
+    nozzle_diameter: ['0.4'], default_nozzle_volume_type: ['Standard'],
+  }));
+  await fs.writeFile(path.join(profiles, 'BBL', 'process', '0.20mm Standard @BBL P1S.json'), JSON.stringify({
+    type: 'process', from: 'system', instantiation: 'true',
+    name: '0.20mm Standard @BBL P1S',
+    compatible_printers: ['Bambu Lab P1S 0.4 nozzle'],
+    enable_prime_tower: '1',
+    prime_tower_width: '35',
+    prime_tower_brim_width: '3',
+  }));
+  await fs.writeFile(path.join(profiles, 'BBL', 'filament', 'Generic PLA @BBL P1S.json'), JSON.stringify({
+    type: 'filament', from: 'system', instantiation: 'true',
+    name: 'Generic PLA @BBL P1S',
+    filament_type: ['PLA'],
+    compatible_printers: ['Bambu Lab P1S 0.4 nozzle'],
+  }));
+  const unitSpecs = [
+    ['millimeter', 1],
+    ['centimeter', 10],
+    ['inch', 25.4],
+  ];
+  for (const [unit, scale] of unitSpecs) {
+    const zip = new JSZip();
+    zip.file('3D/3dmodel.model', `<model unit="${unit}" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources>${boxInUnit(1, 20, 95, 200, 245, scale)}</resources><build><item objectid="1"/></build></model>`);
+    zip.file('Metadata/model_settings.config', '<config><plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="1"/><metadata key="instance_id" value="0"/></model_instance></plate></config>');
+    zip.file('Metadata/project_settings.config', JSON.stringify({ printable_area: bed256, wipe_tower_x: ['8'], wipe_tower_y: ['20'] }));
+    const file = path.join(dir, `tower-${unit}.3mf`);
+    await fs.writeFile(file, await zip.generateAsync({ type: 'nodebuffer' }));
+    const footprints = await extractPlateFootprints(file, 1, bed256);
+    assert.equal(footprints.length, 1);
+    assert.ok(Math.abs(footprints[0].minX - 20) < 1e-3 && Math.abs(footprints[0].maxX - 95) < 1e-3, `${unit} X bounds`);
+    assert.ok(Math.abs(footprints[0].minY - 200) < 1e-3 && Math.abs(footprints[0].maxY - 245) < 1e-3, `${unit} Y bounds`);
+    const flat = await flattenForCli({
+      machineLeaf: 'Bambu Lab P1S 0.4 nozzle',
+      processLeaf: '0.20mm Standard @BBL P1S',
+      filamentLeaves: ['Generic PLA @BBL P1S', 'Generic PLA @BBL P1S'],
+      profilesRoot: profiles,
+      tempDir: path.join(dir, `flat-${unit}`),
+      projectTowerPosition: { wipe_tower_x: ['8'], wipe_tower_y: ['20'] },
+      plateFootprints: async () => [footprints],
+    });
+    const flatProc = JSON.parse(await fs.readFile(flat.processPath, 'utf8'));
+    assert.deepEqual(flatProc.wipe_tower_x, ['8'], `${unit}: valid saved tower (8, 20) must be retained, not relocated`);
+    assert.deepEqual(flatProc.wipe_tower_y, ['20'], `${unit}: valid saved tower (8, 20) must be retained, not relocated`);
+  }
+
+  // 2. Plate relocation parity: two centred 20x20 mm boxes on a 256 mm bed relocated to a 180 mm bed.
+  // Millimetre, centimetre, and inch encodings must all relocate both plates' centres to (90, 90) mm.
+  const twoPlateCfg = '<config><plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="1"/><metadata key="instance_id" value="0"/></model_instance></plate><plate><metadata key="plater_id" value="2"/><model_instance><metadata key="object_id" value="2"/><metadata key="instance_id" value="0"/></model_instance></plate></config>';
+  for (const [unit, scale] of unitSpecs) {
+    const zip = new JSZip();
+    const t1 = `${Number((118 / scale).toFixed(6))} ${Number((118 / scale).toFixed(6))} 0`;
+    const t2 = `${Number((425.2 / scale).toFixed(6))} ${Number((118 / scale).toFixed(6))} 0`;
+    zip.file(
+      '3D/3dmodel.model',
+      `<model unit="${unit}" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources>${boxInUnit(1, 0, 20, 0, 20, scale)}${boxInUnit(2, 0, 20, 0, 20, scale)}</resources><build><item objectid="1" transform="1 0 0 0 1 0 0 0 1 ${t1}"/><item objectid="2" transform="1 0 0 0 1 0 0 0 1 ${t2}"/></build></model>`,
+    );
+    zip.file('Metadata/model_settings.config', twoPlateCfg);
+    zip.file('Metadata/project_settings.config', JSON.stringify({ printable_area: bed256 }));
+    const file = path.join(dir, `reloc-${unit}.3mf`);
+    await fs.writeFile(file, await zip.generateAsync({ type: 'nodebuffer' }));
+    const moved = await fitPlatesToBed(file, bed180, dir);
+    assert.notEqual(moved, file, `${unit}: expected relocation from 256 mm bed to 180 mm bed`);
+    const movedFootprints = await fittedPlateFootprints(moved, undefined, bed180, dir, false);
+    for (const plateIdx of [0, 1]) {
+      const rect = movedFootprints[plateIdx][0];
+      const cx = (rect.minX + rect.maxX) / 2;
+      const cy = (rect.minY + rect.maxY) / 2;
+      assert.ok(Math.abs(cx - 90) < 1e-2 && Math.abs(cy - 90) < 1e-2, `${unit} plate ${plateIdx + 1} centre=(${cx},${cy}), expected (90,90)`);
+    }
+  }
+
+  // 3. Unsupported or empty unit fails safely without mis-scaling bounds or mutating transforms.
+  for (const badUnit of ['parsec', '']) {
+    const badUnitZip = new JSZip();
+    badUnitZip.file('3D/3dmodel.model', `<model unit="${badUnit}" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources>${boxInUnit(1, 0, 20, 0, 20, 1)}${boxInUnit(2, 0, 20, 0, 20, 1)}</resources><build><item objectid="1"/><item objectid="2"/></build></model>`);
+    badUnitZip.file('Metadata/model_settings.config', twoPlateCfg);
+    const badUnitFile = path.join(dir, `bad-unit-${badUnit || 'empty'}.3mf`);
+    await fs.writeFile(badUnitFile, await badUnitZip.generateAsync({ type: 'nodebuffer' }));
+    assert.deepEqual(await extractPlateFootprints(badUnitFile, 1, bed256), []);
+    assert.equal(await fitPlatesToBed(badUnitFile, bed180, dir), badUnitFile);
+  }
 });
