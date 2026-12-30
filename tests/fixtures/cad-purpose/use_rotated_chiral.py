@@ -12,7 +12,7 @@ def build():
     return _chiral()
 def use():
     part = Pos(10, 5, 0) * Rot(0, 0, 125) * _chiral(); part.label = "stand"
-    # Sit squarely on top of the highest feature (z=28) so no overlap and press pushes straight down into the desk.
-    meter = Pos(10, 5, 34) * Box(40, 30, 12); meter.label = "held:meter"
+    # Sit squarely on top of the rotated highest feature (back at local 18, 14, z=28) so its CoM is supported and flat top faces up.
+    meter = Pos(10, 5, 0) * Rot(0, 0, 125) * Pos(10, 9, 34) * Box(40, 30, 12); meter.label = "held:meter"
     desk = Pos(0, 0, -10) * Box(300, 300, 20); desk.label = "world:desk"
     return Compound(children=[part, meter, desk])

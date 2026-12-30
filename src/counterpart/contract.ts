@@ -112,6 +112,7 @@ export interface CounterpartPrinterInfo {
 }
 
 export interface FilamentSlot {
+  profileSource?: "rfid"; nameSource?: "manual"|"rfid";
   /** "ext" for a single-spool printer; Bambu: the absolute AMS tray ("0"-"15", "128"+) or external spool ("254", "255"). */
   id: string;
   material?: string;

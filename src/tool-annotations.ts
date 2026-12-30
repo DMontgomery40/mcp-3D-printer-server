@@ -28,6 +28,7 @@ export const TOOL_ANNOTATIONS: Readonly<Record<string, ToolAnnotations>> = {
   cad_check_fit: read(false),
   cad_view: write(false, true, false), // reads models; output_dir saves the picture as a new file
   cad_examples: read(false),
+  cad_materials: read(false),
   design_guidance: read(false),
   // Printer reads.
   get_printer_status: read(true),

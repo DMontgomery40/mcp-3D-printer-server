@@ -141,16 +141,27 @@ def _fill_holes(V, F, FT, max_rim=2000):
     rim = directed[cnt[inv.reshape(-1)] == 1]
     if not len(rim):
         return V, F, FT, 0
-    nxt = {int(a): int(b) for a, b in rim}
-    seen, loops = set(), []
-    for start in list(nxt):
-        loop, v = [], start
-        while v not in seen and v in nxt:
-            seen.add(v)
-            loop.append(v)
-            v = nxt[v]
-        if v == start and 3 <= len(loop) <= max_rim:
-            loops.append(loop)
+    adj = {}
+    for a, b in rim:
+        adj.setdefault(int(a), []).append(int(b))
+    used_edges, loops = set(), []
+    for a0, outs in adj.items():
+        for b0 in outs:
+            if (a0, b0) in used_edges:
+                continue
+            loop, prev, cur = [a0], a0, b0
+            used_edges.add((a0, b0))
+            while cur != a0 and len(loop) <= max_rim:
+                loop.append(cur)
+                nxt_opts = [w for w in adj.get(cur, ()) if (cur, w) not in used_edges]
+                if not nxt_opts:
+                    break
+                # At pinched/bow-tie vertices pick the tightest turn back toward start.
+                w = nxt_opts[0] if len(nxt_opts) == 1 else (a0 if a0 in nxt_opts else nxt_opts[0])
+                used_edges.add((cur, w))
+                prev, cur = cur, w
+            if cur == a0 and 3 <= len(loop) <= max_rim:
+                loops.append(loop)
     corner = {}
     if FT is not None:
         for k in range(3):
@@ -179,7 +190,9 @@ def _subdivide(V, F, UV, FT):
     a, b = uniq[:, 0], uniq[:, 1]
     mid = 0.5 * (V[a] + V[b])
     proj = lambda q, p, n: q - np.einsum("ij,ij->i", q - p, n)[:, None] * n  # noqa: E731
-    mid = 0.25 * mid + 0.75 * 0.5 * (proj(mid, V[a], N[a]) + proj(mid, V[b], N[b]))
+    phong = 0.25 * mid + 0.75 * 0.5 * (proj(mid, V[a], N[a]) + proj(mid, V[b], N[b]))
+    smooth = np.einsum("ij,ij->i", N[a], N[b]) >= 0.7
+    mid = np.where(smooth[:, None], phong, mid)
     m01, m12, m20 = nv + inv[:nf], nv + inv[nf:2 * nf], nv + inv[2 * nf:]
     F2 = np.concatenate([np.c_[F[:, 0], m01, m20], np.c_[m01, F[:, 1], m12], np.c_[m20, m12, F[:, 2]],
                          np.c_[m01, m12, m20]])

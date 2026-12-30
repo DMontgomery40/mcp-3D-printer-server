@@ -3,8 +3,8 @@ Use for: a knob, thumbwheel or handwheel that takes a bought bolt or nut; replac
 Pattern: revolve a rounded 2D profile, then pattern a cutter round the axis (polar flutes) and cut the hex pocket
 Modelled on: JW Winco GN 7336 hollow knurled knob, size 34 (https://www.jwwinco.com/en-us/products/2.2-Tensioning-clamping-with-handles/Knurled-knobs/GN-7336-Plastic-Hollow-Knurled-Knobs-without-Tapped-Insert)
 Published sizes used: grip diameter d1 = 34, hub d3 = 16, height h1 = 21, bore d4 = 6.1, hexagon A/F = 10 (maker, URL above, converted from its inch table); M6 hex head across flats s = 10, head height k = 4 (ISO 4017, https://boltsparts.github.io/en/parts/standards/ISO4017.html)
-Concept: A thumb knob that turns an ordinary M6 hex bolt into a clamping screw. The bolt drops in from the top, its head sits in the hex pocket and the thread leaves through the hub. Turning the knob drives the six flats; tightening pulls the head down onto the pocket floor, which is the full solid hub, so the clamp load goes straight through the hub into the work. Prints as modelled: hub on the bed, hex pocket UP, no supports, because the underside of the grip is a 45 degree cone and the pocket is open to the top. PETG or PLA, 4 walls. One body.
-What makes this good: the crowned top and rounded rim sit in the palm, and eighteen finger-width flutes give grip without sharp teeth.
+Concept: The head of an M6 hex bolt drops into an open-top pocket. The flats transmit torque and the pocket floor carries head bearing pressure. Because the pocket is open at the top, keep the bolt captive with assembly preload, adhesive, a tight press-fit gauge or a top cap when unloaded. Measure the actual head and check clearance, remaining wall, head bearing and creep before choosing a clamp load. Print hub down and pocket up. Inspect the toolpaths under the grip cone and around the hole.
+What makes this good: the crowned top and rounded rim sit in the palm, and shallow flutes add texture to the grip.
 """
 from build123d import *
 
@@ -28,7 +28,7 @@ P = {
 
 def build():
     R, r_hub, H = P["grip_d"] / 2, P["hub_d"] / 2, P["height"]
-    z_cone = P["hub_h"] + (R - r_hub)   # 45 degree underside: it rises as far as it widens, so it prints unsupported
+    z_cone = P["hub_h"] + (R - r_hub)   # 45 degree underside: it rises as far as it widens
     z_rim = H - P["crown"]
 
     # Half profile in (radius, height): crown arc that is flat at the axis, rim, 45 degree cone, hub with a bed chamfer.

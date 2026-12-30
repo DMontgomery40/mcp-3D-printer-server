@@ -1,0 +1,373 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import JSZip from 'jszip';
+
+const distDir = process.env.SLICE_TEST_DIST
+  ? path.resolve(process.env.SLICE_TEST_DIST)
+  : path.resolve(path.dirname(new URL(import.meta.url).pathname), '../dist');
+
+const {
+  inspectProjectFilaments,
+  resolveProjectFilamentPaths,
+  assertSlicedMaterialsMatchProject,
+} = await import(pathToFileURL(path.join(distDir, 'slicer/project-filaments.js')).href);
+
+async function write3mf(filePath, projectSettings, modelSettings) {
+  const zip = new JSZip();
+  zip.file('3D/3dmodel.model', '<?xml version="1.0"?><model><resources/><build/></model>');
+  if (projectSettings !== undefined) {
+    zip.file('Metadata/project_settings.config', JSON.stringify(projectSettings));
+  }
+  if (modelSettings !== undefined) {
+    zip.file('Metadata/model_settings.config', modelSettings);
+  }
+  await fs.writeFile(filePath, await zip.generateAsync({ type: 'nodebuffer' }));
+}
+
+async function seedFilamentDir(dir, profiles) {
+  await fs.mkdir(dir, { recursive: true });
+  const paths = {};
+  for (const [filename, data] of Object.entries(profiles)) {
+    const full = path.join(dir, filename);
+    await fs.writeFile(full, JSON.stringify({ type: 'filament', instantiation: 'true', ...data }));
+    paths[filename] = full;
+  }
+  return paths;
+}
+
+test('omitted load_filaments resolves heterogeneous PETG-TRANSLUCENT + TPU-90A to exact installed grades instead of multiplying default', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'proj-fila-'));
+  try {
+    const filaDir = path.join(root, 'filament');
+    const files = await seedFilamentDir(filaDir, {
+      'Generic PETG @BBL H3C.json': { name: 'Generic PETG @BBL H3C', filament_type: ['PETG'], filament_id: 'GFG99', filament_diameter: ['1.75'] },
+      'Bambu PETG Translucent @BBL H3C.json': { name: 'Bambu PETG Translucent @BBL H3C', filament_type: ['PETG'], filament_id: 'GFG01', filament_diameter: ['1.75'] },
+      'Bambu TPU 90A @BBL H3C.json': { name: 'Bambu TPU 90A @BBL H3C', filament_type: ['TPU'], filament_id: 'GFU03', filament_diameter: ['1.75'] },
+      'Bambu TPU 75A @BBL H3C.json': { name: 'Bambu TPU 75A @BBL H3C', filament_type: ['TPU'], filament_id: 'GFU06', filament_diameter: ['2.85'] },
+      'Inland PETG Translucent Clear.json': { name: 'Inland PETG Translucent Clear', filament_type: ['PETG'], filament_diameter: ['1.75'] },
+    });
+
+    const modelPath = path.join(root, 'mixed.3mf');
+    await write3mf(modelPath, {
+      filament_type: ['PETG-TRANSLUCENT', 'TPU-90A'],
+      filament_colour: ['#FFFFFF', '#56B7E6'],
+    });
+    const info = await inspectProjectFilaments(modelPath, 1);
+    assert.ok(info);
+
+    // 1. Omitted load_filaments (machine default only): resolves each slot to its exact grade!
+    const auto = resolveProjectFilamentPaths({
+      info,
+      filamentPaths: [files['Generic PETG @BBL H3C.json']],
+      explicitFilaments: false,
+      printerPreset: 'Bambu Lab H3C 0.4 nozzle',
+      profileDirs: [filaDir],
+    });
+    assert.deepEqual(auto.filamentPaths, [
+      files['Bambu PETG Translucent @BBL H3C.json'],
+      files['Bambu TPU 90A @BBL H3C.json'],
+    ]);
+    assert.equal(auto.expandedFromSingle, false);
+
+    // 2. Explicit single load_filaments on heterogeneous project is refused (never silently turns PETG into TPU or TPU into PETG).
+    assert.throws(() => resolveProjectFilamentPaths({
+      info,
+      filamentPaths: [files['Bambu TPU 90A @BBL H3C.json']],
+      explicitFilaments: true,
+      printerPreset: 'Bambu Lab H3C 0.4 nozzle',
+      profileDirs: [filaDir],
+    }), /heterogeneous materials/i);
+
+    // 3. Explicit per-slot load_filaments (human reprint override) is honored verbatim!
+    const explicit = resolveProjectFilamentPaths({
+      info,
+      filamentPaths: [files['Generic PETG @BBL H3C.json'], files['Generic PETG @BBL H3C.json']],
+      explicitFilaments: true,
+      printerPreset: 'Bambu Lab H3C 0.4 nozzle',
+      profileDirs: [filaDir],
+    });
+    assert.deepEqual(explicit.filamentPaths, [files['Generic PETG @BBL H3C.json'], files['Generic PETG @BBL H3C.json']]);
+
+    // 4. Custom library preset & 2.85 mm TPU285 resolve accurately (2.85 mm never falls back to 1.75 mm TPU).
+    const customAnd285 = path.join(root, 'custom285.3mf');
+    await write3mf(customAnd285, {
+      filament_settings_id: ['Inland PETG Translucent Clear', 'Bambu TPU 75A (2.85mm)'],
+      filament_type: ['PETG', 'TPU'],
+      filament_diameter: ['1.75', '2.85'],
+    });
+    const info285 = await inspectProjectFilaments(customAnd285, 1);
+    const res285 = resolveProjectFilamentPaths({
+      info: info285,
+      filamentPaths: [files['Generic PETG @BBL H3C.json']],
+      explicitFilaments: false,
+      printerPreset: 'Bambu Lab H3C 0.4 nozzle',
+      profileDirs: [filaDir],
+    });
+    assert.deepEqual(res285.filamentPaths, [
+      files['Inland PETG Translucent Clear.json'],
+      files['Bambu TPU 75A @BBL H3C.json'],
+    ]);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('unresolved declared material fails closed; same-material multi-colour, colour-only, geometry-only, and multi-plate partials work cleanly', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'proj-fila-edge-'));
+  try {
+    const filaDir = path.join(root, 'filament');
+    const files = await seedFilamentDir(filaDir, {
+      'Generic PETG @BBL P1S.json': { name: 'Generic PETG @BBL P1S', filament_type: ['PETG'], filament_diameter: ['1.75'] },
+      'Bambu PLA Basic @BBL P1S.json': { name: 'Bambu PLA Basic @BBL P1S', filament_type: ['PLA'], filament_diameter: ['1.75'] },
+    });
+
+    // 1. Missing TPU profile on heterogeneous PETG + TPU-90A fails closed (never substitutes Generic PETG).
+    const missingTpu = path.join(root, 'missing-tpu.3mf');
+    await write3mf(missingTpu, { filament_type: ['PETG', 'TPU-90A'] });
+    const missingInfo = await inspectProjectFilaments(missingTpu, 1);
+    assert.throws(() => resolveProjectFilamentPaths({
+      info: missingInfo,
+      filamentPaths: [files['Generic PETG @BBL P1S.json']],
+      explicitFilaments: false,
+      printerPreset: 'Bambu Lab P1S 0.4 nozzle',
+      profileDirs: [filaDir],
+    }), /slot 2.*TPU-90A/i);
+
+    // 2. Homogeneous multi-colour PLA allows 1 explicit profile (human reprint in PETG).
+    const multiPla = path.join(root, 'multi-pla.3mf');
+    await write3mf(multiPla, { filament_type: ['PLA', 'PLA'], filament_colour: ['#FF0000', '#0000FF'] });
+    const reprint = resolveProjectFilamentPaths({
+      info: (await inspectProjectFilaments(multiPla, 1)),
+      filamentPaths: [files['Generic PETG @BBL P1S.json']],
+      explicitFilaments: true,
+      printerPreset: 'Bambu Lab P1S 0.4 nozzle',
+      profileDirs: [filaDir],
+    });
+    assert.equal(reprint.expandedFromSingle, true);
+    assert.deepEqual(reprint.filamentPaths, [files['Generic PETG @BBL P1S.json'], files['Generic PETG @BBL P1S.json']]);
+
+    // 3. Colour-only (missing material identity) uses machine default without blocking.
+    const colorOnly = path.join(root, 'color-only.3mf');
+    await write3mf(colorOnly, { filament_colour: ['#112233', '#445566'] });
+    const colorRes = resolveProjectFilamentPaths({
+      info: (await inspectProjectFilaments(colorOnly, 1)),
+      filamentPaths: [files['Bambu PLA Basic @BBL P1S.json']],
+      explicitFilaments: false,
+      printerPreset: 'Bambu Lab P1S 0.4 nozzle',
+      profileDirs: [filaDir],
+    });
+    assert.deepEqual(colorRes.filamentPaths, [files['Bambu PLA Basic @BBL P1S.json'], files['Bambu PLA Basic @BBL P1S.json']]);
+
+    // 4. Geometry-only 3MF returns undefined from inspectProjectFilaments.
+    const geomOnly = path.join(root, 'geom.3mf');
+    await write3mf(geomOnly, undefined);
+    assert.equal(await inspectProjectFilaments(geomOnly, 1), undefined);
+
+    // 5. Multi-plate partial: plate 2 uses only slot 1 (PLA), while plate 1's unused slot 2 (TPU-90A) is uninstalled -> plate 2 succeeds!
+    const multiPlate = path.join(root, 'multi-plate.3mf');
+    await write3mf(
+      multiPlate,
+      { filament_type: ['PLA', 'TPU-90A'] },
+      `<config>
+        <object id="1"><metadata key="extruder" value="2"/></object>
+        <object id="2"><metadata key="extruder" value="1"/></object>
+        <plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="1"/></model_instance></plate>
+        <plate><metadata key="plater_id" value="2"/><model_instance><metadata key="object_id" value="2"/></model_instance></plate>
+      </config>`,
+    );
+    const p2Info = await inspectProjectFilaments(multiPlate, 2);
+    const p2Res = resolveProjectFilamentPaths({
+      info: p2Info,
+      filamentPaths: [files['Bambu PLA Basic @BBL P1S.json']],
+      explicitFilaments: false,
+      printerPreset: 'Bambu Lab P1S 0.4 nozzle',
+      profileDirs: [filaDir],
+    });
+    assert.equal(p2Res.filamentPaths[0], files['Bambu PLA Basic @BBL P1S.json']);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('assertSlicedMaterialsMatchProject rejects flex->rigid substitution (including post-cache) unless explicit per-slot override', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'proj-fila-post-'));
+  try {
+    const src = path.join(root, 'model.3mf');
+    const badOut = path.join(root, 'bad-sliced.3mf');
+    const goodOut = path.join(root, 'good-sliced.3mf');
+    await write3mf(src, { filament_type: ['PETG-TRANSLUCENT', 'TPU-90A'] });
+    await write3mf(badOut, { filament_type: ['PETG', 'PETG'], filament_settings_id: ['Generic PETG @BBL H3C', 'Generic PETG @BBL H3C'] });
+    await write3mf(goodOut, { filament_type: ['PETG', 'TPU'], filament_settings_id: ['Generic PETG @BBL H3C', 'Bambu TPU 90A @BBL H3C'] });
+
+    await assert.rejects(
+      () => assertSlicedMaterialsMatchProject(src, badOut, 1, false),
+      /slot 2 declared TPU-90A but sliced as Generic PETG/i,
+    );
+    await assert.doesNotReject(() => assertSlicedMaterialsMatchProject(src, goodOut, 1, false));
+    await assert.doesNotReject(() => assertSlicedMaterialsMatchProject(src, badOut, 1, true));
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('hardening: distinct TPU hardnesses, filled vs unfilled, support, Tier 3 specialty guard, user preset precedence, inherited @base leaves, 0-slot process-only, filament_ids plural & generic GFG99', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'proj-fila-hard-'));
+  try {
+    const sysDir = path.join(root, 'system');
+    const userDir = path.join(root, 'user');
+    const sys = await seedFilamentDir(sysDir, {
+      'fdm_filament_tpu285_base.json': {
+        name: 'fdm_filament_tpu285_base',
+        instantiation: 'false',
+        filament_type: ['TPU'],
+        filament_id: 'GFU06',
+        filament_diameter: ['2.85'],
+      },
+      'Bambu TPU 75A @BBL H3C.json': {
+        name: 'Bambu TPU 75A @BBL H3C',
+        inherits: 'fdm_filament_tpu285_base',
+        compatible_printers: ['Bambu Lab H3C 0.4 nozzle'],
+      },
+      'Bambu PLA Aero @BBL H3C.json': { name: 'Bambu PLA Aero @BBL H3C', filament_type: ['PLA'], filament_id: 'GFA11', filament_diameter: ['1.75'] },
+      'Bambu PLA Silk @BBL H3C.json': { name: 'Bambu PLA Silk @BBL H3C', filament_type: ['PLA'], filament_id: 'GFA05', filament_diameter: ['1.75'] },
+      'Bambu PLA Basic @BBL H3C.json': { name: 'Bambu PLA Basic @BBL H3C', filament_type: ['PLA'], filament_id: 'GFA00', filament_diameter: ['1.75'] },
+      'Bambu PLA-CF @BBL H3C.json': { name: 'Bambu PLA-CF @BBL H3C', filament_type: ['PLA-CF'], filament_id: 'GFA50', filament_diameter: ['1.75'] },
+      'Bambu Support For PLA @BBL H3C.json': { name: 'Bambu Support For PLA @BBL H3C', filament_type: ['PLA'], filament_id: 'GFS05', filament_diameter: ['1.75'] },
+      'Bambu TPU 85A @BBL H3C.json': { name: 'Bambu TPU 85A @BBL H3C', filament_type: ['TPU'], filament_id: 'GFU04', filament_diameter: ['1.75'] },
+      'Bambu TPU 95A HF @BBL H3C.json': { name: 'Bambu TPU 95A HF @BBL H3C', filament_type: ['TPU'], filament_id: 'GFU00', filament_diameter: ['1.75'] },
+      'Bambu TPU for AMS @BBL H3C.json': { name: 'Bambu TPU for AMS @BBL H3C', filament_type: ['TPU-AMS'], filament_id: 'GFU02', filament_diameter: ['1.75'] },
+      'Generic TPU @BBL H3C.json': { name: 'Generic TPU @BBL H3C', filament_type: ['TPU'], filament_id: 'GFU99', filament_diameter: ['1.75'] },
+      'Generic PETG @BBL H3C.json': { name: 'Generic PETG @BBL H3C', filament_type: ['PETG'], filament_id: 'GFG99', filament_diameter: ['1.75'] },
+      'Bambu PETG Translucent @BBL H3C.json': { name: 'Bambu PETG Translucent @BBL H3C', filament_type: ['PETG'], filament_id: 'GFG01', filament_diameter: ['1.75'] },
+    });
+    const usr = await seedFilamentDir(userDir, {
+      'Inland PETG Translucent Clear.json': {
+        name: 'Inland PETG Translucent Clear',
+        filament_type: ['PETG'],
+        filament_id: 'GFG99',
+        filament_diameter: ['1.75'],
+      },
+      'Bambu PLA Basic @BBL H3C.json': {
+        name: 'Bambu PLA Basic @BBL H3C',
+        filament_type: ['PLA'],
+        filament_id: 'GFA00',
+        filament_diameter: ['1.75'],
+      },
+    });
+
+    // 1. Distinct TPU hardnesses (85A vs 95A via legacy GFU01 alias) never collapse.
+    const twoTpu = path.join(root, 'two-tpu.3mf');
+    await write3mf(twoTpu, {
+      filament_settings_id: ['Bambu TPU 85A @BBL H3C', 'Bambu TPU 95A @BBL H3C'],
+      filament_type: ['TPU', 'TPU'],
+      filament_ids: ['GFU04', 'GFU01'],
+    });
+    const twoTpuInfo = await inspectProjectFilaments(twoTpu, 1);
+    const twoTpuRes = resolveProjectFilamentPaths({
+      info: twoTpuInfo,
+      filamentPaths: [sys['Generic TPU @BBL H3C.json']],
+      explicitFilaments: false,
+      printerPreset: 'Bambu Lab H3C 0.4 nozzle',
+      systemDirs: [sysDir],
+      userDirs: [userDir],
+    });
+    assert.deepEqual(twoTpuRes.filamentPaths, [
+      sys['Bambu TPU 85A @BBL H3C.json'],
+      sys['Bambu TPU 95A HF @BBL H3C.json'],
+    ]);
+
+    // Post-cache/post-slice guard rejects collapsing two TPU hardnesses to one grade or generic TPU.
+    const collapsedTpu = path.join(root, 'collapsed-tpu.3mf');
+    await write3mf(collapsedTpu, {
+      filament_settings_id: ['Generic TPU @BBL H3C', 'Generic TPU @BBL H3C'],
+      filament_type: ['TPU', 'TPU'],
+      filament_ids: ['GFU99', 'GFU99'],
+    });
+    await assert.rejects(
+      () => assertSlicedMaterialsMatchProject(twoTpu, collapsedTpu, 1, false),
+      /slot 1 declared.*TPU 85A/i,
+    );
+
+    // 2. Filled vs unfilled (PLA vs PLA-CF) + Support + Tier 3 alphabetical guard (never picks PLA Aero/Silk for plain PLA).
+    const filledAndSupport = path.join(root, 'filled-support.3mf');
+    await write3mf(filledAndSupport, {
+      filament_type: ['PLA', 'PLA-CF', 'Support For PLA'],
+    });
+    const fsInfo = await inspectProjectFilaments(filledAndSupport, 1);
+    const fsRes = resolveProjectFilamentPaths({
+      info: fsInfo,
+      filamentPaths: [sys['Generic PETG @BBL H3C.json']],
+      explicitFilaments: false,
+      printerPreset: 'Bambu Lab H3C 0.4 nozzle',
+      systemDirs: [sysDir],
+      userDirs: [userDir],
+    });
+    assert.deepEqual(fsRes.filamentPaths, [
+      usr['Bambu PLA Basic @BBL H3C.json'], // Tier 3 picks standard PLA Basic (user copy), NEVER PLA Aero or PLA Silk
+      sys['Bambu PLA-CF @BBL H3C.json'],
+      sys['Bambu Support For PLA @BBL H3C.json'],
+    ]);
+
+    // 3. Dynamic inherited @base profile (2.85mm TPU 75A leaf inherits diameter & filament_id from @base).
+    const inh285 = path.join(root, 'inh-285.3mf');
+    await write3mf(inh285, {
+      filament_ids: ['GFU06'],
+      filament_type: ['TPU'],
+    });
+    const inhRes = resolveProjectFilamentPaths({
+      info: (await inspectProjectFilaments(inh285, 1)),
+      filamentPaths: [sys['Generic PETG @BBL H3C.json']],
+      explicitFilaments: false,
+      printerPreset: 'Bambu Lab H3C 0.4 nozzle',
+      systemDirs: [sysDir],
+      userDirs: [userDir],
+    });
+    assert.deepEqual(inhRes.filamentPaths, [sys['Bambu TPU 75A @BBL H3C.json']]);
+
+    // 4. Studio plural filament_ids with generic GFG99 must NOT erase specific user preset name or Bambu PETG Translucent!
+    const pluralGfg99 = path.join(root, 'plural-gfg99.3mf');
+    await write3mf(pluralGfg99, {
+      filament_settings_id: ['Inland PETG Translucent Clear', 'Bambu PETG Translucent'],
+      filament_type: ['PETG', 'PETG'],
+      filament_ids: ['GFG99', 'GFG99'],
+    });
+    const gfgInfo = await inspectProjectFilaments(pluralGfg99, 1);
+    assert.equal(gfgInfo.slots[0].filamentId, 'GFG99');
+    const gfgRes = resolveProjectFilamentPaths({
+      info: gfgInfo,
+      filamentPaths: [sys['Generic PETG @BBL H3C.json']],
+      explicitFilaments: false,
+      printerPreset: 'Bambu Lab H3C 0.4 nozzle',
+      systemDirs: [sysDir],
+      userDirs: [userDir],
+    });
+    assert.deepEqual(gfgRes.filamentPaths, [
+      usr['Inland PETG Translucent Clear.json'],
+      sys['Bambu PETG Translucent @BBL H3C.json'],
+    ]);
+
+    // 5. Legacy GFL00 alias resolves to Bambu PLA Basic (GFA00) with user preset precedence.
+    const alias3mf = path.join(root, 'alias-gfl00.3mf');
+    await write3mf(alias3mf, { filament_ids: ['GFL00'] });
+    const aliasRes = resolveProjectFilamentPaths({
+      info: (await inspectProjectFilaments(alias3mf, 1)),
+      filamentPaths: [sys['Generic PETG @BBL H3C.json']],
+      explicitFilaments: false,
+      printerPreset: 'Bambu Lab H3C 0.4 nozzle',
+      systemDirs: [sysDir],
+      userDirs: [userDir],
+    });
+    assert.deepEqual(aliasRes.filamentPaths, [usr['Bambu PLA Basic @BBL H3C.json']]);
+
+    // 6. 0-slot process-only project_settings.config returns undefined without throwing (preserves saved process choices).
+    const processOnly = path.join(root, 'process-only.3mf');
+    await write3mf(processOnly, { layer_height: '0.16', wall_loops: '3' });
+    assert.equal(await inspectProjectFilaments(processOnly, 1), undefined);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

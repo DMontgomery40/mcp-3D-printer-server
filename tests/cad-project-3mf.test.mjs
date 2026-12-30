@@ -279,6 +279,22 @@ test("cad_run edits a designer's 3MF and makes a new two-plate project (real CAD
   const listed = await call("list_3mf_plates", { three_mf_path: edited.three_mf });
   assert.deepEqual(listed.plates.map(plate => plate.parts.map(part => [part.name, part.filament])), [[["Body", 1], ["Badge", 2], ["Trim", 1]], [["Lid", 2]]]);
   assert.deepEqual(listed.project_filaments.map(filament => filament.colour), ["#000000", "#FEC600", "#5B6579"]);
+  const folded = await call("cad_run", { mode: "mesh", output_dir: dir, name: "folded", final: true,
+    script: `import trimesh
+P = {"side": 10.0}
+def build():
+    part = trimesh.creation.box([P["side"]] * 3)
+    part.vertices[part.vertices.sum(axis=1).argmax()] = [0.31, 0.51, -7.]
+    project = project_3mf()
+    project.add_part(part, name="Folded", filament=1)
+    return project
+` });
+  assert.equal(folded.checks.printable_part_meshes, false);
+  assert.equal(folded.valid, false);
+  assert.equal(folded.final, false);
+  assert.equal(folded.three_mf, undefined);
+  assert.equal(folded.three_mf_withheld, true);
+  assert.match(folded.problems.join(" "), /crossing triangles/);
   const made = await call("cad_run", { script: NEW, output_dir: dir, name: "coaster" });
   assert.equal(made.valid, true);
   assert.deepEqual(made.problems, [], "an object's own parts are one body for the checks: the inlay is not a fused-bodies problem");
@@ -340,6 +356,9 @@ ${body}
   assert.equal(tampered.final, false);
   assert.equal(tampered.design_checks, undefined, "tampered part STL must omit design_checks evidence");
   assert.equal(tampered.part_stl_sha256, undefined);
+  assert.equal(tampered.three_mf, undefined);
+  assert.equal(tampered.three_mf_withheld, true);
+  assert.equal(fs.existsSync(tampered.stl.replace(/\.stl$/, ".3mf")), false);
   assert.ok(tampered.purpose.requirements.some(q => q.requirement === "printable part meshes" && q.status === "fail"), JSON.stringify(tampered.purpose.requirements));
 
   const openStl = await call("cad_run", {

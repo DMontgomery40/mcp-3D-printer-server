@@ -1,3 +1,4 @@
+import { validNotices, type NativeNotice } from "./slice-notices.js";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -17,15 +18,48 @@ import path from "node:path";
  * SLICE_CACHE_ENTRIES (default 16) slices are kept.
  */
 export interface SlicerRun {
+  /** Only normalized, bounded diagnostics. Preserve these with a cache hit
+   * even when the original CLI didn't write any result.json. */
+  notices?: NativeNotice[];
   command: string;
   args: string[];
   /** What the slicer writes, kept and restored: files, or directories it fills. */
   outputs: string[];
   /** Folders it writes into that aren't kept as a whole (an --outputdir shared with other files). */
   locations?: string[];
+  /** Controlled staged profile directories (e.g. Orca BBL.opc --datadir) hashed by sorted file contents. */
+  stagedDirs?: string[];
 }
 
-const KEY_VERSION = 1;
+export interface SliceRecipe {
+  sha256: string;
+  scope: "local" | "session";
+}
+
+export interface SliceProbe {
+  /** When true, resolve and record `result` then abort before restoring cache or launching the slicer. */
+  only: boolean;
+  /** Top-level postprocessing / multi-pass inputs (e.g. pauseAtLayers, insert sites) not yet in pass-1 CLI args. */
+  extra?: Record<string, unknown>;
+  /** Populated on the first resolved pass so multi-pass slices match `recipe_only: true`. */
+  result?: SliceRecipe;
+}
+
+const KEY_VERSION = 4;
+
+export class SliceCacheMiss extends Error {
+  constructor(){super("No matching verified slice.");}
+}
+export function cachedSliceOrMiss<T>(pending:Promise<T>){
+  return pending.catch(error=>{
+    if(error instanceof SliceCacheMiss)return undefined;
+    throw error;
+  });
+}
+export const cacheMissResult=(recipe?: SliceRecipe)=>({content:[{type:"text" as const,text:"No matching verified slice."}],
+    structuredContent:{cache_miss:true,...(recipe?{slice_recipe:recipe}:{})}});
+export const recipeOnlyResult=(recipe: SliceRecipe)=>({content:[{type:"text" as const,text:recipe.sha256}],
+    structuredContent:{recipe_only:true,slice_recipe:recipe}});
 /** This server's package name and version: a new release slices again. */
 const PACKAGE = (() => {
   try {
@@ -65,20 +99,169 @@ function onPath(command: string): string | undefined {
   return undefined;
 }
 
-/** The run's cache key, or undefined when it can't be identified exactly (then it is never cached). */
-export async function sliceCacheKey(run: SlicerRun): Promise<string | undefined> {
-  if (!enabled()) return undefined;
-  // Never a reason for a slice to fail: anything unreadable means this run isn't kept.
-  try { return await keyOf(run); } catch { return undefined; }
+function canonicalJson(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalJson);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>)
+        .filter(([, v]) => v !== undefined)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, v]) => [k, canonicalJson(v)]),
+    );
+  }
+  return value;
 }
 
-async function keyOf(run: SlicerRun): Promise<string | undefined> {
+function finalizeRecipeSha(baseKey: string, extra?: Record<string, unknown>): string {
+  if (!extra || !Object.keys(extra).length) return baseKey;
+  return createHash("sha256")
+    .update(JSON.stringify({ v: KEY_VERSION, key: baseKey, extra: canonicalJson(extra) }))
+    .digest("hex");
+}
+
+interface ExecutableIdentity {
+  scope: "local" | "session";
+  chain: Array<{ path: string; size: number; mtimeMs: number; bytes: string }>;
+}
+
+const OPAQUE_LAUNCHERS = new Set([
+  "env", "sh", "bash", "zsh", "dash", "ksh", "fish",
+  "node", "nodejs", "deno", "bun",
+  "python", "python2", "python3", "perl", "ruby",
+  "flatpak", "snap", "appimage-run", "firejail", "bwrap", "docker", "podman", "xvfb-run",
+]);
+
+function isLauncher(name: string): boolean {
+  const base = name.toLowerCase().replace(/\.exe$/, "");
+  return OPAQUE_LAUNCHERS.has(base) || /^(?:python|ruby|node|perl|pypy)(?:\d+(?:\.\d+)*)?$/.test(base);
+}
+
+/**
+ * Inspect an executable and follow ONLY pure `exec "<binary>" "$@"` wrapper scripts (up to 4 hops)
+ * so updating the real slicer binary behind a wrapper invalidates the key. Any non-pure launcher
+ * (extra commands, logging, `cd`, `if`, sourced config, `env`/interpreter/Flatpak args, unresolved
+ * target, or execute-only binary) gets `scope: "session"` (never `undefined`, never cached on disk).
+ */
+async function inspectExecutable(
+  executable: string,
+  hashOnce: (resolved: string) => Promise<string>,
+): Promise<ExecutableIdentity | undefined> {
+  const chain: ExecutableIdentity["chain"] = [];
+  const seen = new Set<string>();
+  let current: string | undefined = executable;
+  for (let hop = 0; hop < 4 && current; hop++) {
+    let real: string;
+    let stat: fs.Stats;
+    try {
+      real = fs.realpathSync(current);
+      stat = await fs.promises.stat(real);
+    } catch {
+      return chain.length ? { scope: "session", chain } : undefined;
+    }
+    if (!stat.isFile() || seen.has(real)) return chain.length ? { scope: "session", chain } : undefined;
+    seen.add(real);
+
+    // Check for `#!` shebang by reading only the header. Execute-only binaries (EACCES/EPERM)
+    // still receive a deterministic session recipe instead of failing with undefined.
+    let head = Buffer.alloc(0);
+    let bytes: string;
+    try {
+      const fd = await fs.promises.open(real, "r");
+      try {
+        const buf = Buffer.alloc(Math.min(stat.size, 65536));
+        const { bytesRead } = await fd.read(buf, 0, buf.length, 0);
+        head = buf.subarray(0, bytesRead);
+      } finally {
+        await fd.close();
+      }
+      bytes = await hashOnce(real);
+    } catch {
+      chain.push({ path: real, size: stat.size, mtimeMs: stat.mtimeMs, bytes: "unreadable" });
+      return { scope: "session", chain };
+    }
+    chain.push({ path: real, size: stat.size, mtimeMs: stat.mtimeMs, bytes });
+
+    if (head.length < 2 || head[0] !== 0x23 || head[1] !== 0x21) {
+      const base = path.basename(real).toLowerCase();
+      return { scope: isLauncher(base) ? "session" : "local", chain };
+    }
+    if (stat.size > 65536) return { scope: "session", chain };
+
+    // Only a provably pure wrapper (`#!/...` + comments/blank lines + one `exec "<target>" "$@"`)
+    // may resolve to `local`. Any other statement (cd, if, logging, sourcing, extra args) -> `session`.
+    const lines = head.toString("utf8").split(/\r?\n/);
+    if (!/^#!\s*\/(?:usr\/)?bin\/(?:sh|bash|dash|zsh)\s*$/.test(lines[0] ?? "")) {
+      return { scope: "session", chain };
+    }
+    const codeLines = lines.slice(1).map(line => line.trim()).filter(line => line && !line.startsWith("#"));
+    if (codeLines.length !== 1) return { scope: "session", chain };
+    const match = codeLines[0]!.match(
+      /^exec\s+(?:"([^"$`\\]+)"|'([^']+)'|([a-zA-Z0-9_./+-]+))\s+"\$@"$/,
+    );
+    const rawTarget = match?.[1] ?? match?.[2] ?? match?.[3];
+    if (!rawTarget || rawTarget.startsWith("-") || isLauncher(path.basename(rawTarget))) {
+      return { scope: "session", chain };
+    }
+    // exec resolves ./slicer relative to the *caller's* working directory.
+    // Resolving it relative to the wrapper could hash a different executable.
+    const next = path.isAbsolute(rawTarget) ? rawTarget
+      : /[\\/]/.test(rawTarget) ? undefined : onPath(rawTarget);
+    if (!next) return { scope: "session", chain };
+    current = next;
+  }
+  return { scope: "session", chain };
+}
+
+/** Recursively hashes only a controlled staged profile directory (no symlinks, sorted entries). */
+async function stagedDirDigest(dir: string, hashOnce: (resolved: string) => Promise<string>): Promise<string | undefined> {
+  const hash = createHash("sha256");
+  const walk = async (current: string, rel: string): Promise<boolean> => {
+    const entries = (await fs.promises.readdir(current)).sort();
+    for (const name of entries) {
+      const full = path.join(current, name);
+      const childRel = rel ? `${rel}/${name}` : name;
+      let info: fs.Stats;
+      try { info = await fs.promises.lstat(full); } catch { return false; }
+      if (info.isSymbolicLink()) return false;
+      if (info.isDirectory()) {
+        hash.update(JSON.stringify(["d", childRel]));
+        if (!await walk(full, childRel)) return false;
+      } else if (info.isFile()) {
+        hash.update(JSON.stringify(["f", childRel, await hashOnce(full)]));
+      } else {
+        return false;
+      }
+    }
+    return true;
+  };
+  try {
+    const rootInfo = await fs.promises.lstat(dir);
+    if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink()) return undefined;
+    if (!await walk(dir, "")) return undefined;
+    return `dir#${hash.digest("hex")}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The run's cache key, or undefined when it can't be cached on disk. Always populates `probe` when provided. */
+export async function sliceCacheKey(run: SlicerRun, probe?: SliceProbe): Promise<string | undefined> {
+  let computed: { key: string; scope: "local" | "session" } | undefined;
+  try { computed = await keyOf(run); } catch { computed = undefined; }
+  if (computed && probe && !probe.result) {
+    probe.result = { sha256: finalizeRecipeSha(computed.key, probe.extra), scope: computed.scope };
+  }
+  if (probe?.only) throw new SliceCacheMiss();
+  if (!enabled() || !computed || computed.scope !== "local") return undefined;
+  return computed.key;
+}
+
+async function keyOf(run: SlicerRun): Promise<{ key: string; scope: "local" | "session" } | undefined> {
   const executable = onPath(run.command);
   if (!executable) return undefined;
-  let binary: fs.Stats;
-  try { binary = await fs.promises.stat(executable); } catch { return undefined; }
   const outputs = run.outputs.map(output => path.resolve(output));
   const places = [...outputs, ...(run.locations ?? []).map(location => path.resolve(location))];
+  const stagedDirs = (run.stagedDirs ?? []).map(dir => path.resolve(dir));
   const fileHashes = new Map<string, Promise<string>>();
   const hashOnce = (resolved: string) => {
     let pending = fileHashes.get(resolved);
@@ -88,6 +271,8 @@ async function keyOf(run: SlicerRun): Promise<string | undefined> {
     }
     return pending;
   };
+  const slicer = await inspectExecutable(executable, hashOnce);
+  if (!slicer) return undefined;
   const part = async (value: string): Promise<string | undefined> => {
     if (!value || value.startsWith("-")) return value;
     // A relative path is a file to the slicer too (resolved against this process's directory, as it is).
@@ -102,11 +287,23 @@ async function keyOf(run: SlicerRun): Promise<string | undefined> {
     const named = root >= 0 ? `<output ${root}>${resolved.slice(places[root].length)}` : path.isAbsolute(value) ? resolved : value;
     // A file is its bytes (and its extension, which tells the slicer what it is), not its often random name.
     if (info?.isFile()) return `file${path.extname(resolved).toLowerCase()}#${await hashOnce(resolved)}`;
-    // A folder's contents can't be hashed: such a run is never cached.
-    if (info?.isDirectory()) return undefined;
+    // Controlled staged profile directories (e.g. Orca BBL.opc --datadir) are hashed deterministically by contents.
+    if (info?.isDirectory()) {
+      if (stagedDirs.includes(resolved)) return await stagedDirDigest(resolved, hashOnce);
+      return undefined;
+    }
     return named;
   };
   const resolvedArgs = await Promise.all(run.args.map(async (arg, index) => {
+    // Studio's export name is relative to its output directory, unlike
+    // --output. Both names are destinations. Never discard an input path.
+    if(run.args[index-1]==="--export-3mf"&&path.basename(arg)===arg&&/\.3mf$/i.test(arg)){
+      const dir=run.args.indexOf("--outputdir");
+      if(dir>=0&&run.args[dir+1]){
+        const out=outputs.indexOf(path.resolve(run.args[dir+1],arg));
+        if(out>=0)return "<output "+out+">";
+      }
+    }
     const pieces = ["--load-settings", "--load-filaments"].includes(run.args[index - 1]) ? arg.split(";") : [arg];
     const parts = await Promise.all(pieces.map(piece => part(piece)));
     if (parts.some(value => value === undefined)) return undefined;
@@ -114,8 +311,9 @@ async function keyOf(run: SlicerRun): Promise<string | undefined> {
   }));
   if (resolvedArgs.some(value => value === undefined)) return undefined;
   const args = resolvedArgs as string[];
-  return createHash("sha256").update(JSON.stringify({ v: KEY_VERSION, server: PACKAGE,
-    slicer: { path: fs.realpathSync(executable), size: binary.size, mtimeMs: binary.mtimeMs }, args })).digest("hex");
+  const key = createHash("sha256").update(JSON.stringify({ v: KEY_VERSION, server: PACKAGE,
+    slicer: slicer.chain, args })).digest("hex");
+  return { key, scope: slicer.scope };
 }
 
 async function copyCow(source: string, target: string): Promise<void> {
@@ -125,6 +323,21 @@ async function copyCow(source: string, target: string): Promise<void> {
     return;
   }
   await fs.promises.cp(source, target, { recursive: true, force: true });
+}
+
+/** Checks cached G-code, slicer diagnostics, and optional directories. Never follow links in saved output. */
+async function outputDigest(target:string):Promise<string>{
+  const info=await fs.promises.lstat(target);
+  if(info.isFile())return fileHash(target);
+  if(!info.isDirectory())throw new Error("Unexpected saved slice entry.");
+  const h=createHash("sha256");
+  for(const child of (await fs.promises.readdir(target)).sort())
+    h.update(JSON.stringify([child,await outputDigest(path.join(target,child))]));
+  return h.digest("hex");
+}
+async function integrity(root:string,key:string,saved:number[],notices:unknown){
+  const parts=await Promise.all(saved.map(i=>outputDigest(path.join(root,String(i)))));
+  return createHash("sha256").update(JSON.stringify([key,saved,parts,notices])).digest("hex");
 }
 
 async function touch(target: string, at: Date): Promise<void> {
@@ -137,8 +350,11 @@ async function touch(target: string, at: Date): Promise<void> {
 export async function restoreSlice(key: string, run: SlicerRun): Promise<boolean> {
   const entry = path.join(sliceCacheRoot(), key);
   try {
-    const meta = JSON.parse(await fs.promises.readFile(path.join(entry, "meta.json"), "utf8")) as { outputs?: unknown; saved?: unknown };
+    const meta = JSON.parse(await fs.promises.readFile(path.join(entry, "meta.json"), "utf8")) as { outputs?: unknown; saved?: unknown; notices?: unknown; digest?: unknown };
     if (meta.outputs !== run.outputs.length || !Array.isArray(meta.saved)) return false;
+    if (run.notices && !validNotices(meta.notices)) return false;
+    if(!meta.saved.length||meta.saved.some(i=>!Number.isInteger(i)||i<0||i>=run.outputs.length)||
+       meta.digest!==await integrity(entry,key,meta.saved,meta.notices))return false;
     const saved = new Set(meta.saved.filter((index): index is number => typeof index === "number"));
     // Every output the slicer wrote must still be there, or this is no slice at all.
     for (const index of saved) if (!fs.existsSync(path.join(entry, String(index)))) return false;
@@ -151,6 +367,7 @@ export async function restoreSlice(key: string, run: SlicerRun): Promise<boolean
       await touch(output, now);
     }
     await fs.promises.utimes(entry, now, now);
+    if (run.notices && validNotices(meta.notices)) run.notices.push(...meta.notices);
     return true;
   } catch {
     return false;
@@ -159,6 +376,9 @@ export async function restoreSlice(key: string, run: SlicerRun): Promise<boolean
 
 /** Keeps a finished slice's outputs, whole or not at all; a failure to keep it never fails the slice. */
 export async function keepSlice(key: string, run: SlicerRun): Promise<void> {
+  // Re-verify all inputs before saving: if a profile or binary changed while slicing, never cache under the old key.
+  const verified = await keyOf(run).catch(() => undefined);
+  if (!verified || verified.scope !== "local" || verified.key !== key) return;
   const root = sliceCacheRoot();
   try {
     await fs.promises.mkdir(root, { recursive: true, mode: 0o700 });
@@ -170,7 +390,9 @@ export async function keepSlice(key: string, run: SlicerRun): Promise<void> {
         await copyCow(output, path.join(staging, String(index)));
         saved.push(index);
       }
-      await fs.promises.writeFile(path.join(staging, "meta.json"), JSON.stringify({ outputs: run.outputs.length, saved, keptAt: new Date().toISOString() }));
+      if(!saved.length)return;
+      const digest=await integrity(staging,key,saved,run.notices);
+      await fs.promises.writeFile(path.join(staging, "meta.json"), JSON.stringify({ digest, outputs: run.outputs.length, saved, notices:run.notices, keptAt: new Date().toISOString() }));
       await fs.promises.rm(path.join(root, key), { recursive: true, force: true });
       await fs.promises.rename(staging, path.join(root, key));
     } finally {

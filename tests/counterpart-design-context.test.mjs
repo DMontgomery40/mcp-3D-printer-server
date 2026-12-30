@@ -62,10 +62,17 @@ test("configured-only Bambu design context gives the configured model's limits a
   assert.equal((await service.designContext(target(undefined, "030FIXTURE"), true)).model, "a1mini");
   assert.deepEqual((await service.designContext(target(undefined, "030FIXTURE"), true)).volumeMm, [180, 180, 180]);
   const h3cConfigured = await service.designContext(target("", "32XFIXTURE"), true);
-  assert.deepEqual(h3cConfigured, { contract: "counterpart/1", model: "H3C", inventory: "unknown" });
-  const p3c = await service.designContext(target("P3C", "33XFIXTURE"), false);
+  assert.deepEqual(h3cConfigured, {
+    contract: "counterpart/1",
+    model: "h3c",
+    inventory: "unknown",
+    volumeMm: [330, 320, 325],
+    maxC: { nozzle: 350, bed: 120, chamber: 65 },
+    slicing: { mixedNozzleDiameters: false, sameFlowRequired: true, mixedAmsAndExternal: true },
+  });
+  const p3c = await service.designContext(target("P3C", "331FIXTURE"), false);
   assert.deepEqual(p3c, { contract: "counterpart/1", model: "P3C", inventory: "unknown" });
-  assert.deepEqual(reads, [], "configured_only H3C and non-H3C status-only printers are not read");
+  assert.deepEqual(reads, [], "configured_only H3C and status-only P3C are not read");
 });
 
 test("a fresh Bambu report adds nozzles, feed capacity and loaded spools without serials, hosts, paths or job details", async () => {
@@ -80,6 +87,7 @@ test("a fresh Bambu report adds nozzles, feed capacity and loaded spools without
   assert.deepEqual(result.loaded.map(({ slot, feed, label, material, colour }) => [slot, feed, label, material, colour]),
     [[0, "ams", "A1", "PLA", "#FF0000"], [2, "ams", "A3", "PETG", "#00FF00"], [254, "external", "External", "TPU", "#0000FF"]]);
   assert.equal(result.loaded[1].name, "PETG HF");
+  assert.deepEqual(result.loaded.map(t=>t.filamentId),["GFL99","GFG99","GFU99"]);
   assert.doesNotMatch(JSON.stringify(result), SECRETS);
 });
 
@@ -273,7 +281,7 @@ test("H3C design context exposes external TPU285 holders and mixed AMS + externa
   assert.equal(ctx.inventory, "reported");
   assert.equal(ctx.amsSlots, 9);
   assert.equal(ctx.externalHolders, 1);
-  assert.deepEqual(ctx.slicing, { mixedNozzleDiameters: false, mixedAmsAndExternal: true });
+  assert.deepEqual(ctx.slicing, { mixedNozzleDiameters: false, sameFlowRequired: true, mixedAmsAndExternal: true });
   assert.deepEqual(ctx.loaded.map(s => [s.slot, s.feed, s.material]), [[30, "ams", "TPU"], [248, "external", "TPU"]]);
   assert.equal(ctx.tools.find(t => t.dock === 8)?.flow, "tpu285");
   assert.equal(ctx.tools.find(t => t.dock === 8)?.slot, 248);
@@ -326,7 +334,7 @@ test("CounterpartService.designContext reads live H3C rack inventory, TPU285 ext
   assert.equal(ctx.inventory, "reported");
   assert.equal(ctx.amsSlots, 9);
   assert.equal(ctx.externalHolders, 1);
-  assert.deepEqual(ctx.slicing, { mixedNozzleDiameters: false, mixedAmsAndExternal: true });
+  assert.deepEqual(ctx.slicing, { mixedNozzleDiameters: false, sameFlowRequired: true, mixedAmsAndExternal: true });
   // Only dock 8 (TPU285) external spool 248 is kept; dock 1 (standard HS01) engaged with AMS-3H 1 has external spool 255 filtered out.
   assert.deepEqual(ctx.loaded.filter(s => s.feed === "external").map(s => [s.slot, s.label, s.material, s.colour]), [
     [248, "8-Ext", "TPU", "#84C4E3"],

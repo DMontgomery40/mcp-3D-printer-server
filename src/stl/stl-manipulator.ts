@@ -1,3 +1,8 @@
+import { CliNotices, type NativeNotice } from "../slicer/slice-notices.js";
+import type { RegionalSetting } from "../slicer/section-settings.js";
+import {prusaProcess, prusaPlain, embeddedPrusa} from "../slicer/prusa-process.js";
+import {runProcessSlice, type SlicePlan} from "../slicer/process-slice.js";
+import { verifySliceRouting } from "../safety/print-file.js";
 import { normalize3mfMetadata, sanitizePartialStudio3mf } from "../slicer/3mf-xml.js";
 import type * as THREE from 'three';
 import { mergeVerticesTypedArray } from './merge-vertices.js';
@@ -30,7 +35,7 @@ import { EventEmitter } from 'events';
 import * as crypto from 'crypto';
 import { detectProfilesRoot } from '../slicer/profile-flatten.js';
 import { listModelPlates } from '../counterpart/model-plates.js';
-import { flattenOrcaFilament } from '../slicer/filament-profiles.js';
+import { flattenOrcaFilament, flattenOrcaProcess } from '../slicer/filament-profiles.js';
 import { mergeProcessKeys } from '../slicer/print-quality.js';
 import {
   BambuCliProfilePreparer,
@@ -44,17 +49,24 @@ import {
 } from '../slicer/bambu-cli.js';
 import { runSlicerProcess } from '../slicer/run-slicer.js';
 import { prepareSlicerLaunch } from '../slicer/slicer-launch.js';
-import { keepSlice, restoreSlice, sliceCacheKey } from '../slicer/slice-cache.js';
+import { assertSlicedMaterialsMatchProject } from '../slicer/project-filaments.js';
+import { keepSlice, restoreSlice, sliceCacheKey, SliceCacheMiss } from '../slicer/slice-cache.js';
 import { SlicerError, asPreparationError } from '../slicer/slicer-error.js';
+import { nativeInsertSlice } from "../slicer/insert-native.js";
+import {rejectInsertPreview} from "../slicer/insert-marker.js";
+import { readInsertProject } from "../slicer/insert-project.js";
+import { retainAssembly } from "../slicer/insert-receipt.js";
+import { inspectOpenings, slicedLocations, type InsertPlan } from "../slicer/insert-check.js";
 import { customGcodesWithPauses, layerTops, machinePauseGcode, pausedLayers, readPlateGcode, readProjectCustomGcodes } from '../slicer/layer-pauses.js';
 
 export type { BambuSliceOptions } from '../slicer/bambu-cli.js';
 
 /** A sliced file, with the slicer's own result.json when it wrote one. */
-export type SliceOutput = { path: string; slicer_result?: Record<string, unknown> };
+export type SliceOutput = { path: string; insert_plan?:InsertPlan; process_plan?: SlicePlan; source_regions?:RegionalSetting[]; notices?:NativeNotice[]; slicer_result?: Record<string, unknown> };
 
 /** Print-sheet slicing overrides (PRD §8.4), applied on top of the selected profile. */
 export interface ProcessOverrides {
+  processIntent?: string;
   /** mm */
   layerHeight?: number;
   /** wall (perimeter) count */
@@ -72,8 +84,7 @@ export interface ProcessOverrides {
   supportThresholdAngle?: number;
 }
 
-/** Bambu Studio's and OrcaSlicer's support_type values. */
-export const SUPPORT_TYPES = ["normal(auto)", "tree(auto)", "normal(manual)", "tree(manual)"] as const;
+export { SUPPORT_TYPES } from '../slicer/process-overrides.js';
 
 /** Support overrides only Bambu Studio and OrcaSlicer take; PrusaSlicer and Cura refuse them. */
 function supportOverrideNames(overrides: ProcessOverrides | undefined): string[] {
@@ -87,6 +98,7 @@ function supportOverrideNames(overrides: ProcessOverrides | undefined): string[]
 /** Orca/Bambu Studio process keys; profile JSON values are strings. */
 export function orcaProcessOverrides(overrides: ProcessOverrides | undefined): Record<string, string> {
   const keys: Record<string, string> = {};
+  if (overrides?.processIntent !== undefined) keys.process_intent = overrides.processIntent;
   if (overrides?.layerHeight !== undefined) keys.layer_height = String(overrides.layerHeight);
   if (overrides?.wallLoops !== undefined) keys.wall_loops = String(overrides.wallLoops);
   if (overrides?.sparseInfillDensity !== undefined) keys.sparse_infill_density = overrides.sparseInfillDensity;
@@ -136,30 +148,10 @@ export function isBinaryGcode(file: string): boolean {
  * PrusaSlicer/Slic3r command-line options, which override the loaded config. A strength floor keeps the
  * loaded config's own `perimeters` / `fill_density` when they are already higher.
  */
-export function prusaSlicerOverrideArgs(overrides: ProcessOverrides | undefined, loadedConfigs: string[] = []): string[] {
+export function prusaSlicerOverrideArgs(overrides: ProcessOverrides | undefined, loadedConfigs: string[] = [], embedded=""): string[] {
   const unsupported = supportOverrideNames(overrides);
   if (unsupported.length) throw new Error(`${unsupported.join(", ")} apply to Bambu Studio and OrcaSlicer only; set them in the PrusaSlicer config passed as slicer_profile.`);
-  const args: string[] = [];
-  if (overrides?.layerHeight !== undefined) args.push('--layer-height', String(overrides.layerHeight));
-  const own = (key: string) => {
-    let value: number | undefined;
-    for (const config of loadedConfigs) {
-      let text = '';
-      try { text = fs.readFileSync(config, 'utf8'); } catch { continue; }
-      const match = new RegExp(`^\\s*${key}\\s*=\\s*([\\d.]+)`, 'm').exec(text);
-      if (match) value = Number(match[1]);
-    }
-    return value;
-  };
-  const floor = (exact: number | undefined, minimum: number | undefined, key: string) =>
-    exact ?? (minimum === undefined ? undefined : Math.max(minimum, own(key) ?? -1));
-  const walls = floor(overrides?.wallLoops, overrides?.wallLoopsFloor, 'perimeters');
-  const densityValue = floor(overrides?.sparseInfillDensity === undefined ? undefined : Number.parseFloat(overrides.sparseInfillDensity),
-    overrides?.sparseInfillDensityFloor === undefined ? undefined : Number.parseFloat(overrides.sparseInfillDensityFloor), 'fill_density');
-  const density = overrides?.sparseInfillDensity ?? (densityValue === undefined ? undefined : `${densityValue}%`);
-  if (walls !== undefined) args.push('--perimeters', String(walls));
-  if (density !== undefined) args.push('--fill-density', density);
-  return args;
+  return prusaProcess(orcaProcessOverrides(overrides),loadedConfigs,embedded);
 }
 import { scanGcodeThermal } from '../safety/gcode-thermal.js';
 
@@ -283,11 +275,12 @@ export class STLManipulator extends EventEmitter {
    * Generic OrcaSlicer: write the overrides over a copy of the process profile
    * (the settings file whose type is "process", else the last of two or more).
    */
-  private withOrcaProcessOverrides(
+  private async withOrcaProcessOverrides(
     profiles: { settingsProfiles: string[]; filamentProfiles: string[] },
     overrides: ProcessOverrides | undefined,
-    outputDir: string
-  ): { settingsProfiles: string[]; filamentProfiles: string[] } {
+    outputDir: string,
+    slicerPath: string
+  ): Promise<{ settingsProfiles: string[]; filamentProfiles: string[] }> {
     const keys = orcaProcessOverrides(overrides);
     if (!Object.keys(keys).length) return profiles;
     const parsed = profiles.settingsProfiles.map((profile) => {
@@ -302,7 +295,8 @@ export class STLManipulator extends EventEmitter {
         { slicerType: 'orcaslicer' });
     }
     const merged = path.join(outputDir, `process-overrides-${path.basename(profiles.settingsProfiles[index])}`);
-    fs.writeFileSync(merged, JSON.stringify(mergeProcessKeys(parsed[index], keys, "orcaslicer"), null, 2));
+    const process=await flattenOrcaProcess(profiles.settingsProfiles[index],parsed[index],{slicerPath});
+    fs.writeFileSync(merged, JSON.stringify(mergeProcessKeys(process, keys, "orcaslicer"), null, 2));
     const settingsProfiles = [...profiles.settingsProfiles];
     settingsProfiles[index] = merged;
     return { ...profiles, settingsProfiles };
@@ -395,8 +389,8 @@ export class STLManipulator extends EventEmitter {
   /**
    * Load STL file and return geometry and bounding box
    */
-  private async loadSTL(stlFilePath: string, 
-                        progressCallback?: ProgressCallback): Promise<{
+  private async loadSTL(stlFilePath: string,
+                        progressCallback?: ProgressCallback,infoOnly=false): Promise<{
     geometry: THREE.BufferGeometry;
     boundingBox: THREE.Box3;
     mesh: THREE.Mesh;
@@ -406,6 +400,7 @@ export class STLManipulator extends EventEmitter {
       
       // Read the STL file
       const stlData = await readFileAsync(stlFilePath);
+      if(!infoOnly)rejectInsertPreview(stlData);
       
       if (progressCallback) progressCallback(30, "Parsing STL data...");
       
@@ -478,7 +473,7 @@ export class STLManipulator extends EventEmitter {
   }> {
     try {
       const { THREE } = await loadThree();
-      const { geometry, boundingBox } = await this.loadSTL(stlFilePath);
+      const { geometry, boundingBox } = await this.loadSTL(stlFilePath,undefined,true);
       const fileStats = fs.statSync(stlFilePath);
       
       // Count faces (each face is a triangle in STL)
@@ -1238,14 +1233,35 @@ export class STLManipulator extends EventEmitter {
     signal?: AbortSignal
   ): Promise<SliceOutput> {
     if (signal?.aborted) throw cancelledSlice(slicerType, slicerPath);
-    const once = (options?: BambuSliceOptions) => this.sliceSTLOnce(stlFilePath, slicerType, slicerPath,
-      slicerProfile, progressCallback, printerPreset, filamentProfile, options, processOverrides, signal);
-    const layers = bambuOptions?.pauseAtLayers?.length ? bambuOptions.pauseAtLayers : undefined;
+    const once = (options?: BambuSliceOptions, source=stlFilePath, stage:"final"|"measure-pauses"="final") =>
+      runProcessSlice(source,slicerType,options?.slicePlate,orcaProcessOverrides(processOverrides),(file,keys,clearSlots)=>
+        this.sliceSTLOnce(file,slicerType,slicerPath,slicerProfile,progressCallback,printerPreset,filamentProfile,clearSlots?{...options,clearSlots}:options,
+          keys.process_intent||clearSlots?{...processOverrides,processIntent:keys.process_intent}:processOverrides,signal),stage,options?.loadFilaments);
+    const manual=bambuOptions?.pauseAtLayers??[];
+    const {seats:allSites,assembly}=await readInsertProject(stlFilePath);
+    const selected=bambuOptions?.slicePlate;
+    if(assembly.length&&((bambuOptions?.repetitions??1)>1||Number(bambuOptions?.cloneObjects)>1))
+      throw new Error("Extra copies would duplicate hardware without checked positions. Slice one assembly at a time, or model each copy with its own inserts.");
+    const sites=selected&&selected>0?allSites.filter(t=>t.plate===selected):allSites;
     const cli = STLManipulator.usesBambuCliPreparation(slicerType, printerPreset);
     // Without new pauses the CLI keeps the project's own pauses and colour changes itself: it loads a
     // Bambu 3MF's Metadata/custom_gcode_per_layer.xml with the project (Bambu Studio 02.08.02.61
     // BambuStudio.cpp:1882, bbs_3mf.cpp:2051), so nothing is passed.
-    if (!layers) return once(bambuOptions);
+    if (!manual.length&&!sites.length){
+      const result=await once(bambuOptions);
+      return retainAssembly(result,stlFilePath,selected && selected>0 ? selected : undefined,allSites,assembly,bambuOptions?.insertMaps);
+    }
+    if (!cli && sites.length && (slicerType==="prusaslicer"||slicerType==="orcaslicer")) {
+      if (bambuOptions?.probe && !bambuOptions.probe.result) {
+        bambuOptions.probe.extra = {
+          ...(manual.length ? { pauseAtLayers: manual } : {}),
+          ...(sites.length ? { insertSites: sites } : {}),
+          ...(assembly.length ? { insertAssembly: assembly } : {}),
+        };
+      }
+      return nativeInsertSlice(stlFilePath,this.tempDir,slicerType,sites,assembly,manual,(source,customGcodesFile)=>
+        once({...bambuOptions,fixedInsertLayout:true,customGcodesFile,pauseAtLayers:undefined},source),bambuOptions?.insertMaps);
+    }
     if (!cli) throw new Error(`Pausing at a layer needs the Bambu Studio or OrcaSlicer CLI, not ${slicerType}.`);
     const chosenPlate = bambuOptions?.slicePlate && bambuOptions.slicePlate > 0 ? bambuOptions.slicePlate : undefined;
     const plate = chosenPlate ?? 1;
@@ -1258,25 +1274,46 @@ export class STLManipulator extends EventEmitter {
     // The map replaces the project's own entries for this plate, so they are merged in.
     if (signal?.aborted) throw cancelledSlice(slicerType, slicerPath);
     const project = threeMf ? await readProjectCustomGcodes(stlFilePath, plate) : undefined;
+    if (bambuOptions?.probe && !bambuOptions.probe.result) {
+      bambuOptions.probe.extra = {
+        ...(manual.length ? { pauseAtLayers: manual } : {}),
+        ...(sites.length ? { insertSites: sites } : {}),
+        ...(assembly.length ? { insertAssembly: assembly } : {}),
+        ...(project ? { projectCustomGcodes: project } : {}),
+      };
+    }
     const customGcodesFile = path.join(this.tempDir, `custom-gcodes-${crypto.randomUUID()}.json`);
     try {
-      if (progressCallback) progressCallback(10, `Finding layer heights for the pause before layer ${layers.join(", ")}`);
-      const plain = await once({ ...bambuOptions, pauseAtLayers: undefined, customGcodesFile: undefined });
+      if (progressCallback) progressCallback(10, sites.length?"Checking the actual insert openings":`Finding layer heights for the pause before layer ${manual.join(", ")}`);
+      const plain = await once({ ...bambuOptions, pauseAtLayers: undefined, customGcodesFile: undefined },stlFilePath,"measure-pauses");
       if (signal?.aborted) throw cancelledSlice(slicerType, slicerPath);
-      const plainGcode = await readPlateGcode(plain.path, plate);
+      const plainGcode = await readPlateGcode(plain.path, plate, true);
       if (!plainGcode) throw new Error('The slicer wrote no plate G-code, so the pause layers cannot be placed.');
       const tops = layerTops(plainGcode);
+      const proposed=sites.length?inspectOpenings(plainGcode,await slicedLocations(plain.path,sites),tops):[];
+      const layers=[...new Set([...manual,...proposed.map(v=>v.layer)])].sort((a,b)=>a-b);
+      if(project?.gcodes.some(g=>g.type!=="PausePrint"&&proposed.some(p=>Math.abs(g.print_z-tops[p.layer-1])<.0001)))
+        throw new Error("Another layer action conflicts with the required insertion pause. Keep the existing action and move the pocket roof or reschedule that action.");
       await fs.promises.writeFile(customGcodesFile, JSON.stringify(customGcodesWithPauses(tops, layers, project)));
       if (signal?.aborted) throw cancelledSlice(slicerType, slicerPath);
-      const result = await once({ ...bambuOptions, customGcodesFile });
+      // Studio resets the selected plate to 0 while it imports layer actions
+      // from foreign projects. Its first pass exported a native project at
+      // the actual coordinates. Reopen that plate for pass two so the CLI
+      // can target its stop (BambuStudio.cpp, plate_to_slice and plate_id).
+      const nativePlate=threeMf&&plate>1&&slicerType==="bambustudio";
+      const result = await once({ ...bambuOptions, customGcodesFile,...(nativePlate?{arrange:false,originalFilamentProject:stlFilePath}: {}) },
+        nativePlate?plain.path:stlFilePath);
       if (signal?.aborted) throw cancelledSlice(slicerType, slicerPath);
-      const gcode = await readPlateGcode(result.path, plate);
+      const gcode = await readPlateGcode(result.path, plate, true);
       const placed = gcode ? pausedLayers(gcode, machinePauseGcode(gcode)) : [];
       const missing = layers.filter(layer => !placed.includes(layer));
       if (!gcode || missing.length || layerTops(gcode).length !== tops.length) {
         throw new Error(`The slicer did not place the pause before layer ${(missing.length ? missing : layers).join(", ")}. Nothing was sent to the printer.`);
       }
-      return result;
+      // Verify the openings, physical stops and positions once on the bytes
+      // with their receipt, before committing the final result.
+      return retainAssembly(result,stlFilePath,plate,allSites,assembly,bambuOptions?.insertMaps,
+        sites.length ? {expectedStopLayers:proposed.map(s=>s.layer)} : undefined);
     } finally { await fs.promises.rm(customGcodesFile, { force: true }); }
   }
 
@@ -1388,6 +1425,8 @@ export class STLManipulator extends EventEmitter {
           case 'slic3r': { // PrusaSlicer and Slic3r share similar CLI args
             // A filament preset (.ini from the slicer's filament folder) is loaded after the main
             // config: --load may repeat, and later files override earlier ones.
+            if(slicerType==="slic3r"&&processOverrides?.processIntent!==undefined)
+              throw new Error("These process choices require PrusaSlicer, OrcaSlicer or Bambu Studio.");
             const filaments = this.splitProfileList(filamentProfile);
             if (filaments.length > 1) {
               throw new SlicerError('preparation',
@@ -1398,13 +1437,14 @@ export class STLManipulator extends EventEmitter {
                 `${slicerType} loads filament presets as .ini files (its filament folder, or File > Export > Export Config); ${path.basename(filaments[0])} is not one.`,
                 { slicerType, slicerPath });
             }
+            const configs=[...(slicerProfile?[slicerProfile]:[]),...filaments];
+            const project=slicerType==="prusaslicer"?await embeddedPrusa(stlFilePath):"";
             args = [
               '--slice',
               '--output', outputFilePath,
-              ...(slicerProfile ? ['--load', slicerProfile] : []),
-              ...filaments.flatMap((filament) => ['--load', filament]),
-              ...prusaSlicerOverrideArgs(processOverrides, slicerProfile ? [slicerProfile] : []),
-              ...prusaSlicerPlainGcodeArgs(slicerType, [...(slicerProfile ? [slicerProfile] : []), ...filaments]),
+              ...configs.flatMap(file=>['--load',file]),
+              ...prusaSlicerOverrideArgs(processOverrides,configs,project),
+              ...(bambuOptions?.fixedInsertLayout?["--dont-arrange"]:[]),...(slicerType==="prusaslicer"?prusaPlain(configs,project):[]),
               stlFilePath
             ];
             break;
@@ -1416,9 +1456,11 @@ export class STLManipulator extends EventEmitter {
             args = [
               '--slice', '0',
               '--outputdir', orcaOutputDir,
+              ...(bambuOptions?.fixedInsertLayout?['--arrange','0','--orient','0']:[]),
+              ...(bambuOptions?.customGcodesFile?['--load-custom-gcodes',path.resolve(bambuOptions.customGcodesFile)]:[]),
             ];
             this.appendOrcaProfileArgs(args, await this.withFlattenedOrcaFilaments(
-              this.withOrcaProcessOverrides(orcaProfiles, processOverrides, orcaOutputDir), slicerPath, orcaOutputDir));
+              await this.withOrcaProcessOverrides(orcaProfiles, processOverrides, orcaOutputDir,slicerPath), slicerPath, orcaOutputDir));
             args.push(stlFilePath);
             break;
 
@@ -1453,9 +1495,13 @@ export class STLManipulator extends EventEmitter {
 
       // The slice, kept for reuse: the same model sliced the same way again is restored, and every check below
       // still runs on it (slice-cache.ts). The CLI routes write into a folder of their own; the others one file.
-      const cacheRun = { command: slicerPath, args, outputs: [bambuOutputDir ?? orcaOutputDir ?? outputFilePath] };
-      const cacheKey = await sliceCacheKey(cacheRun);
+      const stream = new CliNotices();
+      const cacheRun = bambuOutputDir && bambuExport
+        ? {command:slicerPath,args,notices:stream.items,outputs:[bambuExport.producedPath,path.join(bambuOutputDir,"result.json")],locations:[bambuOutputDir]}
+        : {command:slicerPath,args,notices:stream.items,outputs:[orcaOutputDir ?? outputFilePath]};
+      const cacheKey = await sliceCacheKey(cacheRun, bambuOptions?.probe);
       const restored = !!cacheKey && await restoreSlice(cacheKey, cacheRun);
+      if (!restored&&bambuOptions?.cacheOnly)throw new SliceCacheMiss();
       if (restored) {
         if (progressCallback) progressCallback(90, 'Reusing the same slice of this model');
         console.error(`Reusing slice ${cacheKey} for: ${slicerPath} ${args.join(' ')}`);
@@ -1464,13 +1510,13 @@ export class STLManipulator extends EventEmitter {
         console.error(`Executing: ${slicerPath} ${args.join(' ')}`);
       }
 
-      const cliOutputDir = bambuOutputDir;
+      const cliOutputDir = bambuOutputDir ?? orcaOutputDir;
       // A Bambu-compatible CLI runs in a home folder of its own (macOS), and one that waits on a dialog is stopped
       // and reported instead of waiting for the timeout (src/slicer/slicer-launch.ts).
       const launch = restored ? undefined : await prepareSlicerLaunch(slicerType, path.resolve(this.tempDir));
       if (!restored) try {
         await runSlicerProcess({
-          command: slicerPath,
+          notices:stream, command: slicerPath,
           args,
           timeoutMs: this.resolveSlicerTimeoutMs(),
           slicerType,
@@ -1488,6 +1534,7 @@ export class STLManipulator extends EventEmitter {
       } finally {
         await launch?.cleanup();
       }
+      const notices=stream.finish();
       const slicerResult = cliOutputDir ? readCliResult(cliOutputDir) : undefined;
       if (cliOutputDir && !slicerResult) {
         // Older or Linux CLIs may write result.json only for handled errors.
@@ -1517,6 +1564,17 @@ export class STLManipulator extends EventEmitter {
           }
           await normalize3mfMetadata(bambuExport.producedPath);
           await assertSlicedProjectOutput(bambuExport.producedPath);
+          const explicitPerSlot = Boolean(bambuOptions?.loadFilaments && bambuOptions.loadFilaments.split(';').map(s => s.trim()).filter(Boolean).length > 1);
+          await assertSlicedMaterialsMatchProject(bambuOptions?.originalFilamentProject ?? stlFilePath, bambuExport.producedPath, bambuOptions?.slicePlate, explicitPerSlot);
+          // An older Studio can ignore a rack argument and still exit successfully.
+          // Inspect the selected plate on both new slices and restored previews.
+          if (bambuOptions?.filamentNozzles) {
+            const inspected = await verifySliceRouting(bambuExport.producedPath, {
+              model: "h3c", plateIndex: (bambuOptions.slicePlate ?? 1) - 1,
+            });
+            if (JSON.stringify(inspected.filamentNozzles) !== JSON.stringify(bambuOptions.filamentNozzles))
+              throw new Error("Studio changed the requested H3C filament nozzles. The slice was discarded.");
+          }
           await keep();
           fs.mkdirSync(path.dirname(bambuExport.finalPath), { recursive: true });
           fs.renameSync(bambuExport.producedPath, bambuExport.finalPath);
@@ -1552,7 +1610,7 @@ export class STLManipulator extends EventEmitter {
         output: outputFilePath
       });
 
-      return slicerResult ? { path: outputFilePath, slicer_result: slicerResult } : { path: outputFilePath };
+      return { path: outputFilePath, ...(slicerResult ? {slicer_result:slicerResult} : {}), ...(notices.length?{notices}:{}) };
     } catch (error) {
       console.error(`Slicing failed for ${stlFilePath}:`, error instanceof Error ? error.message : error);
       this.emit('operationError', {

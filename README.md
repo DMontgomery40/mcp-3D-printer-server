@@ -84,7 +84,7 @@ a setup test. Tell me what worked and whether I need to restart or reload
 the harness.
 ```
 
-[Setup reference](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/SETUP.md) · [Printer backends](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/SETUP.md#choose-your-printer-backend) · [Slicing guide](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/SLICING.md) · [Design engine](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/CAD.md)
+[Setup reference](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/SETUP.md) · [Printer backends](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/SETUP.md#choose-your-printer-backend) · [Slicing guide](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/SLICING.md) · [Design engine](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/CAD.md) · [Standalone engineering reference](./docs/ENGINEERING.md)
 
 ## What to ask your agent
 
@@ -121,6 +121,19 @@ This server provides the printer, slicing, mesh and [design](#code-cad) tools. W
 - **"Send benchy.gcode to the Klipper printer, but don't start it yet."**\
   It uploads the file through Moonraker so you can start it later.
 
+### Ask engineering questions without a printer or CAD file
+
+In current development source, you can run a built checkout of `mcp-3d-printer-server` with no printer credentials, slicer, CAD file, or Counterpart app and call `cad_materials` directly for bounded engineering screens. Counterpart users can also ask engineering questions in the app through Material Lab even with Engineering mode disabled.
+
+- **"Compare a 64 mm × 12 mm × 4 mm rectangular Bambu ASA hook arm under a 2 N tip load against the same arm with a 50% centered Bambu PET-CF core."**\
+  It runs `beam` against pinned ISO 178 XY sheets and reports rigidity, bending deflection (`1.422 mm` down to `1.164 mm`), outer strain, nominal skin stress, and physical limits.
+- **"What axial force stretches a 20 mm² soft TPU strap by 10% strain, and how does rotating a filled ply from 0° to 45° change cantilever deflection?"**\
+  It runs `tension` across published soft TPU strip scenarios (`26.6–56.79 N`) and `section` with orthotropic `axes` for directional capture.
+- **"Will a 20.00 mm aluminum pin still slip into a 20.20 mm printed ASA bore at −20 °C?"**\
+  It runs `fit` with thermal expansion and tolerance bands and flags when differential contraction turns a room-temperature clearance into an indeterminate fit.
+
+See the [standalone engineering reference](./docs/ENGINEERING.md) for verified tool calls across `beam`, `section`, `tension`, `contact`, `elastica`, `history`, evidence and instrument limits, and the 13 optional Material Lab protocols.
+
 ## Counterpart
 
 Want a native app on top of `mcp-3d-printer-server`? **[Counterpart](https://counterpart.dtmont.com/)** ([scan-to-make](https://github.com/DMontgomery40/scan-to-make), GPL-3.0) is the open-source iPhone, iPad, Mac, Android, and Linux app built on this server's `counterpart/1` and `cad/1` contracts — no backend lock-in across OctoPrint, Klipper (Moonraker), PrusaLink/Prusa Connect, Duet, Repetier-Server, Creality, and Bambu Lab. Scan an object with iPhone/iPad Pro LiDAR, snap a photo with a ruler, describe a part, or paste a MakerWorld/Printables/Thingiverse link — Counterpart runs locally on your Mac or Linux machine, previews the exact sliced file top and bottom, and prints/monitors through `mcp-3d-printer-server` with zero tracking, zero telemetry, and no vendor cloud required.
@@ -145,6 +158,7 @@ It uses the same **standalone headless code-CAD engine** shipped in this MCP —
 | Slice from my agent or troubleshoot slicing | [Slicing guide](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/SLICING.md) |
 | Use open-source slicing for a Bambu Lab printer | [FULU guide](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/FULU.md) |
 | Use the Counterpart app or standalone build123d code-CAD engine | [Counterpart & code-CAD deep dive](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/COUNTERPART.md) and [code-CAD reference](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/CAD.md) |
+| Run standalone material, beam, fit, contact, or relaxation screens without a printer or CAD file | [Standalone engineering reference](./docs/ENGINEERING.md) |
 | See release changes or contributor credit | [Changelog](./CHANGELOG.md), [releases](https://github.com/DMontgomery40/mcp-3D-printer-server/releases), and [contributors](./CONTRIBUTORS.md) |
 
 </details>
@@ -474,9 +488,9 @@ Every print start and positive heating command, on every backend, goes through a
 
 #### get_printer_status
 
-The [Bambu Lab H3C](https://github.com/bambulab/BambuStudio/blob/v02.09.02.65/resources/printers/N10.json) (`N10`, serial prefix `32X`) and [P3C](https://github.com/bambulab/BambuStudio/blob/v02.09.02.65/resources/printers/N11.json) (`N11`, `331`) support status only. Both can also report a read-only `toolRack` in `get_printer_status`, including the rack's state, each nozzle's dock, diameter, temperatures and feeding slot, optional nozzle swap `sourceId`/`targetId`, and rack AMS units (AMS-3H or AMS-B). The H3C readings come from Bambu Studio’s field definitions and simulated reports. The P3C readings are checked against a contributor-supplied sanitized live report from its seven nozzles, calibrated B-type rack and seven-tray AMS-B. Neither printer has been tested here, and a decoded rack never enables printing, upload, heating, resume or AMS writes.
+The [Bambu Lab H3C](https://github.com/bambulab/BambuStudio/blob/v02.09.02.65/resources/printers/N10.json) (`N10`, serial prefix `32X`) is supported for design context, slicing, plate layout, filament inventory, safety inspection, and direct LAN MQTT/FTPS printing (`print_3mf` with AMS-3H trays `28–36` and dock external spools `247–255`), ported from `bambu-printer-mcp` (verified here with hermetic mocked MQTT/3MF tests and offline Bambu Studio controls, not live H3C hardware on this server). The [P3C](https://github.com/bambulab/BambuStudio/blob/v02.09.02.65/resources/printers/N11.json) (`N11`, `331`) remains status only. Both report a read-only `toolRack` in `get_printer_status`, including the rack's state, each nozzle's dock, diameter, temperatures and feeding slot, optional nozzle swap `sourceId`/`targetId`, and rack AMS units (AMS-3H or AMS-B). The P3C readings are checked against a contributor-supplied sanitized live report from its seven nozzles, calibrated B-type rack and seven-tray AMS-B; its seven-nozzle print, upload, heating, resume and AMS write paths remain unvalidated and blocked.
 
-In Counterpart, a client that reads `counterpart_setup_fields` → model → `statusOnly` can add an H3C or P3C for monitoring. These entries stay separate from the printable `choices`. The printer reports progress and can be stopped. Emergency pause, stop and heater-off remain available through the MCP. Counterpart does not offer pause and resume as a pair on a monitor. Printing, resume and spool selection stay unavailable. A recognized serial overrides a stale model setting in the capability display. It never authorizes an operation. Discovery and setup return `statusOnlyModel` for a recognized monitor. The ordinary `model` field stays empty for that connection.
+In Counterpart, a client that reads `counterpart_setup_fields` → model → `statusOnly` can add a P3C for monitoring. These entries stay separate from the printable `choices`. The monitor reports progress and can be stopped. Emergency pause, stop and heater-off remain available through the MCP. Counterpart does not offer pause and resume as a pair on a monitor. Printing, resume and spool selection stay unavailable. A recognized serial overrides a stale model setting in the capability display. It never authorizes an operation. Discovery and setup return `statusOnlyModel` for a recognized monitor. The ordinary `model` field stays empty for that connection.
 
 Read the printer's current status. The response is the backend's own status data: Bambu returns temperatures, job state, progress, layers, time remaining, and AMS data; OctoPrint returns printer state and temperatures; Klipper returns the Moonraker host state only.
 
@@ -600,7 +614,7 @@ Describe the printer in the shared `counterpart/1` shape: the server's name and 
 
 `capabilities.diagnostics` is `true` when this server has `counterpart_diagnostics`; an older server leaves it out.
 
-`capabilities.plateLayout` is `true` when `counterpart_make_3mf` can place independent projects on one plate for this printer (`layout: "plate"`): a printable Bambu Lab model with a verified plate area (P1P, P1S, X1 Carbon, X1E, A1, A1 mini, H2D), sliced through Bambu Studio or another Bambu-compatible CLI. It is absent for status-only printers (H3C, P3C) and other printer types. `plateFilamentLimit` is left out: an AMS printer has no fixed filament count to promise, so a client shows no limit warning.
+`capabilities.plateLayout` is `true` when `counterpart_make_3mf` can place independent projects on one plate for this printer (`layout: "plate"`): a printable Bambu Lab model with a verified plate area (P1P, P1S, X1 Carbon, X1E, A1, A1 mini, H2D, H3C), sliced through Bambu Studio or another Bambu-compatible CLI. It is absent for status-only printers (P3C) and other printer types. `plateFilamentLimit` is left out: an AMS printer has no fixed filament count to promise, so a client shows no limit warning.
 
 #### counterpart_design_context
 
@@ -611,7 +625,7 @@ Compact design facts for the selected printer, in the shared `counterpart/1` sha
 - `slicing.mixedNozzleDiameters` (Bambu): `false`, because `slice_stl` loads one machine preset for one `nozzle_diameter`, so one slice never mixes nozzle diameters, even on a printer that reports two. This describes the slicing route, not the hardware.
 - `tools`: installed nozzle diameters. Bambu reports `id`, `diameterMm`, and `type`/`flow` where the printer reports them; unreliable nozzle telemetry is left out, never guessed. Other printer types report one nozzle from OctoPrint's printer profile, Klipper's `[extruder] nozzle_diameter` or PrusaLink's `nozzle_diameter`.
 - `inventory`, `observedAt`, `amsSlots`, `externalHolders` and `loaded` (`slot`, `feed`, `label`, `material`, `name`, `colour` as `#RRGGBB`): what the printer reports now. A Bambu read must be a fresh MQTT report under 30 seconds old from the configured model; a stale, mismatched or failed read leaves `inventory: "unknown"`. Spoolman's active spool on Klipper and Creality (Moonraker) appears as slot 254, `feed: "external"`. `inventory` is `reported` when every feed is known, `partial` when some are, and `unknown` otherwise.
-- The status-only H3C and P3C report their model and `inventory: "unknown"`. They are never read for design.
+- The status-only P3C reports its model and `inventory: "unknown"`. It is never read for design.
 
 ```json
 { "contract": "counterpart/1", "model": "p1s", "inventory": "reported", "observedAt": "2026-12-23T12:00:00.000Z",

@@ -14,7 +14,7 @@ import { COUNTERPART_CONTRACT, type FilamentSlot } from "./contract.js";
 
 export type DesignInventory = "unknown" | "partial" | "reported";
 export interface DesignTool { id: number; diameterMm: number; type?: string; flow?: string; dock?: number; slot?: number }
-export interface DesignSpool { slot: number; feed: string; label?: string; name?: string; material?: string; colour?: string; opacity?: "opaque" | "translucent" | "clear" }
+export interface DesignSpool { spoolTag?: string; profileSource?: "rfid"; filamentId?: string; nameSource?: "manual" | "rfid"; slot: number; feed: string; label?: string; name?: string; material?: string; colour?: string; opacity?: "opaque" | "translucent" | "clear" }
 export interface DesignContext {
   contract: typeof COUNTERPART_CONTRACT;
   model?: string;
@@ -23,9 +23,11 @@ export interface DesignContext {
   volumeMm?: [number, number, number];
   maxC?: { nozzle: number; bed: number; chamber: number };
   /** What this server's slicing route supports, not a hardware limit: every part of one slice uses one nozzle diameter. */
-  slicing?: { mixedNozzleDiameters: boolean; mixedAmsAndExternal?: boolean };
+  slicing?: { mixedNozzleDiameters: boolean; sameFlowRequired?: boolean; mixedAmsAndExternal?: boolean };
   amsSlots?: number;
   externalHolders?: number;
+  profileTools?: import("./profile-tools.js").ProfileTools;
+  nozzleReport?: {toolIndex:number; diameterMm?:number; mmu?:boolean};
   tools?: DesignTool[];
   loaded?: DesignSpool[];
 }
@@ -34,6 +36,7 @@ export interface DesignContext {
 interface Tray {
   slot: number | null; ams_id: number | null; loaded: boolean; tray_type: string | null;
   label: string | null; tray_color: string | null; spool_name: string | null;
+  tray_info_idx?: string | null; spoolTag?: string; profileSource?: "rfid"; nameSource?: "rfid" | "manual";
 }
 
 /** A printer-supplied string as one short line: control and format characters would reach a model prompt. */
@@ -97,7 +100,7 @@ export function reportedTools(raw: Record<string, any>, model: string): DesignTo
  */
 export function bambuDesignContext(model: string | undefined, observation?: {
   raw: Record<string, any>; receivedAt: number; trays: Tray[];
-}): DesignContext {
+}, rackSlicing = false): DesignContext {
   const key = normalizeModel(model) ?? (typeof model === "string" && modelSpelling(model) === "h3c" ? "h3c" : undefined);
   const limits = key ? MACHINE_LIMITS[key] : undefined;
   const label = boundedText(model, 96);
@@ -107,8 +110,8 @@ export function bambuDesignContext(model: string | undefined, observation?: {
     inventory: "unknown",
     ...(limits ? { volumeMm: [...limits.volume] as [number, number, number],
       maxC: { nozzle: limits.nozzle, bed: limits.bed, chamber: limits.chamber },
-      // slice_stl loads one machine preset for one nozzle_diameter, so nozzles of different diameters are never mixed.
-      slicing: { mixedNozzleDiameters: false } } : {}),
+      // This describes the current slicer route, not a hardware limitation.
+      slicing: { mixedNozzleDiameters: key === "h3c" && rackSlicing, ...(key === "h3c" ? { sameFlowRequired: !rackSlicing, mixedAmsAndExternal: true } : {}) } } : {}),
   };
   if (!key || (!limits && key !== "h3c") || !observation) return base;
   const { raw, receivedAt, trays } = observation;
@@ -122,7 +125,13 @@ export function bambuDesignContext(model: string | undefined, observation?: {
     const material = boundedText(tray.tray_type), name = boundedText(tray.spool_name), place = boundedText(tray.label);
     const colour = hexColour(tray.tray_color);
     const opacity = filamentOpacity(tray.tray_color, name ?? material);
+    const filamentId = tray.tray_info_idx?.trim();
     return [{ slot, feed: slot >= 254 || (key === "h3c" && isH3cExternal(slot)) ? "external" : "ams", ...(place ? { label: place } : {}),
+      // tray_info_idx is the Studio product/profile code. Slot numbers describe the actual feeds.
+      ...(filamentId && /^[A-Za-z0-9_-]{1,32}$/.test(filamentId) ? {filamentId} : {}),
+      ...(tray.nameSource ? {nameSource:tray.nameSource} : {}),
+      ...(tray.profileSource ? {profileSource:tray.profileSource} : {}),
+      ...(tray.spoolTag ? {spoolTag:tray.spoolTag} : {}),
       ...(material ? { material } : {}), ...(name && name !== material ? { name } : {}), ...(colour ? { colour } : {}),
       ...(opacity !== "opaque" ? { opacity } : {}) }];
   }).slice(0, 64);
@@ -137,7 +146,7 @@ export function bambuDesignContext(model: string | undefined, observation?: {
     : feed.external;
   return {
     ...base,
-    ...(key === "h3c" ? { slicing: { mixedNozzleDiameters: false, mixedAmsAndExternal: true } } : {}),
+    ...(key === "h3c" ? { slicing: { mixedNozzleDiameters: rackSlicing, sameFlowRequired: !rackSlicing, mixedAmsAndExternal: true } } : {}),
     observedAt: new Date(receivedAt).toISOString(), inventory: feed.known ? "reported" : "partial",
     ...(feed.known ? { amsSlots: feed.ams_slots } : {}), ...(externalHolders !== undefined ? { externalHolders } : {}),
     ...(tools.length ? { tools } : {}), loaded,
@@ -161,13 +170,17 @@ export function configuredHeaterLimits(env: NodeJS.ProcessEnv = process.env, cei
 }
 
 /** What a non-Bambu printer's own configuration reports about its machine (its printer profile or firmware config). */
-export interface GenericDesignFacts { volumeMm?: [number, number, number]; nozzleDiameterMm?: number }
+export interface GenericDesignFacts {
+  volumeMm?: [number, number, number]; nozzleDiameterMm?: number;
+  nozzleReport?: DesignContext["nozzleReport"];
+}
 
 /** A single-extruder printer's design facts: identity and configuration it reported, and its active spool. */
 export function genericDesignContext(input: {
   maxC?: DesignContext["maxC"];
   observedAt?: number;
   model?: string;
+  profileTools?: DesignContext["profileTools"];
   facts?: GenericDesignFacts;
   slots?: FilamentSlot[];
 }): DesignContext {
@@ -190,11 +203,13 @@ export function genericDesignContext(input: {
     contract: COUNTERPART_CONTRACT,
     ...(model ? { model } : {}),
     inventory,
-    ...(observedAt !== undefined && inventory !== "unknown" ? { observedAt: new Date(observedAt).toISOString() } : {}),
+    ...(observedAt !== undefined && (inventory !== "unknown" || facts?.nozzleReport) ? { observedAt: new Date(observedAt).toISOString() } : {}),
     ...(volume ? { volumeMm: [...volume] as [number, number, number] } : {}),
     ...(maxC ? { maxC } : {}),
     ...(nozzle !== undefined && Number.isFinite(nozzle) && nozzle > 0 && nozzle <= 2 ? { tools: [{ id: 0, diameterMm: nozzle }] } : {}),
-    ...(inventory !== "unknown" ? { externalHolders: 1, loaded } : {}),
+    ...(input.profileTools ? {profileTools: input.profileTools}:{}),
+    ...(facts?.nozzleReport ? {nozzleReport:facts.nozzleReport}:{}),
+    ...(inventory !== "unknown" ? { ...(facts?.nozzleReport || input.profileTools ? {} : {externalHolders:1}), loaded } : {}),
   };
 }
 
@@ -208,12 +223,15 @@ export const DESIGN_CONTEXT_OUTPUT_SCHEMA = {
     observedAt: { type: "string", description: "When the printer reported the inventory (ISO 8601). Older than 30 s is stale." },
     volumeMm: { type: "array", items: { type: "number", exclusiveMinimum: 0 }, minItems: 3, maxItems: 3 },
     maxC: { type: "object", properties: { nozzle: integer, bed: integer, chamber: integer }, required: ["nozzle", "bed", "chamber"] },
-    slicing: { type: "object", properties: { mixedNozzleDiameters: { type: "boolean" }, mixedAmsAndExternal: { type: "boolean" } }, required: ["mixedNozzleDiameters"] },
+    slicing: { type: "object", properties: { mixedNozzleDiameters: { type: "boolean" }, sameFlowRequired: { type: "boolean" }, mixedAmsAndExternal: { type: "boolean" } }, required: ["mixedNozzleDiameters"] },
     amsSlots: integer,
     externalHolders: integer,
+    nozzleReport: {type:"object", properties:{toolIndex:integer,diameterMm:{type:"number",exclusiveMinimum:0},mmu:{type:"boolean"}},required:["toolIndex"]},
+    profileTools: {type:"object",properties:{model:text,nozzleDiametersMm:{type:"array",items:{type:"number",exclusiveMinimum:0},maxItems:64},
+      singleExtruderMultiMaterial:{type:"boolean"}},required:["nozzleDiametersMm"]},
     tools: { type: "array", items: { type: "object", properties: { id: integer, diameterMm: { type: "number" }, type: text, flow: text, dock: integer, slot: integer },
       required: ["id", "diameterMm"] } },
-    loaded: { type: "array", maxItems: 64, items: { type: "object", properties: { slot: integer, feed: text, label: text, material: text, name: text,
+    loaded: { type: "array", maxItems: 64, items: { type: "object", properties: { slot: integer, feed: text, label: text, material: text, name: text, filamentId: text, nameSource: text, profileSource: text, spoolTag: text,
       colour: { type: "string", pattern: "^#[0-9A-F]{6}([0-9A-F]{2})?$" },
       opacity: { type: "string", enum: ["opaque", "translucent", "clear"] } }, required: ["slot", "feed"] } },
   },

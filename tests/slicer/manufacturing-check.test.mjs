@@ -111,6 +111,34 @@ function makeOpenMouthDovetailGcode({
   return lines.join("\n");
 }
 
+test("grid and bridge advice follows the tool depositing that feature, including a tool after an empty slot", () => {
+  const template = makeOpenMouthDovetailGcode({material:"PETG;PLA", filamentBridgeSpeed:"20;60"});
+  const advice = (gcode) => analyzeSlicedGcode(gcode).findings
+    .filter(f => ["petg_crossing_infill", "dormant_bridge_speed_override"].includes(f.code))
+    .map(f => f.code).sort();
+  const expected = ["dormant_bridge_speed_override", "petg_crossing_infill"];
+  assert.deepEqual(advice(template), expected);
+  // A PETG shell surrounding PLA grid is not PETG grid.
+  const core = template.replaceAll("; FEATURE: Sparse infill", "T1\n; FEATURE: Sparse infill")
+    .replaceAll("; CHANGE_LAYER", "T0\n; CHANGE_LAYER");
+  assert.deepEqual(advice(core), ["dormant_bridge_speed_override"]);
+  const mixed = analyzeSlicedGcode(core).resolved_process;
+  assert.equal(mixed.material, undefined);
+  assert.deepEqual(mixed.depositing_tools.map(t => [t.tool, t.material]), [[0,"PETG"],[1,"PLA"]]);
+  const single = template.replace("M83", "M83\nT1")
+    .replace("nozzle_temperature = 235", "nozzle_temperature = 235;219")
+    .replace("textured_plate_temp = 75", "textured_plate_temp = 75;55");
+  assert.deepEqual(advice(single), []);
+  const p = analyzeSlicedGcode(single).resolved_process;
+  assert.equal(p.material, "PLA");
+  assert.equal(p.nozzle_temp_c, 219);
+  assert.equal(p.bed_temp_c, 55);
+  assert.deepEqual(advice(single.replace("PETG;PLA","PLA;PETG").replace("20;60","60;20")),expected);
+  assert.deepEqual(advice(single.replace("PETG;PLA","PLA;;PETG").replace("20;60","60;;20").replace("T1\n","T2\n")),expected);
+  assert.deepEqual(advice(single.replace("PETG;PLA","PLA;;PETG").replace("20;60","60;;20")),[]);
+  assert.deepEqual(advice(template.replace("M83","M83\nT0").replace("PETG;PLA","PLA;PETG").replace("20;60","60;20")),[]);
+});
+
 test("catches Forester-class open-mouth PETG bridge, fast Layer N+1 solid overlay, dormant bridge speed, and PETG grid", () => {
   const gcode = makeOpenMouthDovetailGcode();
   const report = analyzeSlicedGcode(gcode, {
@@ -864,4 +892,101 @@ test("real Forester Phone Holder v2 sliced 3MF golden check (when local artifact
   assert.ok(report.findings.some(f => f.code === "unverified_custom_filament_envelope"));
   assert.equal(report.objects.skip_object_ready, false);
   assert.ok(report.resolved_process.sustained_max_mvs_mm3s <= 11.6, "must not suffer 12.67 mm3/s micro-segment quantization noise");
+});
+
+test("free_air_hairpin advisory: catches long mid-air return turns, credits prior side-by-side material, ignores straight bridges and short lips", () => {
+  const header = [
+    `; filament_type = PETG`,
+    `; nozzle_diameter = 0.4`,
+    `; layer_height = 0.2`,
+    `; sparse_infill_pattern = gyroid`,
+    `G90`,
+    `M83`,
+  ];
+
+  // 1. RED: longitudinal 12 mm out + 12 mm back hairpin across a 2 mm open gap (turnaround in mid-air).
+  const openGapHairpin = [
+    ...header,
+    `; CHANGE_LAYER`, `G1 Z0.2`, `; FEATURE: Outer wall`, `G1 F3600`,
+    `G0 X95 Y98`, `G1 X107 Y98 E0.4`, `G1 X107 Y100 E0.1`, `G1 X95 Y100 E0.4`, `G1 X95 Y98 E0.1`,
+    `; CHANGE_LAYER`, `G1 Z0.4`, `; FEATURE: Outer wall`, `G1 F3600`,
+    `G0 X95 Y98`, `G1 X107 Y98 E0.4`, `G1 X107 Y100 E0.1`, `G1 X95 Y100 E0.4`, `G1 X95 Y98 E0.1`,
+    `; CHANGE_LAYER`, `G1 Z0.6`, `; FEATURE: Bridge`, `G1 F1500`,
+    // Anchored at Y=99.5, runs 12 mm out into open air, turns 180 deg in mid-air, returns 12 mm to Y=99.5.
+    `G0 X100.7 Y99.5`,
+    `G1 X100.7 Y112.0 E0.4`,
+    `G1 X101.3 Y112.0 E0.02`,
+    `G1 X101.3 Y99.5 E0.4`,
+  ].join("\n");
+  const redReport = analyzeSlicedGcode(openGapHairpin);
+  assert.equal(redReport.verdict, "advisory", "long free-air hairpin must be advisory only, never review_required or refused");
+  const hairpin = redReport.findings.find(f => f.code === "free_air_hairpin");
+  assert.ok(hairpin, "must emit free_air_hairpin finding");
+  assert.equal(hairpin.severity, "advisory");
+  assert.deepEqual(hairpin.layer_range, [3, 3]);
+  assert.ok((hairpin.max_unsupported_span_mm ?? 0) >= 20);
+  const merged = mergeManufacturingIntoSlicerReport({ failed: false }, redReport);
+  assert.equal(merged.failed, false);
+  assert.equal(merged.message, undefined, "advisory must not block or inject review/refusal into slicer report");
+
+  // 2. Print-order sensitivity: same stepped overhang U-return printed BEFORE vs AFTER adjacent supported inner wall.
+  const makeSideOrderGcode = (innerFirst) => {
+    // Inner wall at X=100.0..101.2, Y=100.0..110.4 sits within Z=0.2 support margin (base at X=100.4..100.8, Y=100..110).
+    const innerWall = [
+      `; FEATURE: Inner wall`, `G1 F3600`,
+      `G0 X100.0 Y100.0`, `G1 X100.0 Y110.4 E0.34`,
+      `G1 X101.2 Y110.4 E0.04`, `G1 X101.2 Y100.0 E0.34`,
+    ];
+    // Return bridge at X=99.58..101.62, Y=99.5..110.82 is 0.82 mm outside Z=0.2 (> supportMargin)
+    // but 0.42 mm beside Inner wall (physically touching when Inner wall is printed first).
+    const overhangU = [
+      `; FEATURE: Bridge`, `G1 F1200`,
+      `G0 X99.58 Y99.5`,
+      `G1 X99.58 Y110.82 E0.37`,
+      `G1 X101.62 Y110.82 E0.07`,
+      `G1 X101.62 Y99.5 E0.37`,
+    ];
+    return [
+      ...header,
+      `; CHANGE_LAYER`, `G1 Z0.2`, `; FEATURE: Outer wall`, `G1 F3600`,
+      // Front anchor bar at Y=98..100 + narrow core pillar at X=100.4..100.8, Y=100..110
+      `G0 X98 Y98`, `G1 X103 Y98 E0.17`, `G1 X103 Y100 E0.07`, `G1 X98 Y100 E0.17`, `G1 X98 Y98 E0.07`,
+      `G0 X100.4 Y100.0`, `G1 X100.4 Y110.0 E0.33`, `G1 X100.8 Y110.0 E0.02`, `G1 X100.8 Y100.0 E0.33`,
+      `; CHANGE_LAYER`, `G1 Z0.4`,
+      ...(innerFirst ? [...innerWall, ...overhangU] : [...overhangU, ...innerWall]),
+    ].join("\n");
+  };
+  const innerFirstReport = analyzeSlicedGcode(makeSideOrderGcode(true));
+  assert.equal(innerFirstReport.verdict, "pass", "prior same-layer supported inner wall must credit side-by-side overhang");
+  assert.ok(!innerFirstReport.findings.some(f => f.code === "free_air_hairpin"));
+
+  const outerFirstReport = analyzeSlicedGcode(makeSideOrderGcode(false));
+  assert.equal(outerFirstReport.verdict, "advisory", "overhang printed before its adjacent inner wall has no prior side support yet");
+  assert.ok(outerFirstReport.findings.some(f => f.code === "free_air_hairpin"));
+
+  // 3. GREEN control: straight two-anchor bridges zig-zagging between two supported piers (11 mm span).
+  const straightBridge = [
+    ...header,
+    `; CHANGE_LAYER`, `G1 Z0.2`, `; FEATURE: Outer wall`, `G1 F3600`,
+    `G0 X95 Y100`, `G1 X100 Y100 E0.17`, `G1 X100 Y115 E0.5`, `G1 X95 Y115 E0.17`, `G1 X95 Y100 E0.5`,
+    `G0 X111 Y100`, `G1 X116 Y100 E0.17`, `G1 X116 Y115 E0.5`, `G1 X111 Y115 E0.17`, `G1 X111 Y100 E0.5`,
+    `; CHANGE_LAYER`, `G1 Z0.4`, `; FEATURE: Bridge`, `G1 F1500`,
+    `G0 X99.5 Y102.0`, `G1 X111.5 Y102.0 E0.4`, `G1 X111.5 Y102.45 E0.02`,
+    `G1 X99.5 Y102.45 E0.4`, `G1 X99.5 Y102.9 E0.02`, `G1 X111.5 Y102.9 E0.4`,
+  ].join("\n");
+  const straightReport = analyzeSlicedGcode(straightBridge);
+  assert.equal(straightReport.verdict, "pass", "straight two-anchor bridges must not trigger free_air_hairpin");
+  assert.ok(!straightReport.findings.some(f => f.code === "free_air_hairpin"));
+
+  // 4. GREEN control: short free-air lip return (~5.4 mm total, like a 2.5 mm ear lip).
+  const shortLip = [
+    ...header,
+    `; CHANGE_LAYER`, `G1 Z0.2`, `; FEATURE: Outer wall`, `G1 F3600`,
+    `G0 X95 Y98`, `G1 X107 Y98 E0.4`, `G1 X107 Y100 E0.1`, `G1 X95 Y100 E0.4`, `G1 X95 Y98 E0.1`,
+    `; CHANGE_LAYER`, `G1 Z0.4`, `; FEATURE: Bridge`, `G1 F1500`,
+    `G0 X100.7 Y99.5`, `G1 X100.7 Y102.5 E0.1`, `G1 X101.1 Y102.5 E0.015`, `G1 X101.1 Y99.5 E0.1`,
+  ].join("\n");
+  const lipReport = analyzeSlicedGcode(shortLip);
+  assert.equal(lipReport.verdict, "pass", "short lip return must not trigger free_air_hairpin");
+  assert.ok(!lipReport.findings.some(f => f.code === "free_air_hairpin"));
 });

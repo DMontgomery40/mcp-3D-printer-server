@@ -1,0 +1,677 @@
+{
+  "author": "Henrik Buse, Kompetenzzentrum Tribologie Mannheim",
+  "source": "https://doi.org/10.5281/zenodo.24507898",
+  "title": "Reibung, Belastbarkeit und Stick-Slip gedruckter Polymerpaarungen im Pin-auf-Scheibe-Versuch mit steigender Gleitgeschwindigkeit",
+  "license": "https://creativecommons.org/licenses/by/4.0/",
+  "files": {
+    "W1_doe_laeufe.csv": "md5:47d9f4e9b55e4aa2dec110743e37511f",
+    "W1_wdh3_laeufe.csv": "md5:6d5bb2ac6c236f3c1c62d56b0b606a91"
+  },
+  "changes": "Transcribed pin, disc and available kinetic speed bins. Translated labels, omitted invalid W1-004 and unavailable bins. Flagged the seven loose or lost pins from the addendum.",
+  "aliases": {
+    "ABS-GF rot BambuLab": "Bambu ABS-GF Red",
+    "PLA matte rot BambuLab": "Bambu PLA Matte Red",
+    "PLA-CF schwarz BambuLab": "Bambu PLA-CF Black",
+    "PETG matte schwarz BambuLab": "Bambu PETG Matte Black",
+    "PETG-GF weiss Elegoo": "Elegoo PETG-GF White"
+  },
+  "runs": [
+    {
+      "id": "W1-001",
+      "pin": "Bambu ABS-GF Red",
+      "disc": "Bambu PETG Matte Black",
+      "fixture": "original",
+      "mu": {
+        "20": 0.3762,
+        "30": 0.4028,
+        "60": 0.3426,
+        "90": 0.4109
+      }
+    },
+    {
+      "id": "W1-002",
+      "pin": "Bambu PLA Matte Red",
+      "disc": "Bambu PLA Matte Red",
+      "fixture": "original",
+      "mu": {
+        "20": 0.3065,
+        "30": 0.3284
+      }
+    },
+    {
+      "id": "W1-003",
+      "pin": "Bambu PLA-CF Black",
+      "disc": "Bambu PLA Matte Red",
+      "fixture": "original",
+      "mu": {
+        "20": 0.1927,
+        "30": 0.2181,
+        "60": 0.3266
+      }
+    },
+    {
+      "id": "W1-005",
+      "pin": "Bambu ABS-GF Red",
+      "disc": "Elegoo PETG-GF White",
+      "fixture": "original",
+      "mu": {
+        "20": 0.325,
+        "30": 0.3419,
+        "60": 0.3174,
+        "90": 0.3506
+      }
+    },
+    {
+      "id": "W1-006",
+      "pin": "Bambu PLA-CF Black",
+      "disc": "Bambu PETG Matte Black",
+      "fixture": "original",
+      "mu": {
+        "20": 0.1417,
+        "30": 0.1537,
+        "60": 0.175,
+        "90": 0.1979
+      }
+    },
+    {
+      "id": "W1-007",
+      "pin": "Bambu PETG Matte Black",
+      "disc": "Bambu PETG Matte Black",
+      "fixture": "original",
+      "mu": {
+        "20": 0.1739,
+        "30": 0.4781,
+        "60": 0.4237,
+        "90": 0.4231
+      }
+    },
+    {
+      "id": "W1-008",
+      "pin": "Elegoo PETG-GF White",
+      "disc": "Bambu ABS-GF Red",
+      "fixture": "original",
+      "mu": {
+        "20": 0.3131,
+        "30": 0.2876,
+        "60": 0.2995,
+        "90": 0.3353
+      }
+    },
+    {
+      "id": "W1-009",
+      "pin": "Bambu PLA-CF Black",
+      "disc": "Bambu ABS-GF Red",
+      "fixture": "original",
+      "mu": {
+        "20": 0.1811,
+        "30": 0.1818,
+        "60": 0.1962
+      }
+    },
+    {
+      "id": "W1-010",
+      "pin": "Elegoo PETG-GF White",
+      "disc": "Bambu PETG Matte Black",
+      "fixture": "original",
+      "mount_issue": true,
+      "mu": {
+        "20": 0.4471,
+        "30": 0.4089
+      }
+    },
+    {
+      "id": "W1-011",
+      "pin": "Bambu PLA Matte Red",
+      "disc": "Bambu PLA-CF Black",
+      "fixture": "original",
+      "mu": {
+        "20": 0.2675,
+        "30": 0.2719,
+        "60": 0.3031
+      }
+    },
+    {
+      "id": "W1-012",
+      "pin": "Elegoo PETG-GF White",
+      "disc": "Elegoo PETG-GF White",
+      "fixture": "original",
+      "mount_issue": true,
+      "mu": {
+        "20": 0.4252,
+        "30": 0.4488,
+        "60": 0.4312
+      }
+    },
+    {
+      "id": "W1-013",
+      "pin": "Elegoo PETG-GF White",
+      "disc": "Bambu PLA Matte Red",
+      "fixture": "original",
+      "mu": {
+        "20": 0.1105,
+        "30": 0.1544,
+        "60": 0.303,
+        "90": 0.334
+      }
+    },
+    {
+      "id": "W1-014",
+      "pin": "Bambu PLA Matte Red",
+      "disc": "Elegoo PETG-GF White",
+      "fixture": "original",
+      "mu": {
+        "20": 0.3273,
+        "30": 0.3281,
+        "60": 0.3482
+      }
+    },
+    {
+      "id": "W1-015",
+      "pin": "Bambu PETG Matte Black",
+      "disc": "Bambu ABS-GF Red",
+      "fixture": "original",
+      "mu": {
+        "20": 0.3273,
+        "30": 0.3001,
+        "60": 0.3336
+      }
+    },
+    {
+      "id": "W1-016",
+      "pin": "Bambu PETG Matte Black",
+      "disc": "Elegoo PETG-GF White",
+      "fixture": "original",
+      "mu": {
+        "20": 0.4859,
+        "30": 0.5529,
+        "60": 0.5199
+      }
+    },
+    {
+      "id": "W1-017",
+      "pin": "Bambu PETG Matte Black",
+      "disc": "Bambu PLA-CF Black",
+      "fixture": "original",
+      "mu": {
+        "20": 0.1955,
+        "30": 0.1838,
+        "60": 0.1811,
+        "90": 0.2211
+      }
+    },
+    {
+      "id": "W1-018",
+      "pin": "Bambu ABS-GF Red",
+      "disc": "Bambu ABS-GF Red",
+      "fixture": "original",
+      "mu": {
+        "20": 0.359,
+        "30": 0.3301,
+        "60": 0.3085,
+        "90": 0.2941
+      }
+    },
+    {
+      "id": "W1-019",
+      "pin": "Bambu PLA-CF Black",
+      "disc": "Elegoo PETG-GF White",
+      "fixture": "original",
+      "mu": {
+        "20": 0.1551,
+        "30": 0.1491,
+        "60": 0.1419,
+        "90": 0.142
+      }
+    },
+    {
+      "id": "W1-020",
+      "pin": "Bambu PETG Matte Black",
+      "disc": "Bambu PLA Matte Red",
+      "fixture": "original",
+      "mu": {
+        "20": 0.393,
+        "30": 0.4396,
+        "60": 0.5184
+      }
+    },
+    {
+      "id": "W1-021",
+      "pin": "Bambu PLA-CF Black",
+      "disc": "Bambu PLA-CF Black",
+      "fixture": "original",
+      "mu": {
+        "20": 0.1664,
+        "30": 0.153,
+        "60": 0.137,
+        "90": 0.1523
+      }
+    },
+    {
+      "id": "W1-022",
+      "pin": "Elegoo PETG-GF White",
+      "disc": "Bambu PLA-CF Black",
+      "fixture": "original",
+      "mu": {
+        "20": 0.1727,
+        "30": 0.1633,
+        "60": 0.1458,
+        "90": 0.145
+      }
+    },
+    {
+      "id": "W1-023",
+      "pin": "Bambu PLA Matte Red",
+      "disc": "Bambu PETG Matte Black",
+      "fixture": "original",
+      "mu": {
+        "20": 0.3473,
+        "30": 0.3459,
+        "60": 0.3667
+      }
+    },
+    {
+      "id": "W1-024",
+      "pin": "Bambu ABS-GF Red",
+      "disc": "Bambu PLA-CF Black",
+      "fixture": "original",
+      "mu": {
+        "20": 0.2025,
+        "30": 0.2006,
+        "60": 0.2005,
+        "90": 0.207
+      }
+    },
+    {
+      "id": "W1-025",
+      "pin": "Bambu PLA Matte Red",
+      "disc": "Bambu ABS-GF Red",
+      "fixture": "original",
+      "mu": {
+        "20": 0.2731,
+        "30": 0.2702
+      }
+    },
+    {
+      "id": "W1-026",
+      "pin": "Bambu PLA-CF Black",
+      "disc": "Elegoo PETG-GF White",
+      "fixture": "original",
+      "mu": {
+        "20": 0.1483,
+        "30": 0.1456,
+        "60": 0.1394,
+        "90": 0.141
+      }
+    },
+    {
+      "id": "W1-027",
+      "pin": "Bambu ABS-GF Red",
+      "disc": "Elegoo PETG-GF White",
+      "fixture": "original",
+      "mu": {
+        "20": 0.3284,
+        "30": 0.3416,
+        "60": 0.3144,
+        "90": 0.3388
+      }
+    },
+    {
+      "id": "W1-028",
+      "pin": "Elegoo PETG-GF White",
+      "disc": "Bambu PLA Matte Red",
+      "fixture": "original",
+      "mu": {
+        "20": 0.3579,
+        "30": 0.3696,
+        "60": 0.3991
+      }
+    },
+    {
+      "id": "W1-029",
+      "pin": "Bambu PLA-CF Black",
+      "disc": "Bambu PETG Matte Black",
+      "fixture": "original",
+      "mu": {
+        "20": 0.1565,
+        "30": 0.1569,
+        "60": 0.172,
+        "90": 0.2036
+      }
+    },
+    {
+      "id": "W1-030",
+      "pin": "Bambu PETG Matte Black",
+      "disc": "Bambu ABS-GF Red",
+      "fixture": "original",
+      "mu": {
+        "20": 0.372,
+        "30": 0.3481,
+        "60": 0.3453
+      }
+    },
+    {
+      "id": "W1-031",
+      "pin": "Bambu PLA Matte Red",
+      "disc": "Elegoo PETG-GF White",
+      "fixture": "original",
+      "mu": {
+        "20": 0.3343,
+        "30": 0.3304,
+        "60": 0.3641
+      }
+    },
+    {
+      "id": "W1-032",
+      "pin": "Bambu PLA-CF Black",
+      "disc": "Bambu PLA Matte Red",
+      "fixture": "original",
+      "mu": {
+        "20": 0.1721,
+        "30": 0.1866,
+        "60": 0.2685
+      }
+    },
+    {
+      "id": "W1-033",
+      "pin": "Elegoo PETG-GF White",
+      "disc": "Elegoo PETG-GF White",
+      "fixture": "original",
+      "mu": {
+        "20": 0.4332,
+        "30": 0.4589,
+        "60": 0.4535,
+        "90": 0.5003
+      }
+    },
+    {
+      "id": "W1-034",
+      "pin": "Bambu PLA Matte Red",
+      "disc": "Bambu PLA-CF Black",
+      "fixture": "original",
+      "mu": {
+        "20": 0.2669,
+        "30": 0.2742,
+        "60": 0.3104
+      }
+    },
+    {
+      "id": "W1-035",
+      "pin": "Bambu ABS-GF Red",
+      "disc": "Bambu PLA Matte Red",
+      "fixture": "original",
+      "mu": {
+        "20": 0.3326,
+        "30": 0.3344,
+        "60": 0.3689,
+        "90": 0.3902
+      }
+    },
+    {
+      "id": "W1-036",
+      "pin": "Elegoo PETG-GF White",
+      "disc": "Bambu PETG Matte Black",
+      "fixture": "original",
+      "mount_issue": true,
+      "mu": {
+        "20": 0.1804,
+        "30": 0.4099,
+        "60": 0.4217,
+        "90": 0.4628
+      }
+    },
+    {
+      "id": "W1-037",
+      "pin": "Bambu PLA-CF Black",
+      "disc": "Bambu ABS-GF Red",
+      "fixture": "original",
+      "mu": {
+        "20": 0.1794,
+        "30": 0.178,
+        "60": 0.2008
+      }
+    },
+    {
+      "id": "W1-038",
+      "pin": "Bambu PLA Matte Red",
+      "disc": "Bambu ABS-GF Red",
+      "fixture": "original",
+      "mu": {
+        "20": 0.2821,
+        "30": 0.2849
+      }
+    },
+    {
+      "id": "W1-039",
+      "pin": "Bambu PETG Matte Black",
+      "disc": "Bambu PLA Matte Red",
+      "fixture": "original",
+      "mu": {
+        "20": 0.3867,
+        "30": 0.4398,
+        "60": 0.4356
+      }
+    },
+    {
+      "id": "W1-040",
+      "pin": "Bambu PLA Matte Red",
+      "disc": "Bambu PETG Matte Black",
+      "fixture": "original",
+      "mu": {
+        "20": 0.2136,
+        "30": 0.2702,
+        "60": 0.3222
+      }
+    },
+    {
+      "id": "W1-041",
+      "pin": "Bambu PETG Matte Black",
+      "disc": "Elegoo PETG-GF White",
+      "fixture": "original",
+      "mount_issue": true,
+      "mu": {
+        "20": 0.4614,
+        "30": 0.3902,
+        "60": 0.395
+      }
+    },
+    {
+      "id": "W1-042",
+      "pin": "Bambu PLA-CF Black",
+      "disc": "Bambu PLA-CF Black",
+      "fixture": "original",
+      "mu": {
+        "20": 0.1707,
+        "30": 0.1528,
+        "60": 0.1363,
+        "90": 0.1519
+      }
+    },
+    {
+      "id": "W1-043",
+      "pin": "Bambu ABS-GF Red",
+      "disc": "Bambu ABS-GF Red",
+      "fixture": "original",
+      "mu": {
+        "20": 0.3434,
+        "30": 0.3279,
+        "60": 0.3113,
+        "90": 0.2937
+      }
+    },
+    {
+      "id": "W1-044",
+      "pin": "Bambu PETG Matte Black",
+      "disc": "Bambu PETG Matte Black",
+      "fixture": "original",
+      "mount_issue": true,
+      "mu": {
+        "20": 0.4059,
+        "30": 0.4056,
+        "60": 0.4267
+      }
+    },
+    {
+      "id": "W1-045",
+      "pin": "Elegoo PETG-GF White",
+      "disc": "Bambu ABS-GF Red",
+      "fixture": "original",
+      "mount_issue": true,
+      "mu": {
+        "20": 0.3391,
+        "30": 0.3282,
+        "60": 0.3172,
+        "90": 0.3379
+      }
+    },
+    {
+      "id": "W1-046",
+      "pin": "Bambu PLA Matte Red",
+      "disc": "Bambu PLA Matte Red",
+      "fixture": "original",
+      "mount_issue": true,
+      "mu": {
+        "20": 0.2991,
+        "30": 0.3305,
+        "60": 0.3933
+      }
+    },
+    {
+      "id": "W1-047",
+      "pin": "Bambu ABS-GF Red",
+      "disc": "Bambu PETG Matte Black",
+      "fixture": "original",
+      "mu": {
+        "20": 0.3643,
+        "30": 0.4113,
+        "60": 0.3588,
+        "90": 0.41
+      }
+    },
+    {
+      "id": "W1-048",
+      "pin": "Elegoo PETG-GF White",
+      "disc": "Bambu PLA-CF Black",
+      "fixture": "original",
+      "mu": {
+        "20": 0.1855,
+        "30": 0.1716,
+        "60": 0.1455,
+        "90": 0.1438
+      }
+    },
+    {
+      "id": "W1-049",
+      "pin": "Bambu ABS-GF Red",
+      "disc": "Bambu PLA-CF Black",
+      "fixture": "original",
+      "mu": {
+        "20": 0.203,
+        "30": 0.2004,
+        "60": 0.2003,
+        "90": 0.206
+      }
+    },
+    {
+      "id": "W1-050",
+      "pin": "Bambu PETG Matte Black",
+      "disc": "Bambu PLA-CF Black",
+      "fixture": "original",
+      "mu": {
+        "20": 0.2008,
+        "30": 0.1856,
+        "60": 0.183,
+        "90": 0.2194
+      }
+    },
+    {
+      "id": "W1-051",
+      "pin": "Elegoo PETG-GF White",
+      "disc": "Bambu ABS-GF Red",
+      "fixture": "revised",
+      "mu": {
+        "20": 0.3338,
+        "30": 0.3091,
+        "60": 0.3144,
+        "90": 0.3357
+      }
+    },
+    {
+      "id": "W1-052",
+      "pin": "Bambu ABS-GF Red",
+      "disc": "Bambu PLA Matte Red",
+      "fixture": "revised",
+      "mu": {
+        "20": 0.3604,
+        "30": 0.3619,
+        "60": 0.3853,
+        "90": 0.3865
+      }
+    },
+    {
+      "id": "W1-053",
+      "pin": "Bambu PETG Matte Black",
+      "disc": "Elegoo PETG-GF White",
+      "fixture": "revised",
+      "mu": {
+        "20": 0.3763,
+        "30": 0.4935,
+        "60": 0.5664
+      }
+    },
+    {
+      "id": "W1-054",
+      "pin": "Elegoo PETG-GF White",
+      "disc": "Bambu PETG Matte Black",
+      "fixture": "revised",
+      "mu": {
+        "20": 0.4553,
+        "30": 0.4997,
+        "60": 0.6752
+      }
+    },
+    {
+      "id": "W1-055",
+      "pin": "Bambu PETG Matte Black",
+      "disc": "Bambu PETG Matte Black",
+      "fixture": "revised",
+      "mu": {
+        "20": 0.4398,
+        "30": 0.493,
+        "60": 0.6518
+      }
+    },
+    {
+      "id": "W1-056",
+      "pin": "Elegoo PETG-GF White",
+      "disc": "Elegoo PETG-GF White",
+      "fixture": "revised",
+      "mu": {
+        "20": 0.4331,
+        "30": 0.4657,
+        "60": 0.5304
+      }
+    },
+    {
+      "id": "W1-057",
+      "pin": "Bambu PLA Matte Red",
+      "disc": "Bambu PLA Matte Red",
+      "fixture": "revised",
+      "mu": {
+        "20": 0.3267,
+        "30": 0.3494,
+        "60": 0.4311
+      }
+    },
+    {
+      "id": "W1-058",
+      "pin": "Elegoo PETG-GF White",
+      "disc": "Bambu PETG Matte Black",
+      "fixture": "revised",
+      "mu": {
+        "20": 0.4728,
+        "30": 0.4974,
+        "60": 0.6084
+      }
+    }
+  ]
+}

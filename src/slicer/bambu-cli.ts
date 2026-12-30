@@ -11,11 +11,18 @@
  *   resolved parents; filament slots keep their positional order.
  */
 
+import { projectProcessForTarget } from "./project-process.js";
 import fs from "node:fs";
+import type { SliceProbe } from "./slice-cache.js";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import { inspectProjectFilaments, resolveProjectFilamentPaths } from "./project-filaments.js";
+import { extractPlateFootprints } from "./prime-tower-placement.js";
 import { flattenForCli, detectProfilesRoot, resolveBblMachineProfile, resolveFilamentColoursForBundle, stripMismatchedFlushVolumes } from "./profile-flatten.js";
+import { h3cNozzleArgs, type FilamentNozzle, type StudioFlow } from "../h3c-nozzles.js";
+import {opticalBase,throughOverhangCap,throughProfile} from "./clarity.js";
+import { withMixture } from "./optical.js";
 import { mergeProcessKeys } from "./print-quality.js";
 import { bambuCliExitCode } from "./cli-exit-codes.js";
 
@@ -44,6 +51,8 @@ export interface BambuSliceOptions {
   filamentColours?: (string | undefined)[];  // positional #RRGGBB per loaded filament slot (undefined inherits project/default)
   bedType?: string;            // textured_plate, cool_plate, engineering_plate, hot_plate
   nozzleType?: string;         // installed hotend material written into the machine preset
+  nozzleVolumeType?: StudioFlow;
+  filamentNozzles?: FilamentNozzle[];
   enableTimelapse?: boolean;   // --enable-timelapse
   allowMixTemp?: boolean;      // --allow-mix-temp
   scale?: number;              // --scale factor
@@ -53,7 +62,15 @@ export interface BambuSliceOptions {
   minSave?: boolean;           // --min-save
   skipModifiedGcodes?: boolean;// --skip-modified-gcodes
   slicePlate?: number;         // --slice N (0 = all plates)
+  /** Internal. One-based active finish slots, empty for a common process. */
+  clearSlots?: number[];
+  cacheOnly?:boolean;
+  probe?: SliceProbe;
+  insertMaps?: boolean;
   pauseAtLayers?: number[];    // pause before each 1-based layer, through the slicer's own custom G-code
+  fixedInsertLayout?:boolean;
+  /** The initial project still owns filament declarations if Studio reopens its native plate for a pause. */
+  originalFilamentProject?: string;
   customGcodesFile?: string;   // internal --load-custom-gcodes file, prepared by sliceSTLWithResult
   /** Process keys written over the resolved process preset (layer_height, wall_loops, sparse_infill_density). */
   processOverrides?: Record<string, string>;
@@ -66,6 +83,8 @@ export interface BambuSettingsBundle {
   filamentColours?: string[];
   /** True when a single profile was expanded to cover every slot of a multi-slot 3MF. */
   expandedFromSingle?: boolean;
+  /** True when the caller explicitly supplied load_filaments (not a machine default). */
+  explicitFilaments?: boolean;
   /** Saved per-plate tower coordinates must survive default process loading. */
   projectTowerPosition?: { wipe_tower_x?: unknown; wipe_tower_y?: unknown };
   /** Identity provenance before the process is merged into a generated file. */
@@ -263,6 +282,7 @@ export class BambuCliProfilePreparer {
       }
 
       if (parsedProfile && typeof parsedProfile === "object" && !Array.isArray(parsedProfile)) {
+        if (slicerType === "bambustudio") parsedProfile = projectProcessForTarget(parsedProfile, machineConfig);
         processSource = { filePath: slicerProfile, profile: parsedProfile };
         const inheritedProcessName =
           (typeof parsedProfile.inherits === "string" && parsedProfile.inherits) ||
@@ -356,54 +376,47 @@ export class BambuCliProfilePreparer {
       settingsArg: [machinePath, processPath].join(";"),
       filamentPaths,
       processSource,
+      explicitFilaments: Boolean(options.loadFilaments),
     };
   }
 
-  /** --load-filaments is positional; a single override must cover every project slot. */
-  async expandProjectFilaments(inputPath: string, bundle: BambuSettingsBundle): Promise<BambuSettingsBundle> {
+  /** --load-filaments is positional; never silently multiply one profile across heterogeneous materials. */
+  async expandProjectFilaments(
+    inputPath: string,
+    bundle: BambuSettingsBundle,
+    options?: BambuSliceOptions,
+    printerPreset?: string,
+    activeProfilesRoot?: string,
+  ): Promise<BambuSettingsBundle> {
     if (!inputPath.toLowerCase().endsWith(".3mf") || bundle.filamentPaths.length === 0) return bundle;
-    const JSZip = (await import("jszip")).default;
-    const zip = await JSZip.loadAsync(await fs.promises.readFile(inputPath));
-    const file = zip.file("Metadata/project_settings.config");
+    const info = await inspectProjectFilaments(inputPath, options?.slicePlate);
     // Geometry-only 3MFs have no embedded filament slots.
-    if (!file) return bundle;
-    let config: unknown;
-    try {
-      config = JSON.parse(await file.async("string"));
-    } catch {
-      throw new Error("Cannot determine project filament slots: project_settings.config is not valid JSON.");
-    }
-    if (!config || typeof config !== "object" || Array.isArray(config)) {
-      throw new Error("Cannot determine project filament slots: invalid project_settings.config.");
-    }
-    const data = config as Record<string, unknown>;
-    const count = Math.max(0, ...["filament_settings_id", "filament_type", "filament_colour", "filament_diameter"]
-      .map((key) => (Array.isArray(data[key]) ? (data[key] as unknown[]).length : 0)));
-    if (count === 0) throw new Error("Cannot determine project filament slots from project_settings.config.");
-    // Keep the project's slot colours; loaded profiles carry none of their own.
-    const colours = Array.isArray(data.filament_colour) && data.filament_colour.length === count &&
-      data.filament_colour.every((c) => typeof c === "string" && /^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$/.test(c))
-      ? (data.filament_colour as string[])
-      : undefined;
-    const projectTowerPosition = Object.fromEntries(["wipe_tower_x", "wipe_tower_y"]
-      .filter((key) => data[key] !== undefined).map((key) => [key, data[key]]));
-    if (bundle.filamentPaths.length === 1) {
-      return { ...bundle, filamentPaths: Array(count).fill(bundle.filamentPaths[0]), filamentColours: colours, expandedFromSingle: count > 1, projectTowerPosition };
-    }
-    if (bundle.filamentPaths.length !== count) {
-      throw new Error(
-        `Project declares ${count} filament slots, but ${bundle.filamentPaths.length} profiles were supplied. ` +
-        "Provide one profile for all slots or one per slot."
-      );
-    }
-    return { ...bundle, filamentColours: colours, projectTowerPosition };
+    if (!info) return bundle;
+    const profilesRoot = activeProfilesRoot ?? detectProfilesRoot(process.env.SLICER_PATH);
+    const userRoots = configuredBambuProfileDirs();
+    const resolved = resolveProjectFilamentPaths({
+      info,
+      filamentPaths: bundle.filamentPaths,
+      explicitFilaments: Boolean(bundle.explicitFilaments || options?.loadFilaments),
+      printerPreset,
+      systemDirs: [path.join(profilesRoot, "BBL", "filament")],
+      userDirs: [...userRoots.map((dir) => path.join(dir, "filament")), ...userRoots],
+    });
+    return {
+      ...bundle,
+      filamentPaths: resolved.filamentPaths,
+      filamentColours: info.colours,
+      expandedFromSingle: resolved.expandedFromSingle,
+      projectTowerPosition: info.projectTowerPosition,
+    };
   }
 
   /** Resolve BBL dependencies before invoking the CLI; failures stop the slice. */
   async flattenBundle(
     bundle: BambuSettingsBundle,
     options: BambuSliceOptions,
-    activeProfilesRoot?: string
+    activeProfilesRoot?: string,
+    inputPath?: string
   ): Promise<BambuSettingsBundle> {
     const parts = bundle.settingsArg?.split(";").filter(Boolean) ?? [];
     const readProfile = (filePath: string): Record<string, unknown> => {
@@ -453,6 +466,9 @@ export class BambuCliProfilePreparer {
       }
       return name;
     };
+    const plateFootprints = inputPath && filaments.length >= 2
+      ? await extractPlateFootprints(inputPath, options.slicePlate)
+      : undefined;
     const flat = await flattenForCli({
       machineLeaf: leafName(machinePath, machine),
       // A generated path loses bundled provenance; inherited metadata can also
@@ -465,9 +481,12 @@ export class BambuCliProfilePreparer {
       profilesRoot,
       userProfileRoots: configuredBambuProfileDirs(),
       tempDir: this.tempDir,
+      nozzleVolumeType: options.nozzleVolumeType,
+      filamentNozzles: options.filamentNozzles,
       bedType: resolveBambuCliBedType(options.bedType),
       filamentColours: resolveFilamentColoursForBundle(options.filamentColours, bundle.filamentColours, filaments.length, bundle.expandedFromSingle),
       projectTowerPosition: bundle.projectTowerPosition,
+      ...(plateFootprints?.length ? { plateFootprints } : {}),
       sourceProfiles: {
         machine: isBundledFile(machinePath) ? undefined : machine,
         process: isBundledFile(processPath) ? undefined : processProfile,
@@ -513,7 +532,17 @@ export class BambuCliProfilePreparer {
     const rawBundle = await this.resolveSettingsBundle(
       outputBase, slicerType, activeProfilesRoot, printerPreset, slicerProfile, options);
     const bundle = await this.flattenBundle(
-      await this.expandProjectFilaments(inputPath, rawBundle), options, activeProfilesRoot);
+      await this.expandProjectFilaments(options.originalFilamentProject ?? inputPath, rawBundle, options, printerPreset, activeProfilesRoot), options, activeProfilesRoot, inputPath);
+    if(options?.clearSlots){
+      const selected=options.clearSlots;
+      bundle.filamentPaths=bundle.filamentPaths.map((file,index)=>{
+        if(selected.length&&!selected.includes(index+1))return file;
+        const raw=this.readJsonFile(file);
+        const tuned=throughProfile(raw);
+        const final=throughOverhangCap(tuned??raw)??tuned;
+        return final?this.writeTempJson(outputBase,"through_"+index,final):file;
+      });
+    }
     // The machine preset assumes the stock hotend; record the installed one so
     // the sliced job's nozzle_type matches what the printer reports.
     if (options.nozzleType && bundle.settingsArg) {
@@ -533,12 +562,13 @@ export class BambuCliProfilePreparer {
       ].join(";");
     }
     // Print-sheet quality/strength choices win over the preset and any template.
-    if (options.processOverrides && Object.keys(options.processOverrides).length && bundle.settingsArg) {
+    if ((options.clearSlots || options.processOverrides && Object.keys(options.processOverrides).length) && bundle.settingsArg) {
       const [machinePath, processPath, ...rest] = bundle.settingsArg.split(";");
       if (processPath) {
         bundle.settingsArg = [
           machinePath,
-          this.writeTempJson(outputBase, "process_overrides", mergeProcessKeys(this.readJsonFile(processPath), options.processOverrides, slicerType)),
+          this.writeTempJson(outputBase, "process_overrides", await withMixture(mergeProcessKeys(opticalBase(this.readJsonFile(processPath),options.clearSlots), options.processOverrides??{}, slicerType),
+            inputPath, bundle.filamentPaths.length, options.processOverrides?.process_intent)),
           ...rest,
         ].join(";");
       }
@@ -687,6 +717,7 @@ export function buildBambuCliArgs(
   }
   if (options.cloneObjects) args.push("--clone-objects", options.cloneObjects);
   if (options.skipObjects) args.push("--skip-objects", options.skipObjects);
+  if (options.filamentNozzles) args.push(...h3cNozzleArgs(options.filamentNozzles));
   if (bundle.filamentPaths.length > 0) {
     args.push("--load-filaments", bundle.filamentPaths.join(";"));
     args.push("--load-defaultfila");

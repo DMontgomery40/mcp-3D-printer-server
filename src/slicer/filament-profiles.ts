@@ -102,7 +102,7 @@ async function profileEntry(file: string, user: boolean): Promise<Entry | undefi
   return {file, name, config, user};
 }
 
-async function buildIndex(context: FilamentProfileContext, roots: { system: string[]; user: string[] }): Promise<Index> {
+async function buildIndex(context: FilamentProfileContext, roots: { system: string[]; user: string[] },kind:"process"|"filament"): Promise<Index> {
   const budget = { left: MAX_FILES };
   const files: { file: string; user: boolean }[] = [];
   if (ORCA.has(context.slicerType)) {
@@ -111,7 +111,7 @@ async function buildIndex(context: FilamentProfileContext, roots: { system: stri
       for (const root of list) {
         const groups = await fs.readdir(root, { withFileTypes: true }).catch(() => []);
         for (const group of groups.filter((item) => item.isDirectory()).sort((a, b) => a.name.localeCompare(b.name))) {
-          for (const file of await listFiles(path.join(root, group.name, "filament"), ".json", 0, budget)) files.push({ file, user });
+          for (const file of await listFiles(path.join(root, group.name, kind), ".json", 0, budget)) files.push({ file, user });
         }
       }
     }
@@ -124,7 +124,7 @@ async function buildIndex(context: FilamentProfileContext, roots: { system: stri
   const byName = new Map<string, Entry>();
   for (const { file, user } of files) {
     const entry = await profileEntry(file, user);
-    if (!entry) continue;
+    if (!entry || kind==="process" && entry.config.type!==undefined && entry.config.type!=="process") continue;
     entries.push(entry);
     // System names first: `inherits` points at system presets.
     if (!byName.has(entry.name)) byName.set(entry.name, entry);
@@ -132,16 +132,49 @@ async function buildIndex(context: FilamentProfileContext, roots: { system: stri
   return { entries, byName };
 }
 
-function profileIndex(context: FilamentProfileContext): Promise<Index> {
+function profileIndex(context: FilamentProfileContext,kind:"filament"|"process"="filament"): Promise<Index> {
   const roots = context.roots ?? defaultRoots(context);
-  const key = JSON.stringify([context.slicerType, roots]);
+  const key = JSON.stringify([context.slicerType, roots,kind]);
   const cached = indexes.get(key);
   if (cached && Date.now() - cached.at < INDEX_TTL_MS) return cached.index;
-  const index = buildIndex(context, roots);
+  const index = buildIndex(context, roots, kind);
   indexes.set(key, { at: Date.now(), index });
   // A failed build is not cached.
   index.catch(() => indexes.delete(key));
   return index;
+}
+
+/** Merge a process chain before applying floors or speed caps. Do not
+ * replace a missing parent with generic values. A same-directory export
+ * may travel together with its parents outside the application tree. */
+export async function flattenOrcaProcess(file:string, leaf:Record<string,unknown>,
+    context:Pick<FilamentProfileContext,"slicerPath"|"roots">):Promise<Record<string,unknown>> {
+  if(leaf.inherits===undefined||leaf.inherits==="")return leaf;
+  const chain=[leaf],seen=new Set<string>();
+  let near:Promise<Entry[]>|undefined,installed:Promise<Index>|undefined;
+  const directory=path.dirname(file);
+  async function siblings(){
+    const json=(await listFiles(directory,".json",MAX_DEPTH,{left:512})).filter(f=>path.resolve(f)!==path.resolve(file));
+    const entries:Entry[]=[];
+    for(const sibling of json){
+      const entry=await profileEntry(sibling,true);
+      if(entry&&entry.config.type==="process")entries.push(entry);
+    }
+    return entries;
+  }
+  for(let parent:unknown=leaf.inherits;parent;){
+    if(typeof parent!=="string"||!parent.trim()||seen.has(parent.trim())||chain.length>12)
+      throw new Error("Check the OrcaSlicer process inheritance chain or export a complete profile.");
+    const name=parent.trim();
+    seen.add(name);
+    const matching=(await(near??=siblings())).filter(p=>p.name===name);
+    if(matching.length>1)throw new Error("More than one local OrcaSlicer process has the same name. Export a complete profile.");
+    const resolved=matching[0]??(await(installed??=profileIndex({slicerType:"orcaslicer",...context},"process"))).byName.get(name);
+    if(!resolved)throw new Error("Missing inherited OrcaSlicer process "+name+". Include the parent or export a complete profile.");
+    chain.push(resolved.config);
+    parent=resolved.config.inherits;
+  }
+  return {...Object.assign({},...chain.reverse()),inherits:"",from:"User"};
 }
 
 /** A key's value on the profile or the nearest preset it inherits from. */

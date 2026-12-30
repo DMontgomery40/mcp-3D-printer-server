@@ -153,3 +153,68 @@ test("single-spool choices require distinct physical addresses, even when a dupl
     assert.equal(checkedSpoolModel({model:"P1S", ams:{ams:[{id:unit, tray:[{...loaded, id}]}]}}), "p1s");
   }
 });
+
+test("design material aliases do not let an unfilled feed stand in for a reinforced part",()=>{
+  for(const [design,tray,other] of [
+    ["PLA CF","PLA-CF","PLA"],["PA6 glass fibre","PA6-GF","PA6-CF"],
+    ["PP CF20","PP-CF","PP"],["PC ABS","PC-ABS","PC"],["ABS GF","ABS-GF","ABS"],
+    ["PA 612 CF15","PA612-CF","PA-CF"],["ePLA-LW","PLA-AERO","PLA"],
+    ["TPU for AMS","TPU-AMS","TPU"],["PET-G","PETG","PET"],["PETG Pro","PETG","PCTG"]
+  ]){
+    const fill=material=>({...pla,material,name:material});
+    const candidate=material=>propose({material:design},{trays:[fill(material)]});
+    assert.equal(candidate(tray).single.selection?.material,tray,design);
+    blocked(candidate(other),"material-not-loaded");
+    if(tray!==design)blocked(propose({material:design},{chosen:[choice(fill(design))],trays:[fill(tray)]}),"spool-changed");
+  }
+});
+
+test("every catalogued product can be proposed by name across single and equal-colour part requests",async()=>{
+  const {catalog}=await import("../dist/cad/grade-book.js");
+  let count=0;
+  for(const g of catalog().filter(g=>g.reference)){
+    const material=g.grade.replace(/^Bambu /,"");
+    const own={...pla,slot:1,name:g.grade,material:g.polymer,filamentId:g.id,profileSource:"rfid"};
+    const other={...(g.polymer==="PETG"?pla:petg),slot:0,colour:own.colour};
+    const trays=[other,own];
+    for(const single of [{preferredMaterial:material},{material},{material:g.grade}]){
+      const a=propose(single,{trays,currentSlot:0});
+      assert.deepEqual(a.single.selection?.amsSlots,[1],JSON.stringify([g.grade,single,a.problems]));
+    }
+    const f={index:1,name:"Part",material,colour:own.colour};
+    const a=proposeFilaments({filaments:[f],trays});
+    assert.equal(a.proposal[0]?.slot,1,g.grade);
+    count++;
+  }
+  assert.ok(count>=40);
+  const wrong={...pla,profileSource:"rfid"};
+  blocked(propose({material:"PLA Matte"},{trays:[wrong]}),"material-not-loaded");
+  blocked(propose({material:"PLA"},{trays:[{...wrong,filamentId:"GFS02"}]}),"material-not-loaded");
+});
+
+test("loaded third-party named spool matches preferentially without fuzzy polymer substitution or blaming TPU285 8-Ext",()=>{
+  const bambuPetg={...petg,slot:0,label:"1-1 · 0.4 mm standard",name:"Bambu PETG Translucent",filamentId:"GFG01",nameSource:"rfid",profileSource:"rfid"};
+  const inlandClear={...petg,slot:1,label:"2-1 · 0.4 mm standard",name:"Inland PETG Translucent Clear",filamentId:"GFG99",nameSource:"manual"};
+  const inlandRed={...petg,slot:2,label:"3-1 · 0.4 mm standard",name:"Inland PETG Translucent Red",filamentId:"GFG99",nameSource:"manual"};
+  const ext285={slot:248,label:"8-Ext",feed:"external",toolFlow:"tpu285",nozzleIssue:"No filament is set for the external spool 8-Ext. Set its 2.85 mm TPU on the printer or in Bambu Studio, then refresh the spools."};
+
+  // When actually loaded in AMS slot 1, Inland PETG Translucent Clear matches slot 1 directly.
+  const loaded=propose({material:"inland petg translucent clear"},{printerModel:"h3c",trays:[bambuPetg,inlandClear,inlandRed],incomplete:[ext285]});
+  assert.deepEqual(loaded.problems,[]);
+  assert.equal(loaded.single.selectedSlot,1);
+
+  // When NOT loaded, never substitute and never blame 8-Ext 2.85 mm TPU.
+  const unloaded=propose({material:"inland petg translucent clear"},{printerModel:"h3c",trays:[bambuPetg,inlandRed],incomplete:[ext285]});
+  blocked(unloaded,"material-not-loaded");
+  assert.doesNotMatch(unloaded.problems[0].message,/8-Ext|2\.85 mm TPU/);
+
+  // Non-H3C printer (P1S) + different polymer family (ABS).
+  const absRoll={...pla,slot:3,material:"ABS",name:"Polymaker PolyLite ABS Black",filamentId:"GFB99",nameSource:"manual"};
+  const loadedAbs=propose({material:"polymaker polylite abs black"},{printerModel:"p1s",trays:[pla,absRoll]});
+  assert.deepEqual(loadedAbs.problems,[]);
+  assert.equal(loadedAbs.single.selectedSlot,3);
+  const unsetAms={slot:2,label:"AMS A3",feed:"ams"};
+  const p1sUnset=propose({material:"polymaker polylite abs black"},{printerModel:"p1s",trays:[pla],incomplete:[unsetAms]});
+  blocked(p1sUnset,"spool-unidentified");
+  assert.match(p1sUnset.problems[0].message,/AMS A3/);
+});

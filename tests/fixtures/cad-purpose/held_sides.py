@@ -11,7 +11,26 @@ PURPOSE = {"for": "a tray that keeps a thing on my counter", "modelled_on": "a c
 def pieces():
     tray = Pos(0, 0, 2) * Box(300, P["deep"], 4)
     if P["thing"] != "phone":
-        return {"Foot": Pos(0, 0, 1) * Box(300, P["deep"], 2), "Tray": Pos(0, 0, 3) * Box(300, P["deep"], 2)}
+        top = Pos(0, 0, 3) * Box(300, P["deep"], 2)
+        if P["thing"] == "roll" and P["oval"] < 1 and P["spin"] % 90 != 0:
+            # A tilted oval roll cannot stay balanced on a flat plane without a chock bracketing its CoM.
+            from math import sqrt
+            a, b, th = 72.5, 72.5 * P["oval"], radians(P["spin"])
+            s, c = sin(th), cos(th)
+            h_roll = hypot(a * s, b * c)
+            # Lowest tangent point y0 of rotated ellipse; place a 2 mm chock slightly across y = 0 from y0.
+            y0 = (b * b - a * a) * s * c / h_roll
+            yc = 2.0 if y0 <= 0 else -2.0
+            A = (s / a) ** 2 + (c / b) ** 2
+            def z_clear(y):
+                B = 2 * y * s * c * (1 / (a * a) - 1 / (b * b))
+                C = y * y * ((c / a) ** 2 + (s / b) ** 2) - 1
+                z_lo = (-B - sqrt(max(0.0, B * B - 4 * A * C))) / (2 * A)
+                return h_roll + z_lo
+            chock_h = min(z_clear(yc - 1.0), z_clear(yc), z_clear(yc + 1.0))
+            if chock_h > 0.2:
+                top = top + Pos(0, yc, 4 + chock_h / 2) * Box(12, 2, chock_h)
+        return {"Foot": Pos(0, 0, 1) * Box(300, P["deep"], 2), "Tray": top}
     more = P["shift"]
     return {"Tray": tray + Pos(0, -7.5 - max(-more, 0) / 2, 19) * Box(20, 5 + max(-more, 0), 30) + Pos(0, 7.5 + max(more, 0) / 2, 19) * Box(20, 5 + max(more, 0), 30)}
 def build():

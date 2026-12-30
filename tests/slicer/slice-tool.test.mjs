@@ -1,3 +1,4 @@
+import { nativeFixture } from '../support/cache-executable.mjs';
 import {trackedMkdtemp} from '../support/temp.mjs';
 // MCP-level slicing regressions: the slice_stl / template tools drive a fake
 // Bambu-compatible CLI inside a synthetic BBL profile tree. No printer is
@@ -163,6 +164,7 @@ async function assertNotExecuted(install) {
 // Studio's result.json included, is the first slice's. A changed input slices again.
 test("slice_stl reuses an identical earlier slice, and slices again when an input changes", async (t) => {
   const install = await createFakeInstall(t);
+  await nativeFixture(install.executable, "commonjs");
   const cache = { SLICE_CACHE: "on", SLICE_CACHE_DIR: path.join(install.root, "cache") };
   const model = path.join(install.root, "model.stl");
   await fs.copyFile(SAMPLE_STL, model);
@@ -1206,7 +1208,7 @@ test("PrusaSlicer strength floors keep a loaded config's own higher walls and in
   await fs.writeFile(dense, "perimeters = 2\nfill_density = 100%\n");
   await fs.writeFile(light, "perimeters = 2\nfill_density = 15%\n");
   const strong = { wallLoopsFloor: 4, sparseInfillDensityFloor: "25%" };
-  assert.deepEqual(prusaSlicerOverrideArgs(strong, [dense]), ["--perimeters", "4", "--fill-density", "100%"]);
+  assert.deepEqual(prusaSlicerOverrideArgs(strong, [dense]), ["--perimeters", "4", "--fill-density", "100%", "--fill-pattern", "rectilinear"]);
   assert.deepEqual(prusaSlicerOverrideArgs(strong, [light]), ["--perimeters", "4", "--fill-density", "25%"]);
   assert.deepEqual(prusaSlicerOverrideArgs({ ...strong, sparseInfillDensity: "10%" }, [dense]), ["--perimeters", "4", "--fill-density", "10%"], "an explicit value is written as given");
   assert.deepEqual(prusaSlicerOverrideArgs(strong), ["--perimeters", "4", "--fill-density", "25%"], "no config: the minimum");

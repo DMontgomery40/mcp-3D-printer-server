@@ -1,0 +1,916 @@
+{
+  "sources": {
+    "T1": {
+      "url": "https://www.stratasys.co.jp/siteassets/resources/white-papers/fdm-3d-printing-material-strength-in-high-tempatures.pdf?v=4a4a0e",
+      "sha256": "f52370199af07241d04813f5de3b2eba5a3439c812a0b5198cf93908200f0042",
+      "reference": "Stratasys Inc. (2022)",
+      "method": "ASTM D638",
+      "conditions": "Fortus F900, 0.254 mm, upright ZX. Conditioned 40 h at 23 ±3 °C and 50 ±5% RH. Soak ≥24 h at test temperature then 5 min in tester. Separate 21 °C sheet controls from another lab. No interpolation through those controls.",
+      "table": "4, metric"
+    },
+    "T2A": {
+      "url": "https://doi.org/10.3390/polym18050563",
+      "sha256": "c3a38ad276bae613ca2a3d8ad3d2a2ab07be53c15c0f57bc0436e4b3a4f1fbec",
+      "reference": "Justas Ciganas (2026)",
+      "method": "ISO 527 (150 mm total, 80 mm gauge, 10 x 3 mm, 1 mm/min, n=3)",
+      "conditions": "K1 Max, 265/100 °C, 0.6 mm nozzle, 0.2 mm layers, five walls, ±45°, solid. Apparent modulus includes frame displacement over 110 mm. This limits absolute stiffness transfer.",
+      "table": "3"
+    },
+    "T2B": {
+      "url": "https://doi.org/10.3390/polym18121422",
+      "sha256": "137c98a677b171d185195b765e2d3100c5743b933183779700d296633d6d6fa7",
+      "reference": "Urte Cigane (2026)",
+      "method": "ISO 527 (150 mm total, 60 mm gauge, 10 x 3 mm, 1 mm/min, n=3)",
+      "conditions": "K1 Max, 290/100/50 °C, 0.6 mm nozzle, 0.2 mm layers, five walls, ±45°, solid. Displacement over 110 mm corrected for frame compliance, includes shoulders.",
+      "table": "2"
+    },
+    "T3": {
+      "url": "https://dergipark.org.tr/en/download/article-file/1512952",
+      "sha256": "7bb6ffd85577a8f39f7a9e2b9ecc44999130d1e4f5d4d460d0fc90807cc8f7c7",
+      "reference": "Hamed Tanabi (2021)",
+      "method": "ASTM D638 Type I (1 mm/min, n=5 per condition, 40 coupons total)",
+      "conditions": "M200, ±45° solid, 0.19 mm layer. GF filament dried 48 h at 60 °C. 30 min preconditioning and clamp heating or freeze spray. ±5 °C cold, ±2 °C otherwise. Unspecified ABS brand.",
+      "table": "1"
+    },
+    "T4": {
+      "url": "https://doi.org/10.3390/ma19010127",
+      "sha256": "07ed9a4449fd6e73bc8186e5196ab543fef52806d0f046214c81204fdc57ff95",
+      "reference": "Dominik Blonski (2025)",
+      "method": "BS EN ISO 527-2:2012 Type 1BA (L0=25 mm, grip L=58 mm, 5 mm/min)",
+      "conditions": "Three perimeters, 45° fill. Dried specimens 24 h at 60 °C, 1 min contact heater dwell. Moisture unmeasured. Sand anneals held 1 h then furnace cooled. Table A1 used when prose differs (150 °C anneal, 60 °C test).",
+      "table": "A1 and §§3.1–3.3"
+    },
+    "T5A": {
+      "url": "https://doi.org/10.1038/s41598-024-80470-7",
+      "sha256": "a336cc7d86819d7bd8778e2fa2e28843cdf909db9754228b04fd95336ebc8787",
+      "reference": "Leo Nyman (2024)",
+      "method": "ISO 527-1:2019 Type 1B (2 mm/min, MTS Landmark 250 kN + glued-on strain gauge)",
+      "conditions": "Flat solid, rectilinear, 0.25 mm. Chambers 156 °C (ESD) and 180 °C (CF). Heat at one end free before clamping. Table 4 gives only drops vs room temperature. Do not mix with machined PEEK.",
+      "table": "4"
+    },
+    "T5B": {
+      "url": "https://doi.org/10.1038/s41598-025-20220-5",
+      "sha256": "76a72e1085a9d312928b0e9c5fa372f80b79212e4f3436716d3290ba936b1333",
+      "reference": "Mengyang Cui (2025)",
+      "method": "ISO 527-2 Type 1B (170 x 20 mm, 80 x 10 x 4 mm gauge)",
+      "conditions": "Laboratory blend. Printed 400/90 °C, 0.2 mm layers, 0/90° solid. Tested during cooling with liquid nitrogen. Cryogenic tensile strength and stiffness can move in opposite directions.",
+      "table": "Tensile properties, Fig. 6 and text"
+    },
+    "T6": {
+      "url": "https://doi.org/10.13111/2066-8201.2023.15.1.6",
+      "sha256": "68e80f3f5e0083d0ed9406cc9321e1c5e1ec21a9c4ab02bb2715f0f28dd2ca27",
+      "reference": "G. Pelin et al. (2023)",
+      "conditions": "JCR 600/600 PRO. Filament roads along the specimen axis, near-solid gauge despite 0% nominal infill. Climatic chamber. SMARTFIL PLA, cited sheet PLA 3D850. Build plane inferred from layout.",
+      "method": "ASTM D638 at 5 mm/min or D790 at 10 mm/min",
+      "table": "3 (tensile) and 4 (flexure)"
+    }
+  },
+  "series": [
+    {
+      "source": "T1",
+      "grade": "Stratasys Antero 800NA",
+      "polymer": "PEKK",
+      "axis": "z",
+      "mode": "tensile",
+      "n": 10,
+      "points": [
+        {
+          "c": -54,
+          "modulus_mpa": 3430.0,
+          "strength_mpa": 67.6,
+          "break_mpa": 67.6
+        },
+        {
+          "c": -40,
+          "modulus_mpa": 3290.0,
+          "strength_mpa": 70.6,
+          "break_mpa": 70.6
+        },
+        {
+          "c": 49,
+          "modulus_mpa": 2990.0,
+          "strength_mpa": 65.5,
+          "break_mpa": 65.5
+        },
+        {
+          "c": 82,
+          "modulus_mpa": 3060.0,
+          "strength_mpa": 62.7,
+          "break_mpa": 61.2
+        },
+        {
+          "c": 104,
+          "modulus_mpa": 2900.0,
+          "strength_mpa": 53.7,
+          "break_mpa": 48.7
+        },
+        {
+          "c": 132,
+          "modulus_mpa": 2790.0,
+          "strength_mpa": 43.3,
+          "break_mpa": 37.7
+        }
+      ],
+      "external_control": {
+        "c": 21,
+        "modulus_mpa": 2770.0,
+        "strength_mpa": 59.7,
+        "break_mpa": 59.7
+      }
+    },
+    {
+      "source": "T1",
+      "grade": "Stratasys Antero 840CN03",
+      "polymer": "PEKK-ESD",
+      "axis": "z",
+      "mode": "tensile",
+      "n": 10,
+      "points": [
+        {
+          "c": -54,
+          "modulus_mpa": 3450.0,
+          "strength_mpa": 52.2,
+          "break_mpa": 52.2
+        },
+        {
+          "c": -40,
+          "modulus_mpa": 3440.0,
+          "strength_mpa": 52.6,
+          "break_mpa": 52.6
+        },
+        {
+          "c": 49,
+          "modulus_mpa": 3010.0,
+          "strength_mpa": 49.9,
+          "break_mpa": 49.9
+        },
+        {
+          "c": 82,
+          "modulus_mpa": 2970.0,
+          "strength_mpa": 52.1,
+          "break_mpa": 52.1
+        },
+        {
+          "c": 104,
+          "modulus_mpa": 2950.0,
+          "strength_mpa": 50.9,
+          "break_mpa": 50.7
+        },
+        {
+          "c": 132,
+          "modulus_mpa": 2900.0,
+          "strength_mpa": 41.2,
+          "break_mpa": 40.2
+        }
+      ],
+      "external_control": {
+        "c": 21,
+        "modulus_mpa": 2880.0,
+        "strength_mpa": 53.1,
+        "break_mpa": 52.6
+      }
+    },
+    {
+      "source": "T1",
+      "grade": "Stratasys FDM Nylon 12CF",
+      "polymer": "PA12-CF",
+      "axis": "z",
+      "mode": "tensile",
+      "n": 10,
+      "points": [
+        {
+          "c": -54,
+          "modulus_mpa": 3790.0,
+          "strength_mpa": 57.7,
+          "break_mpa": 57.7
+        },
+        {
+          "c": -40,
+          "modulus_mpa": 3830.0,
+          "strength_mpa": 52.4,
+          "break_mpa": 52.4
+        },
+        {
+          "c": 43,
+          "modulus_mpa": 2390.0,
+          "strength_mpa": 31.0,
+          "break_mpa": 31.0
+        },
+        {
+          "c": 82,
+          "modulus_mpa": 1210.0,
+          "strength_mpa": 21.9,
+          "break_mpa": 21.8
+        },
+        {
+          "c": 104,
+          "modulus_mpa": 910.0,
+          "strength_mpa": 16.5,
+          "break_mpa": 16.3
+        },
+        {
+          "c": 132,
+          "modulus_mpa": 630.0,
+          "strength_mpa": 11.4,
+          "break_mpa": 11.2
+        }
+      ],
+      "external_control": {
+        "c": 21,
+        "modulus_mpa": 3000.0,
+        "strength_mpa": 32.7,
+        "break_mpa": 32.7
+      }
+    },
+    {
+      "source": "T1",
+      "grade": "Stratasys ULTEM 9085 resin",
+      "polymer": "PEI",
+      "axis": "z",
+      "mode": "tensile",
+      "n": 10,
+      "points": [
+        {
+          "c": -54,
+          "modulus_mpa": 3020.0,
+          "strength_mpa": 61.7,
+          "break_mpa": 61.7
+        },
+        {
+          "c": -40,
+          "modulus_mpa": 2870.0,
+          "strength_mpa": 61.4,
+          "break_mpa": 61.4
+        },
+        {
+          "c": 49,
+          "modulus_mpa": 2370.0,
+          "strength_mpa": 48.0,
+          "break_mpa": 48.0
+        },
+        {
+          "c": 82,
+          "modulus_mpa": 2290.0,
+          "strength_mpa": 40.1,
+          "break_mpa": 40.1
+        },
+        {
+          "c": 104,
+          "modulus_mpa": 2200.0,
+          "strength_mpa": 34.2,
+          "break_mpa": 34.2
+        },
+        {
+          "c": 132,
+          "modulus_mpa": 1970.0,
+          "strength_mpa": 27.6,
+          "break_mpa": 27.5
+        },
+        {
+          "c": 149,
+          "strength_mpa": 21.7,
+          "break_mpa": 21.6
+        }
+      ],
+      "external_control": {
+        "c": 21,
+        "modulus_mpa": 2410.0,
+        "strength_mpa": 39.4,
+        "break_mpa": 39.4
+      }
+    },
+    {
+      "source": "T2A",
+      "grade": "Fiberlogy PA12 CF15",
+      "polymer": "PA12-CF",
+      "axis": "xy",
+      "mode": "tensile",
+      "n": 3,
+      "scatter": "SD",
+      "points": [
+        {
+          "c": 23,
+          "modulus_mpa": 2180.0,
+          "strength_mpa": 49.07,
+          "yield_mpa": 21.59,
+          "pm_modulus_mpa": 180.0,
+          "pm_strength_mpa": 0.88,
+          "pm_yield_mpa": 1.14
+        },
+        {
+          "c": 40,
+          "modulus_mpa": 1560.0,
+          "strength_mpa": 40.31,
+          "yield_mpa": 14.61,
+          "pm_modulus_mpa": 130.0,
+          "pm_strength_mpa": 0.72,
+          "pm_yield_mpa": 1.12
+        },
+        {
+          "c": 60,
+          "modulus_mpa": 1000.0,
+          "strength_mpa": 32.7,
+          "yield_mpa": 12.29,
+          "pm_modulus_mpa": 80.0,
+          "pm_strength_mpa": 1.18,
+          "pm_yield_mpa": 1.28
+        },
+        {
+          "c": 80,
+          "modulus_mpa": 820.0,
+          "strength_mpa": 26.6,
+          "yield_mpa": 9.05,
+          "pm_modulus_mpa": 20.0,
+          "pm_strength_mpa": 1.15,
+          "pm_yield_mpa": 1.32
+        },
+        {
+          "c": 100,
+          "modulus_mpa": 720.0,
+          "strength_mpa": 22.78,
+          "yield_mpa": 7.52,
+          "pm_modulus_mpa": 10.0,
+          "pm_strength_mpa": 0.97,
+          "pm_yield_mpa": 1.48
+        },
+        {
+          "c": 120,
+          "modulus_mpa": 600.0,
+          "strength_mpa": 18.68,
+          "yield_mpa": 6.51,
+          "pm_modulus_mpa": 20.0,
+          "pm_strength_mpa": 0.91,
+          "pm_yield_mpa": 1.45
+        }
+      ]
+    },
+    {
+      "source": "T2B",
+      "grade": "Fiberlogy PPA CF15",
+      "polymer": "PPA-CF",
+      "axis": "xy",
+      "mode": "tensile",
+      "n": 3,
+      "scatter": "reported ±",
+      "points": [
+        {
+          "c": 20,
+          "modulus_mpa": 2437.0,
+          "strength_mpa": 64.537,
+          "yield_mpa": 30.591,
+          "pm_modulus_mpa": 190.0,
+          "pm_strength_mpa": 0.88,
+          "pm_yield_mpa": 1.12
+        },
+        {
+          "c": 40,
+          "modulus_mpa": 2166.0,
+          "strength_mpa": 55.719,
+          "yield_mpa": 21.332,
+          "pm_modulus_mpa": 170.0,
+          "pm_strength_mpa": 0.91,
+          "pm_yield_mpa": 1.12
+        },
+        {
+          "c": 60,
+          "modulus_mpa": 1489.0,
+          "strength_mpa": 44.382,
+          "yield_mpa": 13.583,
+          "pm_modulus_mpa": 160.0,
+          "pm_strength_mpa": 0.81,
+          "pm_yield_mpa": 1.22
+        },
+        {
+          "c": 80,
+          "modulus_mpa": 1107.0,
+          "strength_mpa": 35.791,
+          "yield_mpa": 10.175,
+          "pm_modulus_mpa": 120.0,
+          "pm_strength_mpa": 0.98,
+          "pm_yield_mpa": 1.3
+        },
+        {
+          "c": 100,
+          "modulus_mpa": 977.0,
+          "strength_mpa": 33.841,
+          "yield_mpa": 9.052,
+          "pm_modulus_mpa": 90.0,
+          "pm_strength_mpa": 1.11,
+          "pm_yield_mpa": 1.35
+        },
+        {
+          "c": 120,
+          "modulus_mpa": 857.0,
+          "strength_mpa": 29.641,
+          "yield_mpa": 7.58,
+          "pm_modulus_mpa": 50.0,
+          "pm_strength_mpa": 1.03,
+          "pm_yield_mpa": 1.29
+        },
+        {
+          "c": 140,
+          "modulus_mpa": 705.0,
+          "strength_mpa": 22.193,
+          "yield_mpa": 5.855,
+          "pm_modulus_mpa": 60.0,
+          "pm_strength_mpa": 0.98,
+          "pm_yield_mpa": 1.36
+        },
+        {
+          "c": 160,
+          "modulus_mpa": 530.0,
+          "strength_mpa": 17.275,
+          "yield_mpa": 4.372,
+          "pm_modulus_mpa": 20.0,
+          "pm_strength_mpa": 0.88,
+          "pm_yield_mpa": 1.42
+        },
+        {
+          "c": 180,
+          "modulus_mpa": 401.0,
+          "strength_mpa": 9.19,
+          "yield_mpa": 2.803,
+          "pm_modulus_mpa": 30.0,
+          "pm_strength_mpa": 0.76,
+          "pm_yield_mpa": 1.5
+        }
+      ]
+    },
+    {
+      "source": "T3",
+      "grade": "Owens Corning XSTRAND GF30-PA6",
+      "polymer": "PA6-GF",
+      "axis": "xy",
+      "mode": "tensile",
+      "n": 5,
+      "scatter": "reported ±",
+      "points": [
+        {
+          "c": -20,
+          "modulus_mpa": 3000.0,
+          "strength_mpa": 70.0,
+          "pm_modulus_mpa": 300.0,
+          "pm_strength_mpa": 3.0
+        },
+        {
+          "c": 20,
+          "modulus_mpa": 2500.0,
+          "strength_mpa": 51.0,
+          "pm_modulus_mpa": 200.0,
+          "pm_strength_mpa": 3.0
+        },
+        {
+          "c": 40,
+          "modulus_mpa": 1500.0,
+          "strength_mpa": 30.0,
+          "pm_modulus_mpa": 200.0,
+          "pm_strength_mpa": 2.0
+        },
+        {
+          "c": 60,
+          "modulus_mpa": 1300.0,
+          "strength_mpa": 26.0,
+          "pm_modulus_mpa": 200.0,
+          "pm_strength_mpa": 2.0
+        }
+      ]
+    },
+    {
+      "source": "T3",
+      "grade": "Unbranded ABS (1.75 mm)",
+      "polymer": "ABS",
+      "axis": "xy",
+      "mode": "tensile",
+      "n": 5,
+      "scatter": "reported ±",
+      "points": [
+        {
+          "c": -20,
+          "modulus_mpa": 2400.0,
+          "strength_mpa": 31.0,
+          "pm_modulus_mpa": 300.0,
+          "pm_strength_mpa": 2.0
+        },
+        {
+          "c": 20,
+          "modulus_mpa": 1600.0,
+          "strength_mpa": 32.0,
+          "pm_modulus_mpa": 300.0,
+          "pm_strength_mpa": 2.0
+        },
+        {
+          "c": 40,
+          "modulus_mpa": 1200.0,
+          "strength_mpa": 22.0,
+          "pm_modulus_mpa": 300.0,
+          "pm_strength_mpa": 2.0
+        },
+        {
+          "c": 60,
+          "modulus_mpa": 1100.0,
+          "strength_mpa": 15.0,
+          "pm_modulus_mpa": 200.0,
+          "pm_strength_mpa": 3.0
+        }
+      ]
+    },
+    {
+      "source": "T4",
+      "grade": "Spectrum ASA-X CF10",
+      "polymer": "ASA-CF",
+      "axis": "xy",
+      "mode": "tensile",
+      "points": [
+        {
+          "c": 60,
+          "modulus_mpa": 3030.0,
+          "strength_mpa": 33.1,
+          "yield_mpa": 29.4
+        },
+        {
+          "c": 90,
+          "modulus_mpa": 2590.0,
+          "strength_mpa": 22.0,
+          "yield_mpa": 18.7
+        }
+      ]
+    },
+    {
+      "source": "T4",
+      "grade": "Spectrum PA6-GF30 Low warp",
+      "polymer": "PA6-GF",
+      "axis": "xy",
+      "mode": "tensile",
+      "points": [
+        {
+          "c": 60,
+          "modulus_mpa": 500.0,
+          "strength_mpa": 17.1,
+          "yield_mpa": 11.6
+        },
+        {
+          "c": 120,
+          "modulus_mpa": 190.0
+        }
+      ]
+    },
+    {
+      "source": "T4",
+      "grade": "Sunlu ePAHT-CF15",
+      "polymer": "PAHT-CF",
+      "axis": "xy",
+      "mode": "tensile",
+      "points": [
+        {
+          "c": 60,
+          "modulus_mpa": 710.0,
+          "strength_mpa": 23.6,
+          "yield_mpa": 11.8
+        },
+        {
+          "c": 70,
+          "modulus_mpa": 350.0,
+          "strength_mpa": 20.2,
+          "yield_mpa": 6.4
+        },
+        {
+          "c": 80,
+          "modulus_mpa": 580.0,
+          "strength_mpa": 18.8,
+          "yield_mpa": 6.7
+        },
+        {
+          "c": 90,
+          "modulus_mpa": 600.0,
+          "strength_mpa": 19.0,
+          "yield_mpa": 6.5
+        },
+        {
+          "c": 100,
+          "modulus_mpa": 1000.0,
+          "strength_mpa": 25.2,
+          "yield_mpa": 12.8
+        },
+        {
+          "c": 110,
+          "modulus_mpa": 1400.0,
+          "strength_mpa": 30.5,
+          "yield_mpa": 15.9
+        },
+        {
+          "c": 120,
+          "modulus_mpa": 1700.0,
+          "strength_mpa": 30.6,
+          "yield_mpa": 15.6
+        },
+        {
+          "c": 130,
+          "modulus_mpa": 1470.0,
+          "strength_mpa": 29.2,
+          "yield_mpa": 15.1
+        }
+      ],
+      "room_unspecified": {
+        "modulus_mpa": 6600.0,
+        "strength_mpa": 89.1,
+        "yield_mpa": 74.6
+      }
+    },
+    {
+      "source": "T4",
+      "grade": "Sunlu ePAHT-CF15",
+      "polymer": "PAHT-CF",
+      "axis": "xy",
+      "mode": "tensile",
+      "anneal_c": 200,
+      "points": [
+        {
+          "c": 60,
+          "modulus_mpa": 4900.0,
+          "strength_mpa": 74.2,
+          "yield_mpa": 55.0
+        },
+        {
+          "c": 70,
+          "modulus_mpa": 4200.0,
+          "strength_mpa": 64.3,
+          "yield_mpa": 45.2
+        },
+        {
+          "c": 80,
+          "modulus_mpa": 3900.0,
+          "strength_mpa": 61.1,
+          "yield_mpa": 41.4
+        },
+        {
+          "c": 90,
+          "modulus_mpa": 3300.0,
+          "strength_mpa": 52.2,
+          "yield_mpa": 35.1
+        },
+        {
+          "c": 100,
+          "modulus_mpa": 3050.0,
+          "strength_mpa": 46.3,
+          "yield_mpa": 31.1
+        },
+        {
+          "c": 110,
+          "modulus_mpa": 2900.0,
+          "strength_mpa": 44.7,
+          "yield_mpa": 30.0
+        },
+        {
+          "c": 120,
+          "modulus_mpa": 2740.0,
+          "strength_mpa": 39.7,
+          "yield_mpa": 28.3
+        },
+        {
+          "c": 130,
+          "modulus_mpa": 2500.0,
+          "strength_mpa": 37.2,
+          "yield_mpa": 26.5
+        }
+      ]
+    },
+    {
+      "source": "T4",
+      "grade": "Sunlu ePAHT-CF15",
+      "polymer": "PAHT-CF",
+      "axis": "xy",
+      "mode": "tensile",
+      "anneal_c": 175,
+      "points": [
+        {
+          "c": 60,
+          "modulus_mpa": 5000.0,
+          "strength_mpa": 72.3,
+          "yield_mpa": 54.7
+        },
+        {
+          "c": 70,
+          "modulus_mpa": 3600.0,
+          "strength_mpa": 57.8,
+          "yield_mpa": 41.6
+        },
+        {
+          "c": 80,
+          "modulus_mpa": 3900.0,
+          "strength_mpa": 53.2,
+          "yield_mpa": 39.4
+        },
+        {
+          "c": 90,
+          "modulus_mpa": 3000.0,
+          "strength_mpa": 45.7,
+          "yield_mpa": 32.4
+        },
+        {
+          "c": 100,
+          "modulus_mpa": 2800.0,
+          "strength_mpa": 39.2,
+          "yield_mpa": 27.3
+        },
+        {
+          "c": 110,
+          "modulus_mpa": 2700.0,
+          "strength_mpa": 36.7,
+          "yield_mpa": 24.5
+        },
+        {
+          "c": 120,
+          "modulus_mpa": 2500.0,
+          "strength_mpa": 32.5,
+          "yield_mpa": 21.3
+        },
+        {
+          "c": 130,
+          "modulus_mpa": 2300.0,
+          "strength_mpa": 28.9,
+          "yield_mpa": 18.2
+        }
+      ]
+    },
+    {
+      "source": "T4",
+      "grade": "Sunlu ePAHT-CF15",
+      "polymer": "PAHT-CF",
+      "axis": "xy",
+      "mode": "tensile",
+      "anneal_c": 150,
+      "points": [
+        {
+          "c": 60,
+          "modulus_mpa": 4800.0,
+          "strength_mpa": 54.2,
+          "yield_mpa": 50.4
+        },
+        {
+          "c": 70,
+          "modulus_mpa": 4400.0,
+          "strength_mpa": 61.8,
+          "yield_mpa": 47.0
+        },
+        {
+          "c": 80,
+          "modulus_mpa": 3500.0,
+          "strength_mpa": 47.4,
+          "yield_mpa": 36.0
+        },
+        {
+          "c": 90,
+          "modulus_mpa": 3100.0,
+          "strength_mpa": 46.2,
+          "yield_mpa": 34.9
+        },
+        {
+          "c": 100,
+          "modulus_mpa": 2700.0,
+          "strength_mpa": 37.2,
+          "yield_mpa": 27.8
+        },
+        {
+          "c": 110,
+          "modulus_mpa": 2600.0,
+          "strength_mpa": 31.2,
+          "yield_mpa": 22.7
+        },
+        {
+          "c": 120,
+          "modulus_mpa": 2600.0,
+          "strength_mpa": 29.6,
+          "yield_mpa": 20.9
+        },
+        {
+          "c": 130,
+          "modulus_mpa": 2300.0,
+          "strength_mpa": 25.8,
+          "yield_mpa": 18.4
+        }
+      ]
+    },
+    {
+      "source": "T5B",
+      "grade": "Lab-compounded CF10/PEEK (Wiggers ESD101 + 10 wt% short CF)",
+      "polymer": "PEEK-CF",
+      "axis": "xy",
+      "mode": "tensile",
+      "points": [
+        {
+          "c": -175,
+          "modulus_mpa": 7800.0,
+          "strength_mpa": 12.83
+        },
+        {
+          "c": -125,
+          "modulus_mpa": 7300.0,
+          "strength_mpa": 32.13
+        },
+        {
+          "c": -75,
+          "modulus_mpa": 6800.0,
+          "strength_mpa": 63.23
+        },
+        {
+          "c": -25,
+          "modulus_mpa": 6900.0,
+          "strength_mpa": 76.63
+        },
+        {
+          "c": 25,
+          "modulus_mpa": 7100.0,
+          "strength_mpa": 81.93
+        }
+      ]
+    },
+    {
+      "source": "T5A",
+      "grade": "3DXtech 3DXSTAT ESD-PEEK",
+      "polymer": "PEEK-ESD",
+      "axis": "xy",
+      "mode": "tensile",
+      "points": [
+        {
+          "c": 110,
+          "modulus_fraction_of_room": 0.89,
+          "strength_fraction_of_room": 0.8
+        },
+        {
+          "c": 130,
+          "modulus_fraction_of_room": 0.84,
+          "strength_fraction_of_room": 0.66
+        }
+      ]
+    },
+    {
+      "source": "T5A",
+      "grade": "3DXtech CarbonX PEEK + CF10",
+      "polymer": "PEEK-CF",
+      "axis": "xy",
+      "mode": "tensile",
+      "points": [
+        {
+          "c": 110,
+          "modulus_fraction_of_room": 0.91,
+          "strength_fraction_of_room": 0.74
+        },
+        {
+          "c": 130,
+          "modulus_fraction_of_room": 0.88,
+          "strength_fraction_of_room": 0.65
+        }
+      ]
+    },
+    {
+      "source": "T6",
+      "grade": "SMARTFIL PLA",
+      "polymer": "PLA",
+      "axis": "xy",
+      "mode": "tensile",
+      "n": 5,
+      "points": [
+        {
+          "c": 25,
+          "modulus_mpa": 3001,
+          "strength_mpa": 57.26
+        },
+        {
+          "c": 40,
+          "modulus_mpa": 2889,
+          "strength_mpa": 47.53
+        },
+        {
+          "c": 50,
+          "modulus_mpa": 2443,
+          "strength_mpa": 23.66
+        }
+      ]
+    },
+    {
+      "source": "T6",
+      "grade": "SMARTFIL PLA",
+      "polymer": "PLA",
+      "axis": "xy",
+      "mode": "flexure",
+      "n": 5,
+      "points": [
+        {
+          "c": 25,
+          "modulus_mpa": 2890,
+          "strength_mpa": 90.59
+        },
+        {
+          "c": 40,
+          "modulus_mpa": 2470,
+          "strength_mpa": 77
+        },
+        {
+          "c": 50,
+          "modulus_mpa": 2350,
+          "strength_mpa": 49.32
+        }
+      ]
+    }
+  ]
+}

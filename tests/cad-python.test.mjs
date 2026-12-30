@@ -53,3 +53,24 @@ test(
     );
   },
 );
+
+test("CAD declarations keep the values that will be used to inspect the part",optionalPython,()=>{
+  run(`
+for source in ["P={'width':10,'width':2}", "X=P={'width':10}", "P={'stock':{'E':1,'E':2}}",
+               "P={'print_in_place_clearance_mm':-4}", "P={'print_in_place':'false'}"]:
+ try: m['parameters'](source,{})
+ except ValueError: pass
+ else: raise AssertionError('ambiguous parameter: '+source)
+params={'width':10,'dimensions':[1,3]}
+purpose={'holds':[{'body':'tool','mass_g':200}]}
+import copy
+for key, value in [('P',{'width':10,'dimensions':[3,1]}), ('P',{'width':False,'dimensions':[1,3]}),
+                   ('P',dict(params,print_in_place=False)), ('PURPOSE',{'holds':[]})]:
+ namespace={'P':copy.deepcopy(params),'PURPOSE':copy.deepcopy(purpose)}
+ namespace[key]=value
+ try: m['check_declarations'](namespace,params,purpose)
+ except ValueError as e: assert key in str(e)
+ else: raise AssertionError(key)
+m['check_declarations']({'P':dict(params,twice=20),'PURPOSE':purpose},params,purpose)
+`);
+});

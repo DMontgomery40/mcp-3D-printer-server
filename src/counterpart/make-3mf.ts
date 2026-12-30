@@ -1,3 +1,7 @@
+import {reproducibleProject} from "../safety/archive.js";
+import { plateOrigin } from "../slicer/plate-frame.js";
+import { insertFile, locateInserts, writeInserts, type Hardware } from "../slicer/insert-project.js";
+import { materialPlan } from "../slicer/optical.js";
 import { xmlAttribute } from "../slicer/3mf-xml.js";
 /**
  * counterpart_make_3mf: combine separately exported STL parts into one 3MF for
@@ -19,6 +23,8 @@ import path from "node:path";
 import type JSZip from "jszip";
 import { SaxesParser } from "saxes";
 import { MACHINE_LIMITS, normalizeModel } from "../safety/limits.js";
+import { AMS_3H_DOCKS } from "../ams-rack.js";
+import {assemblyFile,rejectInsertPreview} from "../slicer/insert-marker.js";
 import { readSafe3mfArchive } from "../safety/archive.js";
 import { listModelPlates } from "./model-plates.js";
 import { studioSettings } from "./plate-filaments.js";
@@ -65,6 +71,7 @@ function nonEmptyText(value: unknown, label: string): string {
 
 /** Parse a binary or ASCII STL buffer into an indexed mesh, merging bit-identical vertices so edges stay shared. */
 async function parseMeshBuffer(buffer: Buffer, label: string): Promise<Mesh> {
+  rejectInsertPreview(buffer);
   let geometry;
   try {
     const STLLoader = await loadStlLoader();
@@ -220,16 +227,6 @@ function bedSize(): [number, number] {
   return volume ? [volume[0], volume[1]] : [256, 256];
 }
 
-/**
- * Where plate N (1-based) starts in the build frame, as Bambu Studio lays plates out (PartPlateList::compute_origin
- * and compute_colum_count): about sqrt(count) columns, each plate a bed plus a fifth from the next, rows toward -Y.
- */
-function plateOrigin(plate: number, plates: number, [width, depth]: [number, number]): [number, number] {
-  const root = Math.sqrt(plates), rounded = Math.round(root);
-  const columns = root > rounded ? rounded + 1 : rounded;
-  const index = plate - 1;
-  return [(index % columns) * width * 1.2, -Math.floor(index / columns) * depth * 1.2];
-}
 
 /** One shared translation per plate: its objects keep their relative positions, centred on the plate, lowest point on the bed. */
 function plateTransforms(objects: Assembly[]): number[][] {
@@ -292,21 +289,43 @@ function filamentColours(parts: Part[]): string[] | undefined {
 }
 
 async function writeAssemblies(objects: Assembly[], outPath: string, application: string,
-                               transforms = plateTransforms(objects), labels: {plateNames?: string[]; materials?: string[]} = {}): Promise<void> {
+                               transforms = plateTransforms(objects), labels: {plateNames?: string[]; materials?: string[]; palette?:unknown; inserts?:Hardware} = {}): Promise<void> {
   const JSZip = await loadJSZip();
   const zip = new JSZip();
-  const colours = filamentColours(objects.flatMap(object => object.parts));
+  const parts = objects.flatMap(object => object.parts);
+  const mixed = labels.palette === undefined ? undefined : materialPlan(labels.palette);
+  if (mixed) {
+    const count = mixed.filament_colour.length;
+    if (!parts.some(part=>part.filament===count) || parts.some(part=>part.filament>count))
+      fail("Use the virtual filament after the physical palette components for mixed geometry.");
+    if (parts.some(part=>part.color && part.color!==mixed.filament_colour[part.filament-1]) ||
+        labels.materials?.some(name=>!/^PLA(?: Palette| Basic)?$/i.test(name)))
+      fail("Use palette colors in component order. The virtual slot shares the components' PLA family.");
+  }
+  const colours = mixed?.filament_colour ?? filamentColours(parts);
   // The 3MF identifies the stock. Printer, filament and process profiles are still chosen for the slice.
   if (colours || labels.materials) zip.file("Metadata/project_settings.config",
-    JSON.stringify({ filament_colour: colours, filament_type: labels.materials }, null, 2));
+    JSON.stringify(mixed ?? { filament_colour: colours, filament_type: labels.materials }, null, 2));
   zip.file("[Content_Types].xml", CONTENT_TYPES);
   zip.file("_rels/.rels", RELATIONSHIPS);
   zip.file("3D/3dmodel.model", modelXml(objects, transforms, application));
   zip.file("Metadata/model_settings.config", modelSettingsXml(objects, Math.max(...objects.map(object => object.plate)), labels.plateNames));
+  if(labels.inserts?.assembly.length){
+    const plates=Math.max(...objects.map(o=>o.plate));
+    const seats=locateInserts(labels.inserts.during,objects,transforms,p=>plateOrigin(p,plates,bedSize()));
+    const assembly=labels.inserts.assembly.map(item=>{
+      const seat=seats.find(s=>s.label===item.label);
+      const members=objects.filter(o=>o.name===item.host||o.parts.some(p=>p.name===item.host));
+      const single=new Set(members.map(o=>o.plate));
+      const plate=seat?.plate??(single.size===1?members[0].plate:undefined);
+      return plate===undefined?item:{...item,plate};
+    });
+    await writeInserts(zip,seats,assembly);
+  }
   // A fresh model has no file dates. A timestamp in any ZIP entry (even a directory)
   // changes the printable bytes and would create a new revision on each identical run.
   for (const entry of Object.values(zip.files)) entry.date = new Date(Date.UTC(1980, 0, 1));
-  await publish(outPath, await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE", compressionOptions: { level: 6 } }));
+  await publish(outPath, await reproducibleProject(zip).generateAsync({ type: "nodebuffer", compression: "DEFLATE", compressionOptions: { level: 6 } }));
 }
 
 /**
@@ -328,6 +347,7 @@ export const PLATE_AREAS: Readonly<Record<string, { x: number; y: number; width:
   a1: { x: 0, y: 0, width: 256, depth: 256, height: 256 },
   a1mini: { x: 0, y: 0, width: 180, depth: 180, height: 180 },
   h2d: { x: 25, y: 0, width: 300, depth: 320, height: 325 },
+  h3c: { x: 0, y: 0, width: 330, depth: 320, height: 325 },
 };
 
 /** Whether counterpart_make_3mf can arrange independent projects for this configured Bambu model. */
@@ -350,6 +370,7 @@ function independentTransforms(parts: Part[], model: string | undefined): number
   if (parts.length < 2) fail("Select at least two projects for a shared plate.");
   const filaments = new Set(parts.map(p => p.filament));
   if (filaments.size !== Math.max(...filaments)) fail("Number the plate's filaments from 1 without gaps.");
+  if (key === "h3c" && filaments.size > AMS_3H_DOCKS) fail("The H3C has nine docks. Use a shared spool for some projects or split the plate.");
   const { width, depth, height } = area;
   const margin = 6, gap = 8;
   const boxes = parts.map(({ name, mesh: { min, max } }, index) => {
@@ -522,6 +543,7 @@ export async function writeCadProject3mf(
   inputs: Record<string, string>,
   outPath: string,
   partBuffers?: ReadonlyMap<number, Buffer>,
+  inserts:Hardware = {during:[],assembly:[]},
 ): Promise<{ base: string | null; changed: string[] }> {
   if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) fail("The design's 3MF project manifest is malformed.");
   const project = manifest as Record<string, unknown>;
@@ -579,16 +601,19 @@ export async function writeCadProject3mf(
     };
     await writeAssemblies(objects, outPath, "mcp-3D-printer-server cad_run", undefined, {
       plateNames: labels("plate_names", Math.max(...objects.map(object => object.plate)), 200),
+      palette: project.palette,
+      inserts,
       materials: labels("materials", Math.max(...objects.flatMap(object => object.parts.map(part => part.filament))), 64),
     });
     return { base: null, changed: objects.flatMap(object => object.parts.map(part => `${object.name}: ${part.name} (filament ${part.filament}, plate ${object.plate})`)) };
   }
 
-  if (project.plate_names !== undefined || project.materials !== undefined)
+  if (project.plate_names !== undefined || project.materials !== undefined || project.palette !== undefined)
     fail("plate_names and materials apply only to a new project.");
   const alias = project.base;
   if (typeof alias !== "string" || !Object.prototype.hasOwnProperty.call(inputs, alias)) fail("The 3MF project's base is not one of this run's inputs.");
   const { zip } = await readSafe3mfArchive(inputs[alias]);
+  if(zip.file(insertFile)||zip.file(assemblyFile)||inserts.assembly.length)fail("Edit the source assembly and rerun use() so captive pockets and pause positions can be measured again.");
   if (Object.keys(zip.files).some(name => /^Metadata\/plate_\d+\.gcode$/.test(name))) fail("The base 3MF holds G-code: edit the project file, not a sliced .gcode.3mf.");
   // The base's files the edit rewrites become strings in this process: each is capped as list_3mf_plates caps what it
   // reads (settings 8 MiB, a model part 128 MiB), and all of them together at 256 MiB.
@@ -799,6 +824,6 @@ export async function writeCadProject3mf(
     if (entry.dir) continue;
     output.file(name, files.get(name) ?? await entry.async("nodebuffer"), { createFolders: false, date: entry.date });
   }
-  await publish(outPath, await output.generateAsync({ type: "nodebuffer", compression: "DEFLATE", compressionOptions: { level: 6 } }));
+  await publish(outPath, await reproducibleProject(output).generateAsync({ type: "nodebuffer", compression: "DEFLATE", compressionOptions: { level: 6 } }));
   return { base: alias, changed };
 }

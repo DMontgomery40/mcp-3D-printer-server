@@ -144,6 +144,17 @@ def spring_goes_solid():
 
 
 @case
+def spring_binds():
+    # A designer can waive the extra clearance, but the wire still occupies the solid height.
+    return opening(stop=False, spring={'solid_mm': 12, 'margin_mm': 0})
+
+
+@case
+def spring_crushed():
+    return opening(spring={'solid_mm': 13, 'margin_mm': 0, 'most_n': 8})
+
+
+@case
 def spring_loose():
     return opening(spring={'free_mm': 19})
 
@@ -261,6 +272,7 @@ def declarations():
     wrong = {'misspelt': {'clear': 0.3}, 'left_out': {'movers': {'a': ['A'], 'b': ['B']}}, 'still': {'path': [{'a': [1, 0, 0]}, {'a': [1, 0, 0]}]}, 'one_point': {'path': [{'a': [0, 0, 0]}]},
              'not_number': {'path': [{'a': [0, 0, 0]}, {'a': [True, 0, 0]}]}, 'infinite': {'path': [{'a': [0, 0, 0]}, {'a': [float('nan'), 0, 0]}]}, 'turn_without_axis': {'path': [{'a': [0, 0, 0, 0]}, {'a': [0, 0, 0, 90]}]},
              'bad_frame': {'frame': [[0, 0, -28]]}, 'bad_stop': {'pairs': [{'between': ['A', 'B'], 'stop': 'middle'}]}, 'solid_spring': {'springs': [{**SPRING, 'solid_mm': 40}]}, 'no_dict': None}
+    wrong['inverted_forces'] = {'springs': [{**SPRING, 'least_n': 8, 'most_n': 7}]}
     out = {k: compile_motions([{**good, **v} if v is not None else 'open the jaw']) for k, v in wrong.items()}
     return {'none': compile_motions(None), 'good': len(compile_motions(good)[0]), 'twice': compile_motions([good, good])[1], 'many': compile_motions([{**good, 'name': str(k)} for k in range(12)])[1],
             'wrong': {k: {'motions': len(m), 'problems': p} for k, (m, p) in out.items()}}
@@ -408,6 +420,22 @@ def pin_square_guide():
         'path': [{'pin': [0, 0, 0]}, {'pin': [-5.0, 0, 0]}],
         'engagement': [{'pin': 'Pin', 'in': 'Guide', 'least_mm': 9.5}],
     })
+
+
+@case
+def sweep_limits():
+    def run(a, b, together=False):
+        return check({'Slider': a, 'Stop': b}, {
+            'movers': {'s': ['Slider', 'Stop'] if together else ['Slider']},
+            'path': [{'s': [0, 0, 0]}, {'s': [1.6, 0, 0]}],
+            'pairs': [] if together else [{'between': ['Slider', 'Stop'], 'clear_mm': 0}],
+        })
+    # No overlap at 0 or 0.2 mm. At 0.1 mm these 30 micron shims coincide.
+    one = Box(0.03, 6, 4)
+    other = Pos(0.10, 0, 0) * Box(0.03, 6, 4)
+    # Both endpoint gaps exceed 1.60 mm but in the middle only 1.50 mm remains.
+    return {'shims': run(one, other), 'together': run(one, other, True),
+            'passing': run(Box(.1, .1, 5), Pos(.8, 1.6, 0) * Box(.1, .1, 5))}
 
 
 if __name__ == '__main__':

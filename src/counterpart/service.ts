@@ -14,6 +14,7 @@ import { sliceCapabilities, usesBambuCli } from "../slicer/capabilities.js";
 import { supportsFilamentPresets } from "../slicer/filament-presets.js";
 import { plateLayoutSupported } from "./make-3mf.js";
 import fs from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { isAxiosError, type AxiosInstance } from "axios";
 import type { PrinterImplementation } from "../types.js";
@@ -43,16 +44,23 @@ import { feedFromBambuReport, UNKNOWN_FEED, type PrinterFeed } from "../slicer/f
 import { statusOnlyPrinterName } from "../safety/status-only-models.js";
 import { SERIAL_MODELS } from "../safety/printer-state.js";
 import { modelFromSerial } from "./discovery.js";
-import { isH3cExternal } from "../ams-rack.js";
+import { h3cManualFeedNote, isH3cExternal, isH3cFeed } from "../ams-rack.js";
+import { studioFlow, supportedNozzle, type FilamentNozzle } from "../h3c-nozzles.js";
+import type { RackTool } from "./sliced-plate.js";
+import { detectProfilesRoot } from "../slicer/profile-flatten.js";
+import { checkedH3cDock, externalSpoolIssue, h3cDockPrinting, h3cExternalSpool, h3cFeed, h3cZoneReady, is285Spool } from "../safety/h3c.js";
+import { PrinterRefusal } from "../refusal.js";
 import { decodeToolRack } from "../printers/tool-rack.js";
 import { modelSpelling } from "../safety/limits.js";
-import { bambuDesignContext, configuredHeaterLimits, genericDesignContext, h3cDockUsesExternal, type DesignContext } from "./design-context.js";
+import { configuredTools } from "./profile-tools.js";
+import { bambuDesignContext, configuredHeaterLimits, genericDesignContext, h3cDockUsesExternal, reportedTools, type DesignContext } from "./design-context.js";
 import { genericCeilings } from "../safety/gcode-thermal.js";
 import {
   bambuColourNames, bambuFilamentProfiles,
   counterpartSlots,
   externalSpools,
   normalizePrinterFilamentInventory,
+  resolveFilamentProfileCandidates,
   type FilamentProfileSource,
   type PrinterFilamentInventory,
 } from "../printers/bambu-filaments.js";
@@ -72,6 +80,8 @@ export interface BambuFilamentOptions {
   freshSpools?: boolean;
   bambuModel?: string;
   nozzleDiameter?: string;
+  nozzleVolumeType?: "Standard" | "High Flow";
+  perFilamentNozzles?: boolean;
 }
 
 export const DEFAULT_SNAPSHOT_TIMEOUT_MS = 8_000;
@@ -294,16 +304,29 @@ export class CounterpartService {
     return generic ? this.genericDesignContext(generic, target, configuredOnly) : this.bambuDesignContext(target, configuredOnly);
   }
 
+  /** Only advertise mixed-nozzle H3C slicing when Bambu Studio's installed profile tree includes H3C multi_nozzle_rules.json. */
+  hasRackSlicing(): boolean {
+    try {
+      const source = this.bambuProfileSource();
+      const slicerType = source.slicerType ?? "bambustudio";
+      if (slicerType !== "bambustudio") return false;
+      const root = detectProfilesRoot(source.slicerPath, slicerType);
+      const file = path.resolve(root, "../info/multi_nozzle_rules.json");
+      const rules = JSON.parse(readFileSync(file, "utf8")).printer_models?.["Bambu Lab H3C"];
+      return !!rules && ["0.2", "0.4", "0.6", "0.8"].every(d => rules[d] && typeof rules[d] === "object");
+    } catch { return false; }
+  }
+
   private async bambuDesignContext(target: PrinterTarget, configuredOnly: boolean): Promise<DesignContext> {
     const [serial, token] = target.apiKey.split(":");
     const statusOnly = statusOnlyPrinterName(serial, target.bambuModel);
-    const isH3c = statusOnly === "H3C";
     // counterpart_printer_info's model, so a client can compare the two.
     const model = statusOnly ?? (target.bambuModel || modelFromSerial(serial) || undefined);
-    const configured = bambuDesignContext(model);
-    // Non-H3C status-only printers (e.g. P3C) have no design feed path here: name them and stop.
-    // H3C stays read-only for design context (print/control remain blocked everywhere else).
-    if ((statusOnly && !isH3c) || configuredOnly || !target.host || !serial || !token) return configured;
+    const isH3c = normalizeModel(model) === "h3c";
+    const rackSlicing = isH3c && this.hasRackSlicing();
+    const configured = bambuDesignContext(model, undefined, rackSlicing);
+    // Status-only printers (e.g. P3C) have no design feed path here: name them and stop.
+    if (statusOnly || configuredOnly || !target.host || !serial || !token) return configured;
     try {
       const bambu = await this.bambu(target);
       const status = await bounded(bambu.getSafetyStatus(target.host, serial, token));
@@ -325,7 +348,7 @@ export class CounterpartService {
         }));
         const ext = externalSpools(status, profiles, "h3c", undefined, serial);
         trays.push(...(rack.length > 0 ? ext.filter(t => t.slot !== null && isH3cExternal(t.slot) && externalSlots.has(t.slot)) : ext));
-        return bambuDesignContext("H3C", { raw, receivedAt, trays });
+        return bambuDesignContext("H3C", { raw, receivedAt, trays }, rackSlicing);
       }
       const seen = checkedSpoolModel(status, model);
       const profiles = bambuFilamentProfiles(this.bambuProfileSource());
@@ -339,7 +362,8 @@ export class CounterpartService {
 
   private async genericDesignContext(generic: GenericPrinterImplementation, target: PrinterTarget, configuredOnly: boolean): Promise<DesignContext> {
     const maxC = configuredHeaterLimits(process.env, genericCeilings);
-    if (configuredOnly) return genericDesignContext({ maxC });
+    const profileTools=await configuredTools(this.bambuProfileSource().slicerType ?? "prusaslicer");
+    if (configuredOnly) return genericDesignContext({ maxC,profileTools });
     const { host, port, apiKey } = target;
     const [identity, facts, slots] = await Promise.allSettled([
       bounded(generic.counterpartIdentity(host, port, apiKey)),
@@ -348,7 +372,7 @@ export class CounterpartService {
     ]);
     const value = <T>(result: PromiseSettledResult<T>): T | undefined => result.status === "fulfilled" ? result.value : undefined;
     return genericDesignContext({
-      maxC, observedAt: Date.now(), model: value(identity)?.model, facts: value(facts), slots: value(slots),
+      maxC, profileTools, observedAt: Date.now(), model: value(identity)?.model, facts: value(facts), slots: value(slots),
     });
   }
 
@@ -362,7 +386,7 @@ export class CounterpartService {
         // The emergency pause tool remains ungated. Do not promise a tested
         // pause/resume workflow in clients for a monitor.
         filaments: statusOnly ? "none" : "ams", pause: !statusOnly, resume: !statusOnly, cancel: true,
-        print3mf: !statusOnly, gcode: !statusOnly,
+        print3mf: !statusOnly, gcode: !statusOnly && normalizeModel(model) !== "h3c",
         slicing: statusOnly ? {supports: false, copies: false, orient: false}
           : sliceCapabilities(this.bambuProfileSource().slicerType ?? "bambustudio", true),
         // Only a printable model with a known plate area, sliced through the Bambu-compatible CLI.
@@ -478,7 +502,19 @@ export class CounterpartService {
    * from MQTT. The first push from an idle printer can be sparse (model and
    * modules); AMS data follows, so an empty live inventory is read once more.
    */
-  async bambuFilaments(target: PrinterTarget, options: BambuFilamentOptions = {}): Promise<PrinterFilamentInventory & { slots: FilamentSlot[]; verifiedModel?: string }> {
+  async bambuFilaments(target: PrinterTarget, options: BambuFilamentOptions = {}): Promise<PrinterFilamentInventory & {
+    slots: FilamentSlot[];
+    verifiedModel?: string;
+    /** Hardware faults (apply even to pre-sliced plates). */
+    h3cHardwareIssues?: Record<number, string>;
+    /** Profile/nozzle mismatches (apply to unsliced slices only; ignored when sliced:true). */
+    h3cNozzleIssues?: Record<number, string>;
+    /** Deprecated alias combining hardware + nozzle issues for callers that only check dock issues. */
+    h3cDockIssues?: Record<number, string>;
+    h3cTools?: Record<number, RackTool>;
+    h3cNozzles?: Record<number, FilamentNozzle>;
+    h3cManualFeedNotes?: Record<number, string>;
+  }> {
     const bambu = await this.bambu(target);
     const source = this.bambuProfileSource();
     // Resolve the selected slicer's profiles once per inventory, so a changed profile tree is seen on the next read.
@@ -489,7 +525,7 @@ export class CounterpartService {
         : await bambu.getStatus(target.host, target.port, target.apiKey);
       if (status?.connected === false) throw new Error(`Could not read the printer's filament: ${status?.error ?? "not connected"}`);
       const name = statusOnlyPrinterName(target.apiKey.split(":")[0], status?.model ?? target.bambuModel);
-      if (name && !(name === "H3C" && options.inventoryOnly && !options.freshSpools)) throw new Error(`Bambu Lab ${name} feeds are unavailable for slicing. Check get_printer_status for the printer's report.`);
+      if (name) throw new Error(`Bambu Lab ${name} feeds are unavailable for slicing. Check get_printer_status for the printer's report.`);
       const model = options.freshSpools ? checkedSpoolModel(status, options.bambuModel) : options.bambuModel;
       return { status, model, inventory: normalizePrinterFilamentInventory(status, profiles, model, options.nozzleDiameter, target.apiKey.split(":")[0]) };
     };
@@ -503,11 +539,112 @@ export class CounterpartService {
       ({ status, model, inventory } = await read());
     }
     const external = externalSpools(status, profiles, model, options.nozzleDiameter, target.apiKey.split(":")[0]);
+    const h3cHardwareIssues: Record<number, string> = {};
+    const h3cNozzleIssues: Record<number, string> = {};
+    const h3cTools: Record<number, RackTool> = {};
+    const h3cNozzles: Record<number, FilamentNozzle> = {};
+    const h3cManualFeedNotes: Record<number, string> = {};
+    if (options.freshSpools && model === "h3c") {
+      const raw = status.raw ?? {};
+      const diameter = options.nozzleDiameter ? Number(options.nozzleDiameter) : NaN;
+      const flow = options.nozzleVolumeType ?? "Standard";
+      const expectedFlow = flow === "High Flow" ? "highflow" : "standard";
+      const tools = reportedTools(raw, model);
+      for (const tray of [...inventory.trays, ...external]) {
+        if (tray.slot === null) continue;
+        if (!isH3cFeed(tray.slot)) {
+          h3cHardwareIssues[tray.slot] = "H3C needs a verified AMS-3H dock.";
+          continue;
+        }
+        let dock: ReturnType<typeof checkedH3cDock>;
+        try { dock = checkedH3cDock(raw, tray.slot); }
+        catch (error) {
+          if (!(error instanceof PrinterRefusal)) throw error;
+          h3cHardwareIssues[tray.slot] = error.message;
+          continue;
+        }
+        const tool = tools.find(t => t.dock === dock.slot_id + 1);
+        if (!tool?.type || !tool.flow) {
+          h3cHardwareIssues[tray.slot] = `Cannot verify the nozzle at ${tray.label}. Check its size and flow.`;
+          continue;
+        }
+        const isExt = isH3cExternal(tray.slot);
+        if (!isExt && !h3cZoneReady(raw, tray.slot)) {
+          h3cHardwareIssues[tray.slot] = `The drying zone for ${tray.label} is busy or hasn't reported an idle state. Choose another zone or refresh the spools when drying is done.`;
+          continue;
+        }
+        const feed = h3cFeed(raw, tray.slot, dock);
+        if (!feed) {
+          h3cHardwareIssues[tray.slot] = h3cDockPrinting(raw, dock.slot_id)
+            ? `${tray.label} is currently feeding or printing.`
+            : `The hotend at ${tray.label} is neither loaded with this spool nor empty and ready to load it. Load this spool into it on the printer, then refresh the spools.`;
+          continue;
+        }
+        const spool = isExt ? h3cExternalSpool(raw, tray.slot) : undefined;
+        if (spool && (!tray.loaded || (!dock.tpu285 && is285Spool(spool)))) {
+          const issue = externalSpoolIssue(raw, tray.slot, undefined, dock.tpu285);
+          if (issue) { h3cHardwareIssues[tray.slot] = issue; continue; }
+        }
+        h3cTools[tray.slot] = {
+          diameterMm: tool.diameterMm,
+          type: tool.type,
+          flow: tool.flow,
+          ...(feed === "empty" ? { empty: true } : {}),
+          ...(spool && is285Spool(spool) ? { spool285: true } : {}),
+        };
+        if (isExt && feed === "empty") h3cManualFeedNotes[tray.slot] = h3cManualFeedNote(tray.slot);
+        if (options.perFilamentNozzles) {
+          const nozzle = supportedNozzle(tool.diameterMm, tool.flow === "highflow" ? "high_flow" : tool.flow);
+          if (!nozzle) {
+            h3cNozzleIssues[tray.slot] = `Cannot verify a supported H3C nozzle for ${tray.label}. Check its size and flow.`;
+            continue;
+          }
+          const profile = resolveFilamentProfileCandidates(tray.tray_info_idx ?? "", profiles.index, model, String(nozzle.diameter), { flow: studioFlow(nozzle), perFilament: true });
+          h3cNozzles[tray.slot] = nozzle;
+          tray.label = `${tray.label} · ${nozzle.diameter} mm ${studioFlow(nozzle)}`;
+          tray.resolved_profile_path = profile.resolution === "exact-model-nozzle" ? profile.paths[0] ?? null : null;
+          if (!tray.resolved_profile_path) {
+            h3cNozzleIssues[tray.slot] = `No compatible ${tray.spool_name ?? tray.tray_type} profile for ${tray.label}. ${dock.tpu285
+              ? "It needs one for 2.85 mm filament." : "Choose another dock."}`;
+          }
+          continue;
+        }
+        const uniform = resolveFilamentProfileCandidates(tray.tray_info_idx ?? "", profiles.index, model, options.nozzleDiameter, { flow, perFilament: false });
+        tray.resolved_profile_path = uniform.paths[0] ?? null;
+        if (Number.isFinite(diameter) && Math.abs(tool.diameterMm - diameter) > 0.0001) {
+          h3cNozzleIssues[tray.slot] = `${tray.label} has a ${tool.diameterMm} mm nozzle. This profile needs ${diameter} mm. Choose a matching dock or change the printer profile.`;
+        } else if (tool.flow !== expectedFlow) {
+          h3cNozzleIssues[tray.slot] = `${tray.label} has a different flow rating. This profile needs a ${flow} nozzle. Choose a matching dock or change the printer profile.`;
+        }
+      }
+    }
+    const h3cDockIssues: Record<number, string> = { ...h3cNozzleIssues, ...h3cHardwareIssues };
     const ams = options.freshSpools ? status.raw?.ams ?? status.ams : undefined;
-    return { slots: counterpartSlots(inventory, external, ams), ...inventory, ...(options.freshSpools && {verifiedModel: model}) };
+    return {
+      slots: counterpartSlots(inventory, external, ams),
+      ...inventory,
+      ...(options.freshSpools && { verifiedModel: model }),
+      ...(Object.keys(h3cHardwareIssues).length ? { h3cHardwareIssues } : {}),
+      ...(Object.keys(h3cNozzleIssues).length ? { h3cNozzleIssues } : {}),
+      ...(Object.keys(h3cDockIssues).length ? { h3cDockIssues } : {}),
+      ...(Object.keys(h3cTools).length ? { h3cTools } : {}),
+      ...(Object.keys(h3cNozzles).length ? { h3cNozzles } : {}),
+      ...(Object.keys(h3cManualFeedNotes).length ? { h3cManualFeedNotes } : {}),
+    };
   }
 
-  async filaments(target: PrinterTarget, options: BambuFilamentOptions = {}): Promise<{ slots: FilamentSlot[]; verifiedModel?: string; current_slot?: number | null; current_source?: "ams" | "external" | null }> {
+  async filaments(target: PrinterTarget, options: BambuFilamentOptions = {}): Promise<{
+    slots: FilamentSlot[];
+    verifiedModel?: string;
+    h3cHardwareIssues?: Record<number, string>;
+    h3cNozzleIssues?: Record<number, string>;
+    h3cDockIssues?: Record<number, string>;
+    h3cTools?: Record<number, RackTool>;
+    h3cNozzles?: Record<number, FilamentNozzle>;
+    h3cManualFeedNotes?: Record<number, string>;
+    current_slot?: number | null;
+    current_source?: "ams" | "external" | null;
+  }> {
     const generic = await this.generic(target);
     if (!generic) return this.bambuFilaments(target, options);
     const slots = await generic.counterpartFilaments(target.host, target.port, target.apiKey);

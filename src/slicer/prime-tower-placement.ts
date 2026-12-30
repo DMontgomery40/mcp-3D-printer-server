@@ -1,0 +1,377 @@
+import { readSafe3mfArchive } from "../safety/archive.js";
+
+export interface PlateRect {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+const DEFAULT_WIPE_TOWER_X = 15;
+const DEFAULT_WIPE_TOWER_Y = 220;
+const DEFAULT_PRIME_TOWER_WIDTH = 35;
+const DEFAULT_PRIME_TOWER_BRIM = 3;
+const MULTI_NOZZLE_MARGIN = 15;
+const BED_EDGE_MARGIN = 5;
+
+type Mat34 = [number, number, number, number, number, number, number, number, number, number, number, number];
+const IDENTITY: Mat34 = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+
+function parseTransform(raw?: string): Mat34 {
+  if (!raw) return IDENTITY;
+  const nums = raw.trim().split(/\s+/).map(Number);
+  if (nums.length !== 12 || nums.some((n) => !Number.isFinite(n))) return IDENTITY;
+  return nums as Mat34;
+}
+
+/** Compose 3MF row-vector affine transforms: apply `inner` then `outer`. */
+function mulTransform(outer: Mat34, inner: Mat34): Mat34 {
+  const [a00, a01, a02, a10, a11, a12, a20, a21, a22, atx, aty, atz] = inner;
+  const [b00, b01, b02, b10, b11, b12, b20, b21, b22, btx, bty, btz] = outer;
+  return [
+    a00 * b00 + a01 * b10 + a02 * b20,
+    a00 * b01 + a01 * b11 + a02 * b21,
+    a00 * b02 + a01 * b12 + a02 * b22,
+    a10 * b00 + a11 * b10 + a12 * b20,
+    a10 * b01 + a11 * b11 + a12 * b21,
+    a10 * b02 + a11 * b12 + a12 * b22,
+    a20 * b00 + a21 * b10 + a22 * b20,
+    a20 * b01 + a21 * b11 + a22 * b21,
+    a20 * b02 + a21 * b12 + a22 * b22,
+    atx * b00 + aty * b10 + atz * b20 + btx,
+    atx * b01 + aty * b11 + atz * b21 + bty,
+    atx * b02 + aty * b12 + atz * b22 + btz,
+  ];
+}
+
+function applyPointXY(m: Mat34, x: number, y: number, z: number): [number, number] {
+  return [
+    x * m[0] + y * m[3] + z * m[6] + m[9],
+    x * m[1] + y * m[4] + z * m[7] + m[10],
+  ];
+}
+
+function readAttr(tag: string, name: string): string | undefined {
+  const re = new RegExp(`(?:^|\\s)(?:[a-zA-Z0-9_-]+:)?${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`);
+  const m = tag.match(re);
+  return m?.[1] ?? m?.[2];
+}
+
+interface ParsedModel {
+  meshes: Map<string, number[]>; // objectId -> flat [x,y,z, ...]
+  components: Map<string, Array<{ objectId: string; path?: string; transform: Mat34 }>>;
+  buildItems: Array<{ objectId: string; transform: Mat34 }>;
+}
+
+function parseModelXml(xml: string): ParsedModel {
+  const meshes = new Map<string, number[]>();
+  const components = new Map<string, Array<{ objectId: string; path?: string; transform: Mat34 }>>();
+  const buildItems: Array<{ objectId: string; transform: Mat34 }> = [];
+
+  const objRe = /<object\b([^>]*)>([\s\S]*?)<\/object>/g;
+  let objMatch: RegExpExecArray | null;
+  while ((objMatch = objRe.exec(xml)) !== null) {
+    const id = readAttr(objMatch[1]!, "id");
+    if (!id) continue;
+    const body = objMatch[2]!;
+    const coords: number[] = [];
+    const vertRe = /<vertex\b([^>]*)\/>/g;
+    let vm: RegExpExecArray | null;
+    while ((vm = vertRe.exec(body)) !== null) {
+      const x = Number(readAttr(vm[1]!, "x"));
+      const y = Number(readAttr(vm[1]!, "y"));
+      const z = Number(readAttr(vm[1]!, "z"));
+      if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
+        coords.push(x, y, z);
+      }
+    }
+    if (coords.length) meshes.set(id, coords);
+
+    const comps: Array<{ objectId: string; path?: string; transform: Mat34 }> = [];
+    const compRe = /<component\b([^>]*)\/?>/g;
+    let cm: RegExpExecArray | null;
+    while ((cm = compRe.exec(body)) !== null) {
+      const cid = readAttr(cm[1]!, "objectid");
+      if (!cid) continue;
+      const cpath = readAttr(cm[1]!, "path")?.replace(/^\/+/, "");
+      comps.push({ objectId: cid, ...(cpath ? { path: cpath } : {}), transform: parseTransform(readAttr(cm[1]!, "transform")) });
+    }
+    if (comps.length) components.set(id, comps);
+  }
+
+  const buildMatch = xml.match(/<build\b[^>]*>([\s\S]*?)<\/build>/);
+  if (buildMatch) {
+    const itemRe = /<item\b([^>]*)\/?>/g;
+    let im: RegExpExecArray | null;
+    while ((im = itemRe.exec(buildMatch[1]!)) !== null) {
+      const attrs = im[1]!;
+      const printable = readAttr(attrs, "printable");
+      if (printable === "0" || printable?.toLowerCase() === "false") continue;
+      const oid = readAttr(attrs, "objectid");
+      if (!oid) continue;
+      buildItems.push({ objectId: oid, transform: parseTransform(readAttr(attrs, "transform")) });
+    }
+  }
+  return { meshes, components, buildItems };
+}
+
+function plateInfoFromConfig(xml: string, plate: number): { ids: Set<string>; originX: number; originY: number } | undefined {
+  const plateRe = /<plate\b[^>]*>([\s\S]*?)<\/plate>/g;
+  let m: RegExpExecArray | null;
+  let foundAny = false;
+  while ((m = plateRe.exec(xml)) !== null) {
+    foundAny = true;
+    const body = m[1]!;
+    const idMatch = body.match(/<metadata\b[^>]*key\s*=\s*"plater_id"[^>]*value\s*=\s*"(\d+)"/);
+    if (idMatch && Number(idMatch[1]) === plate) {
+      const ids = new Set<string>();
+      const instRe = /<model_instance\b[^>]*>([\s\S]*?)<\/model_instance>/g;
+      let im: RegExpExecArray | null;
+      while ((im = instRe.exec(body)) !== null) {
+        const oid = im[1]!.match(/<metadata\b[^>]*key\s*=\s*"object_id"[^>]*value\s*=\s*"([^"]+)"/)?.[1];
+        if (oid) ids.add(oid);
+      }
+      // Bambu Studio lays out Plate >= 2 at plate_origin offset in model space.
+      const ox = Number(body.match(/<metadata\b[^>]*key\s*=\s*"plate_origin_x"[^>]*value\s*=\s*"([^"]+)"/)?.[1] ?? 0);
+      const oy = Number(body.match(/<metadata\b[^>]*key\s*=\s*"plate_origin_y"[^>]*value\s*=\s*"([^"]+)"/)?.[1] ?? 0);
+      return { ids, originX: Number.isFinite(ox) ? ox : 0, originY: Number.isFinite(oy) ? oy : 0 };
+    }
+  }
+  return foundAny ? { ids: new Set(), originX: 0, originY: 0 } : undefined;
+}
+
+/**
+ * Extracts exact transformed XY bounding boxes for all build items on the selected plate of a 3MF,
+ * without modifying the source file. Returns `[]` for non-3MF or unreadable inputs.
+ */
+export async function extractPlateFootprints(threeMfPath: string, plate?: number): Promise<PlateRect[]> {
+  if (!/\.3mf$/i.test(threeMfPath)) return [];
+  try {
+    const { zip } = await readSafe3mfArchive(threeMfPath);
+    const modelEntry = Object.keys(zip.files).find((k) => k.toLowerCase() === "3d/3dmodel.model");
+    if (!modelEntry) return [];
+    const parsedByPath = new Map<string, ParsedModel>();
+    const loadModel = async (entryPath: string): Promise<ParsedModel | undefined> => {
+      const norm = entryPath.replace(/^\/+/, "").toLowerCase();
+      if (parsedByPath.has(norm)) return parsedByPath.get(norm);
+      const actualKey = Object.keys(zip.files).find((k) => k.toLowerCase() === norm);
+      if (!actualKey) return undefined;
+      const xml = await zip.files[actualKey]!.async("string");
+      const parsed = parseModelXml(xml);
+      parsedByPath.set(norm, parsed);
+      return parsed;
+    };
+
+    const rootModel = await loadModel(modelEntry);
+    if (!rootModel || !rootModel.buildItems.length) return [];
+
+    let allowedIds: Set<string> | undefined;
+    let originX = 0, originY = 0;
+    if (plate && plate > 0) {
+      const cfgKey = Object.keys(zip.files).find((k) => k.toLowerCase() === "metadata/model_settings.config");
+      if (cfgKey) {
+        const cfgXml = await zip.files[cfgKey]!.async("string");
+        const info = plateInfoFromConfig(cfgXml, plate);
+        if (info) {
+          allowedIds = info.ids;
+          originX = info.originX;
+          originY = info.originY;
+        }
+      }
+      // Also check slice_info/plate_origin if plate >= 2 had explicit origin in project_settings.config.
+      if (plate >= 2 && originX === 0 && originY === 0) {
+        const projKey = Object.keys(zip.files).find((k) => k.toLowerCase() === "metadata/project_settings.config");
+        if (projKey) {
+          try {
+            const proj = JSON.parse(await zip.files[projKey]!.async("string")) as Record<string, unknown>;
+            const bed = parsePointsRect(proj.printable_area);
+            if (bed && Number.isFinite(bed.maxX - bed.minX) && bed.maxX > bed.minX) {
+              // Bambu Studio's multi-plate canvas places plates in a grid spaced by 1.2 * bedWidth.
+              const strideX = (bed.maxX - bed.minX) * 1.2;
+              if (allowedIds && allowedIds.size > 0) {
+                const sampleItem = rootModel.buildItems.find(it => allowedIds!.has(it.objectId));
+                if (sampleItem && sampleItem.transform[9] > bed.maxX) {
+                  originX = Math.floor(sampleItem.transform[9] / strideX) * strideX;
+                }
+              }
+            }
+          } catch { /* ignore */ }
+        }
+      }
+    }
+    if (allowedIds && allowedIds.size === 0) return [];
+
+    const footprints: PlateRect[] = [];
+    for (const item of rootModel.buildItems) {
+      if (allowedIds && !allowedIds.has(item.objectId)) continue;
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      const visit = async (modelPath: string, objectId: string, mat: Mat34, depth: number): Promise<void> => {
+        if (depth > 8) return;
+        const m = await loadModel(modelPath);
+        if (!m) return;
+        const coords = m.meshes.get(objectId);
+        if (coords) {
+          for (let i = 0; i < coords.length; i += 3) {
+            const [x, y] = applyPointXY(mat, coords[i]!, coords[i + 1]!, coords[i + 2]!);
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          }
+        }
+        const comps = m.components.get(objectId);
+        if (comps) {
+          for (const comp of comps) {
+            await visit(comp.path ?? modelPath, comp.objectId, mulTransform(mat, comp.transform), depth + 1);
+          }
+        }
+      };
+      await visit(modelEntry, item.objectId, item.transform, 0);
+      if (Number.isFinite(minX) && Number.isFinite(maxX) && Number.isFinite(minY) && Number.isFinite(maxY)) {
+        footprints.push({ minX: minX - originX, maxX: maxX - originX, minY: minY - originY, maxY: maxY - originY });
+      }
+    }
+    return footprints;
+  } catch {
+    return [];
+  }
+}
+
+function parsePointsRect(points: unknown): PlateRect | undefined {
+  if (!Array.isArray(points) || points.length < 3) return undefined;
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (const entry of points) {
+    if (typeof entry !== "string") return undefined;
+    const [x, y] = entry.trim().split("x").map(Number);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return undefined;
+    xs.push(x);
+    ys.push(y);
+  }
+  return { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) };
+}
+
+function parseAreaString(area: string): PlateRect | undefined {
+  return parsePointsRect(area.split(","));
+}
+
+/** Parse Bambu `bed_exclude_area` (4-vertex rectangles concatenated in one string array). */
+function parseExcludeRects(raw: unknown): PlateRect[] {
+  if (!Array.isArray(raw) || raw.length < 3) return [];
+  const rects: PlateRect[] = [];
+  // Bambu machine profiles list exclusion zones as sequential 4-point quads (e.g. 8 points = 2 rects).
+  if (raw.length % 4 === 0) {
+    for (let i = 0; i < raw.length; i += 4) {
+      const r = parsePointsRect(raw.slice(i, i + 4));
+      if (r && (r.maxX > r.minX || r.maxY > r.minY)) rects.push(r);
+    }
+    return rects;
+  }
+  const single = parsePointsRect(raw);
+  return single ? [single] : [];
+}
+
+/** Chebyshev (L-infinity) separation between two axis-aligned boxes; <= 0 means overlapping/touching. */
+function boxSeparation(a: PlateRect, b: PlateRect): number {
+  const dx = Math.max(a.minX - b.maxX, b.minX - a.maxX);
+  const dy = Math.max(a.minY - b.maxY, b.minY - a.maxY);
+  return Math.max(dx, dy);
+}
+
+/**
+ * When a multi-material plate has no explicit `wipe_tower_x`/`wipe_tower_y` and Bambu Studio's
+ * default prime tower position collides with a model or bed exclusion zone, deterministically
+ * chooses a collision-free position inside the legal printable area without moving any models.
+ * Returns `undefined` when no relocation is needed or when no safe position fits (leaving the
+ * slicer to report its own real error).
+ */
+export function chooseClearPrimeTowerPosition(
+  machineFlat: Record<string, unknown>,
+  processFlat: Record<string, unknown>,
+  footprints: PlateRect[],
+  filamentCount: number,
+): { x: number; y: number } | undefined {
+  if (filamentCount < 2 || !footprints.length) return undefined;
+  if (processFlat["wipe_tower_x"] !== undefined || processFlat["wipe_tower_y"] !== undefined) return undefined;
+  if (["0", "false"].includes(String(processFlat["enable_prime_tower"]).toLowerCase())) return undefined;
+
+  const bed = parsePointsRect(machineFlat["printable_area"]);
+  if (!bed) return undefined;
+
+  let legal: PlateRect = {
+    minX: bed.minX + BED_EDGE_MARGIN,
+    maxX: bed.maxX - BED_EDGE_MARGIN,
+    minY: bed.minY + BED_EDGE_MARGIN,
+    maxY: bed.maxY - BED_EDGE_MARGIN,
+  };
+  const areas = machineFlat["extruder_printable_area"];
+  if (Array.isArray(areas) && areas.length >= 2) {
+    const rects = areas.map((a) => (typeof a === "string" ? parseAreaString(a) : undefined));
+    if (rects.some((r) => !r)) return undefined;
+    const valid = rects as PlateRect[];
+    legal = {
+      minX: Math.max(legal.minX, Math.max(...valid.map((r) => r.minX)) + MULTI_NOZZLE_MARGIN),
+      maxX: Math.min(legal.maxX, Math.min(...valid.map((r) => r.maxX)) - MULTI_NOZZLE_MARGIN),
+      minY: Math.max(legal.minY, Math.max(...valid.map((r) => r.minY)) + MULTI_NOZZLE_MARGIN),
+      maxY: Math.min(legal.maxY, Math.min(...valid.map((r) => r.maxY)) - MULTI_NOZZLE_MARGIN),
+    };
+  }
+
+  const rawWidth = Number(processFlat["prime_tower_width"] ?? DEFAULT_PRIME_TOWER_WIDTH);
+  const towerW = Number.isFinite(rawWidth) && rawWidth > 0 ? Math.min(Math.max(rawWidth, 25), 65) : DEFAULT_PRIME_TOWER_WIDTH;
+  const towerD = Math.min(towerW, 45);
+  const rawBrim = Number(processFlat["prime_tower_brim_width"] ?? DEFAULT_PRIME_TOWER_BRIM);
+  const brim = Number.isFinite(rawBrim) && rawBrim >= 0 ? Math.min(rawBrim, 15) : DEFAULT_PRIME_TOWER_BRIM;
+
+  const minX = Math.ceil(legal.minX + brim);
+  const maxX = Math.floor(legal.maxX - towerW - brim);
+  const minY = Math.ceil(legal.minY + brim);
+  const maxY = Math.floor(legal.maxY - towerD - brim);
+  if (maxX < minX || maxY < minY) return undefined;
+
+  const excludes = parseExcludeRects(machineFlat["bed_exclude_area"]);
+  const towerRect = (x: number, y: number): PlateRect => ({
+    minX: x - brim,
+    maxX: x + towerW + brim,
+    minY: y - brim,
+    maxY: y + towerD + brim,
+  });
+  const clearOfExcludes = (r: PlateRect) => excludes.every((ex) => boxSeparation(r, ex) > 0);
+  const minObjectClearance = (r: PlateRect) => Math.min(...footprints.map((fp) => boxSeparation(r, fp)));
+
+  const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
+  const defX = clamp(DEFAULT_WIPE_TOWER_X, minX, maxX);
+  const defY = clamp(DEFAULT_WIPE_TOWER_Y, minY, maxY);
+  const defRect = towerRect(defX, defY);
+  // If Studio's default position already clears all models and exclusion zones, leave it alone.
+  if (clearOfExcludes(defRect) && minObjectClearance(defRect) >= 10) return undefined;
+
+  for (const requiredClearance of [10, 6]) {
+    let best: { x: number; y: number; clearance: number; distToDefault: number } | undefined;
+    const xs = new Set<number>([minX, maxX, Math.round((minX + maxX) / 2)]);
+    const ys = new Set<number>([minY, maxY, Math.round((minY + maxY) / 2)]);
+    for (let x = minX; x <= maxX; x += 5) xs.add(x);
+    for (let y = minY; y <= maxY; y += 5) ys.add(y);
+
+    for (const x of [...xs].sort((a, b) => a - b)) {
+      for (const y of [...ys].sort((a, b) => a - b)) {
+        const rect = towerRect(x, y);
+        if (!clearOfExcludes(rect)) continue;
+        const clearance = minObjectClearance(rect);
+        if (clearance < requiredClearance) continue;
+        // Cap clearance reward at 25 mm so once comfortably clear we stay near Studio's rear-left preference.
+        const capped = Math.min(clearance, 25);
+        const distToDefault = Math.hypot(x - defX, y - defY);
+        if (
+          !best ||
+          capped > Math.min(best.clearance, 25) + 0.5 ||
+          (Math.abs(capped - Math.min(best.clearance, 25)) <= 0.5 && distToDefault < best.distToDefault - 0.5)
+        ) {
+          best = { x, y, clearance, distToDefault };
+        }
+      }
+    }
+    if (best) return { x: best.x, y: best.y };
+  }
+  return undefined;
+}

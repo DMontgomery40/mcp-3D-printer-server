@@ -1,11 +1,12 @@
 """Pre-slice geometric manufacturability screen for horizontal unsupported roofs, cantilevers, and open-mouth bridges.
 
-Uses exact manifold3d 2D cross-sections with epsilon-offset degeneracy guarding, true normal
-penetration depth from the supporting cross-section, and opposed-anchor multi-angle bridge
-scanlines (never naive bounding-box spans, longitudinal wall-hugging chords, or slope ribbons).
+Samples nearby manifold3d cross-sections and estimates penetration into unsupported
+space with boundary and interior probes. Bridge directions and spans are sampled.
+Actual extrusion paths, anchorage, cooling and support material require a slice.
 Shared by bambu-printer-mcp and mcp-3D-printer-server.
 """
 import math
+import re
 import time
 import numpy as np
 import manifold3d as mf
@@ -13,9 +14,9 @@ import manifold3d as mf
 
 def _material_thresholds(material):
     m = (material or "").upper()
-    if any(k in m for k in ("PETG", "PET-G", "TPU", "TPE", "ASA", "ABS", "PA", "NYLON", "PC", "PCTG")):
+    if re.search(r"(?<![A-Z0-9])(?:PET[- ]?G|TPU|TPE|ASA|ABS|P?PA(?:HT)?|NYLON|PC(?:TG)?|PVB|HIPS)(?![A-Z])", m):
         return {"bridge_mm": 15.0, "mouth_mm": 12.0, "cantilever_mm": 8.0}
-    if "PLA" in m:
+    if re.search(r"(?<![A-Z0-9])PLA(?![A-Z])", m):
         return {"bridge_mm": 24.0, "mouth_mm": 18.0, "cantilever_mm": 10.0}
     return {"bridge_mm": 18.0, "mouth_mm": 14.0, "cantilever_mm": 9.0}
 
@@ -102,11 +103,10 @@ def _distance_outside_below(points, below_a, below_b):
 
 
 def _max_projection_depth_mm(comp_polys, comp_bounds, below_a, below_b):
-    """Maximum true 2D distance from any boundary or interior point of `comp` to `S_below`.
+    """Maximum sampled distance from a boundary or interior point of `comp` to `S_below`.
 
-    For a progressive slope ribbon this equals the tiny per-step horizontal displacement (<1 mm).
-    For a cantilever ledge this equals its true normal projection depth (e.g. 4, 7, or 12 mm),
-    never its longitudinal length along the wall.
+    This estimates the unsupported projection of a ledge rather than its
+    length along the wall. Sampling can miss peaks between points.
     """
     if not len(below_a):
         return float("inf")
@@ -114,7 +114,7 @@ def _max_projection_depth_mm(comp_polys, comp_bounds, below_a, below_b):
     if not len(comp_a):
         return 0.0
 
-    # Sample boundary points (every <= 1.0 mm) + interior grid points.
+    # Sample boundary segments (up to 64 subdivisions) and an interior grid.
     samples = []
     for loop in comp_polys:
         pts = np.asarray(loop, dtype=float)
@@ -271,40 +271,42 @@ def _best_bridge_scanlines(comp_polys, below_a, below_b, touch_tol=0.60):
         p90_span = float(np.percentile(bridge_spans, 90)) if len(bridge_spans) else float(np.percentile(spans, 90))
 
         # Prefer genuine opposed bridge coverage first, then shorter max span.
-        score = (round(anchored_frac, 2), -max_span)
+        score = (anchored_frac, -max_span)
         if best is None or score > best[0]:
             best = (score, {
                 "angle_deg": float(deg),
-                "anchored_fraction": round(anchored_frac, 3),
-                "max_span_mm": round(max_span, 2),
-                "p90_span_mm": round(p90_span, 2),
+                "anchored_fraction": anchored_frac,
+                "max_span_mm": max_span,
+                "p90_span_mm": p90_span,
             })
 
     return best[1] if best is not None else {"angle_deg": 0.0, "anchored_fraction": 0.0, "max_span_mm": 0.0, "p90_span_mm": 0.0}
 
 
-def _covered_by_assembly_above_bed(z_c, comp_bounds, assembly):
-    """True when geometry.bodies() already evaluated this solid underside (either reported floating or cleared as rests_on)."""
-    if not isinstance(assembly, dict):
-        return False
-    above = assembly.get("above_bed")
-    if not isinstance(above, list) or not above:
-        return False
-    x0, y0, x1, y1 = [float(v) for v in comp_bounds]
+def _elevated_start(z_c, comp_bounds, assembly):
+    """Match the footprint, not a centre point somewhere in a region's bounding box.
+
+    A part on a small post can project into unsupported space on every side.
+    An unrelated floating body need not share even a single point of the roof.
+    """
+    above = assembly.get("above_bed") if isinstance(assembly, dict) else None
+    if not isinstance(above, list):
+        return None
+    matches = []
     for row in above:
         if not isinstance(row, dict):
             continue
-        z_ab = row.get("starts_mm_above_bed")
-        at = row.get("at")
-        if z_ab is None or abs(z_c - float(z_ab)) > 0.25:
+        z = row.get("starts_mm_above_bed")
+        bounds = row.get("bounds_xy_mm")
+        if z is None or abs(z_c - z) > 0.025 or not isinstance(bounds, (tuple, list)) or len(bounds) != 4:
             continue
-        if isinstance(at, (list, tuple)) and len(at) >= 2:
-            ax, ay = float(at[0]), float(at[1])
-            if (x0 - 0.5) <= ax <= (x1 + 0.5) and (y0 - 0.5) <= ay <= (y1 + 0.5):
-                return True
-        else:
-            return True
-    return False
+        if max(abs(x-y) for x, y in zip(comp_bounds, bounds)) <= 0.05:
+            matches.append(row)
+    return matches[0] if len(matches) == 1 else None
+
+
+MIN_AREA_MM2 = 25.0
+MIN_PROJECTION_MM = 2.5
 
 
 def check_manufacturability(mm, m, material=None, allowable_step_mm=0.35, assembly=None):
@@ -320,18 +322,23 @@ def check_manufacturability(mm, m, material=None, allowable_step_mm=0.35, assemb
             "seconds": 0.0,
         }
 
+    thresh = _material_thresholds(material)
+    scope = {"basis": "Geometric heuristic for broad, near-horizontal undersides. Check real paths, cooling and supports in the slice.",
+             "min_area_mm2": MIN_AREA_MM2, "min_projection_mm": MIN_PROJECTION_MM,
+             "allowable_step_mm": allowable_step_mm, "alert_thresholds_mm": thresh}
     z_min_model = float(m.bounds[0][2])
     normals = np.asarray(m.face_normals, dtype=float)
     areas = np.asarray(m.area_faces, dtype=float)
     tris = np.asarray(m.vertices, dtype=float)[m.faces]
     tri_z_mean = tris[:, :, 2].mean(axis=1)
 
-    # Candidate horizontal/near-horizontal downward faces above the build plate (Z > z_min + 0.35 mm).
-    down = (normals[:, 2] <= -0.85) & (tri_z_mean > z_min_model + 0.35) & (areas > 1e-4)
+    # Candidate horizontal/near-horizontal downward faces above the build plate (Z > z_min + 0.15 mm).
+    down = (normals[:, 2] <= -0.85) & (tri_z_mean > z_min_model + 0.15) & (areas > 1e-4)
     if not np.any(down):
         return {
             "checked": True,
             "complete": True,
+            "scope": scope,
             "material": material,
             "regions": [],
             "issues": [],
@@ -340,25 +347,55 @@ def check_manufacturability(mm, m, material=None, allowable_step_mm=0.35, assemb
 
     down_z = tri_z_mean[down]
     down_a = areas[down]
+    down_nz = normals[down, 2]
     order = np.argsort(down_z)
-    down_z, down_a = down_z[order], down_a[order]
+    down_z, down_a, down_nz = down_z[order], down_a[order], down_nz[order]
 
-    # Cluster only truly coplanar mesh faces (within 0.02 mm float32 tolerance) so two distinct
-    # horizontal roofs separated by 0.05-0.14 mm are NEVER averaged into a single missed plane.
-    candidate_clusters = []  # (total_area, weighted_z)
+    # Cluster truly coplanar mesh faces (within 0.02 mm) for sharp ceilings, AND catch shallow
+    # continuous downward ramps (normal_z <= -0.94, >70 deg overhang) binned at a real 0.20 mm layer step.
+    candidate_clusters = []  # (total_area, z_below, z_above, z_rep)
     cur_z_sum, cur_a_sum, cur_z_ref = 0.0, 0.0, float(down_z[0])
+    coplanar_zs = []
     for z_val, a_val in zip(down_z, down_a):
         if z_val - cur_z_ref <= 0.02:
             cur_z_sum += float(z_val) * float(a_val)
             cur_a_sum += float(a_val)
         else:
-            if cur_a_sum >= 25.0:
-                candidate_clusters.append((cur_a_sum, cur_z_sum / cur_a_sum))
+            if cur_a_sum >= MIN_AREA_MM2:
+                zc = cur_z_sum / cur_a_sum
+                candidate_clusters.append((cur_a_sum, zc - 0.04, zc + 0.04, zc))
+                coplanar_zs.append(zc)
             cur_z_ref = float(z_val)
             cur_z_sum = float(z_val) * float(a_val)
             cur_a_sum = float(a_val)
-    if cur_a_sum >= 25.0:
-        candidate_clusters.append((cur_a_sum, cur_z_sum / cur_a_sum))
+    if cur_a_sum >= MIN_AREA_MM2:
+        zc = cur_z_sum / cur_a_sum
+        candidate_clusters.append((cur_a_sum, zc - 0.04, zc + 0.04, zc))
+        coplanar_zs.append(zc)
+
+    # Layer-step (0.20 mm) screen for shallow continuous downward slopes (>70 deg overhang) that span
+    # multiple 0.02 mm bins without forming a single coplanar cluster.
+    shallow = down_nz <= -0.94
+    if np.any(shallow):
+        sz, sa = down_z[shallow], down_a[shallow]
+        b_start = float(sz[0])
+        b_a, b_z_sum, b_max = 0.0, 0.0, b_start
+        for z_val, a_val in zip(sz, sa):
+            if z_val - b_start <= 0.20:
+                b_a += float(a_val)
+                b_z_sum += float(z_val) * float(a_val)
+                b_max = float(z_val)
+            else:
+                if b_a >= MIN_AREA_MM2:
+                    zc = b_z_sum / b_a
+                    if not any(abs(zc - cz) <= 0.15 for cz in coplanar_zs):
+                        candidate_clusters.append((b_a, max(z_min_model + 0.02, b_start - 0.02), b_max + 0.02, zc))
+                b_start = float(z_val)
+                b_a, b_z_sum, b_max = float(a_val), float(z_val) * float(a_val), float(z_val)
+        if b_a >= MIN_AREA_MM2:
+            zc = b_z_sum / b_a
+            if not any(abs(zc - cz) <= 0.15 for cz in coplanar_zs):
+                candidate_clusters.append((b_a, max(z_min_model + 0.02, b_start - 0.02), b_max + 0.02, zc))
 
     # Prioritize candidate elevations by DESCENDING downward area so large unsupported roofs
     # are never evicted by many small lower stepped features.
@@ -367,52 +404,66 @@ def check_manufacturability(mm, m, material=None, allowable_step_mm=0.35, assemb
     incomplete_reasons = []
     if len(candidate_clusters) > 24:
         incomplete_reasons.append(f"screened largest 24 of {len(candidate_clusters)} candidate ceiling elevations")
-    candidate_zs = [z for _, z in candidate_clusters[:24]]
+    candidate_slices = [(z_lo, z_hi, z_rep) for _, z_lo, z_hi, z_rep in candidate_clusters[:24]]
 
-    thresh = _material_thresholds(material)
     regions = []
     issues = []
+    touch_tol_bound = max(0.55, allowable_step_mm + 0.25)
+    touch_tol_scan = max(0.60, allowable_step_mm + 0.25)
 
-    for z_c in candidate_zs:
+    for z_lo, z_hi, z_c in candidate_slices:
         if time.monotonic() - started > 4.0:
             incomplete_reasons.append("hit 4.0 s manufacturability screening budget")
             break
-        # Slice tightly around z_c (+/- 0.04 mm) so thin 0.10 mm ceilings are caught while
-        # progressive slopes only shift by a sub-millimeter ribbon.
-        s_above = _safe_slice_intersect(mm, z_c + 0.04, eps=1e-4)
+        s_above = _safe_slice_intersect(mm, z_hi, eps=1e-4)
         if s_above.is_empty():
             continue
-        s_below = _safe_slice_union(mm, z_c - 0.04, eps=1e-4)
+        s_below = _safe_slice_union(mm, z_lo, eps=1e-4)
         s_below_dilated = s_below.offset(allowable_step_mm, mf.JoinType.Round) if not s_below.is_empty() else mf.CrossSection()
         unsupported = s_above - s_below_dilated
-        if unsupported.is_empty() or unsupported.area() < 25.0:
+        if unsupported.is_empty() or unsupported.area() < MIN_AREA_MM2:
             continue
 
+        # Recover un-eroded spans against s_below so bridge lengths are not shrunk by 2 * allowable_step_mm
+        # and wider nozzle allowances never misclassify anchored bridges as floating islands.
+        raw_unsupported = s_above - s_below if not s_below.is_empty() else s_above
         below_polys = s_below.to_polygons() if not s_below.is_empty() else []
         below_a, below_b = _poly_edges(below_polys)
 
         for comp in unsupported.decompose():
-            area = float(comp.area())
-            if area < 25.0:
+            if float(comp.area()) < MIN_AREA_MM2:
                 continue
-            comp_polys = comp.to_polygons()
+            raw_comp = raw_unsupported ^ comp.offset(allowable_step_mm + 0.05, mf.JoinType.Round)
+            meas_comp = raw_comp if (not raw_comp.is_empty() and float(raw_comp.area()) >= float(comp.area()) * 0.9) else comp
+            area = float(meas_comp.area())
+            if area < MIN_AREA_MM2:
+                continue
+            comp_polys = meas_comp.to_polygons()
             if not comp_polys:
                 continue
-            b = comp.bounds()
+            b = meas_comp.bounds()
             max_depth = _max_projection_depth_mm(comp_polys, b, below_a, below_b)
 
             # A narrow progressive-overhang ribbon (< 2.5 mm away from S_below everywhere)
             # is not a discrete horizontal ceiling, bridge, or cantilever.
-            if math.isfinite(max_depth) and max_depth < 2.5:
+            if math.isfinite(max_depth) and max_depth < MIN_PROJECTION_MM:
                 continue
 
-            sup_frac, max_free_edge = _boundary_support_stats(comp_polys, below_a, below_b)
-            scan = _best_bridge_scanlines(comp_polys, below_a, below_b)
+            sup_frac, max_free_edge = _boundary_support_stats(comp_polys, below_a, below_b, touch_tol=touch_tol_bound)
+            scan = _best_bridge_scanlines(comp_polys, below_a, below_b, touch_tol=touch_tol_scan)
 
             if sup_frac < 0.05:
-                if _covered_by_assembly_above_bed(z_c, b, assembly):
-                    continue
-                kind = "floating_island"
+                start = _elevated_start(z_c, b, assembly)
+                if start and "rests_on" in start:
+                    # The gap to a lower body may exceed the slice offset.
+                    # Only a complete projection covers the whole starting layer.
+                    if start.get("projection_fraction", 0.) >= 1. - 1e-6:
+                        continue
+                    kind = "partial_support"
+                elif start and not start.get("support_not_measured"):
+                    continue  # already reported as floating by the solid check
+                else:
+                    kind = "floating_island"
             elif scan["anchored_fraction"] < 0.35:
                 kind = "cantilever"
             elif max_free_edge >= 10.0:
@@ -421,17 +472,17 @@ def check_manufacturability(mm, m, material=None, allowable_step_mm=0.35, assemb
                 kind = "bridge"
 
             z_rel = round(z_c - z_min_model, 2)
-            # For cantilevers, report true normal projection depth rather than longitudinal wall length.
-            effective_span = round(max_depth, 2) if (kind == "cantilever" and math.isfinite(max_depth)) else scan["max_span_mm"]
+            # Compare unrounded spans with thresholds. Round only for display.
+            effective_span = max_depth if (kind == "cantilever" and math.isfinite(max_depth)) else scan["max_span_mm"]
             row = {
                 "kind": kind,
                 "z_mm": z_rel,
                 "area_mm2": round(area, 1),
-                "max_span_mm": effective_span,
-                "p90_span_mm": effective_span if kind == "cantilever" else scan["p90_span_mm"],
+                "max_span_mm": round(effective_span, 4),
+                "p90_span_mm": round(effective_span if kind == "cantilever" else scan["p90_span_mm"], 4),
                 "max_projection_depth_mm": round(max_depth, 2) if math.isfinite(max_depth) else None,
                 "best_bridge_angle_deg": scan["angle_deg"],
-                "anchored_fraction": scan["anchored_fraction"],
+                "anchored_fraction": round(scan["anchored_fraction"], 6),
                 "supported_boundary_fraction": round(sup_frac, 3),
                 "max_free_edge_mm": round(max_free_edge, 2),
                 "bounds_xy_mm": [[round(float(b[0]), 2), round(float(b[1]), 2)], [round(float(b[2]), 2), round(float(b[3]), 2)]],
@@ -439,21 +490,24 @@ def check_manufacturability(mm, m, material=None, allowable_step_mm=0.35, assemb
             regions.append(row)
 
             mat_label = (material or "this material")
-            if kind == "floating_island":
+            if kind == "partial_support":
+                row["projection_fraction"] = start.get("projection_fraction")
+                issues.append(f"Partial projected support under the first layer at Z={z_rel} mm ({row['area_mm2']} mm²). Check the entire span and actual support paths.")
+            elif kind == "floating_island":
                 issues.append(
-                    f"Unsupported floating underside at Z={z_rel} mm ({row['area_mm2']} mm²): no solid reaches beneath it; prints on air without supports."
+                    f"Potentially unsupported underside at Z={z_rel} mm ({row['area_mm2']} mm²). Little or no anchorage was found in the section immediately below it."
                 )
             elif kind == "cantilever" and effective_span >= thresh["cantilever_mm"]:
                 issues.append(
-                    f"Unsupported cantilever at Z={z_rel} mm ({row['area_mm2']} mm², projection {effective_span} mm): one-sided overhang cannot bridge cleanly without supports or redesign."
+                    f"Unsupported cantilever at Z={z_rel} mm ({row['area_mm2']} mm², projection {effective_span:.4g} mm): one-sided overhang exceeds the geometric screen. Check supports and toolpaths."
                 )
             elif kind == "open_mouth_roof" and (effective_span >= thresh["bridge_mm"] or max_free_edge >= thresh["mouth_mm"]):
                 issues.append(
-                    f"Broad open-mouth unsupported roof at Z={z_rel} mm ({row['area_mm2']} mm², span {effective_span} mm, {row['max_free_edge_mm']} mm open edge) in {mat_label}: likely to sag or fail without supports (and unsuitable for a tight mating surface). Redesign the underside, reorient, or enable supports and verify with slice_stl."
+                    f"Broad open-mouth unsupported roof at Z={z_rel} mm ({row['area_mm2']} mm², span {effective_span:.4g} mm, {row['max_free_edge_mm']} mm open edge) in {mat_label}: likely to sag or fail without supports (and unsuitable for a tight mating surface). Redesign the underside, reorient, or enable supports and verify with slice_stl."
                 )
             elif kind == "bridge" and effective_span >= thresh["bridge_mm"]:
                 issues.append(
-                    f"Broad unsupported horizontal ceiling at Z={z_rel} mm ({row['area_mm2']} mm², best bridge span {effective_span} mm) in {mat_label}: likely to sag without supports; redesign, reorient, or enable supports and verify with slice_stl."
+                    f"Broad unsupported horizontal ceiling at Z={z_rel} mm ({row['area_mm2']} mm², best bridge span {effective_span:.4g} mm) in {mat_label}: likely to sag without supports; redesign, reorient, or enable supports and verify with slice_stl."
                 )
 
     if len(regions) > 16:
@@ -465,6 +519,7 @@ def check_manufacturability(mm, m, material=None, allowable_step_mm=0.35, assemb
     result = {
         "checked": True,
         "complete": complete,
+        "scope": scope,
         "material": material,
         "regions": regions[:16],
         "issues": issues[:8],

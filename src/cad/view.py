@@ -186,9 +186,27 @@ def describe(m):
 
 
 def view(request):
+    # Existing designs can recover a display without rerunning a script.
+    # A STEP is a working assembly, its comparison is the saved print.
+    pose = None
+    if 'component_poses' in request:
+        from assembly import place_components
+        dest = Path(request['output']) / 'use.stl'
+        pose = place_components(request['model'], request['component_poses'], dest)
+        if request['component_poses']:
+            request['model'] = str(dest)
+    if request.get('assembly_preview'):
+        from assembly import installed
+        dest = Path(request['output']) / 'use.stl'
+        pose = installed(request['model'], request['compare'], dest)
+        request = {k:v for k,v in request.items() if k not in ('compare','compare_name')}
+        request['model'] = str(dest)
     m, own = load(request['model'])
     name = request['model_name']
-    result = {'model': describe(m)}
+    result = {'model': describe(m), **(pose or {})}
+    if request.get('capture_frame'):
+        from scan_measure import preview_support
+        result['capture_support'] = preview_support(m, request['capture_frame'])
     colour = request.get('color')
     wanted = tuple(int(colour[i:i + 2], 16) for i in (1, 3, 5)) if colour and colour != 'own' else None
     if colour == 'own' and own is None:

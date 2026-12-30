@@ -14,12 +14,17 @@ import numpy as np
 def _components(V, F):
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
-    e = np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]])
-    A = coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(len(V), len(V)))
-    return connected_components(A, directed=False)[1]
+    # Weld coincident UV-seam vertices before finding connected components so
+    # textured OBJ/USDZ scans with split seams do not fracture into islands.
+    _, inv = np.unique(np.round(np.asarray(V, dtype=np.float64) * 1e6).astype(np.int64), axis=0, return_inverse=True)
+    fw = inv[F]
+    n_u = int(inv.max()) + 1 if len(inv) else 0
+    e = np.concatenate([fw[:, [0, 1]], fw[:, [1, 2]], fw[:, [2, 0]]])
+    A = coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(n_u, n_u))
+    return connected_components(A, directed=False)[1][inv]
 
 
-def _support_plane(V, F, n, area, body):
+def _support_plane(V, F, n, area, body, *, preview=False):
     """The top of a turntable or support plate the object stands on, as a plane (point, unit normal), or None: the
     largest face-up plane in the lower part of the piece, reaching wider than what stands on it. Fitted, not assumed
     level: a turntable is often a degree or two off."""
@@ -33,8 +38,13 @@ def _support_plane(V, F, n, area, body):
     k = int(np.argmax(weight))
     near = up & (centres[:, 2] > edges[k] - 6) & (centres[:, 2] < edges[k + 1] + 6)
     for _ in range(3):
+        if not near.any() or area[near].sum() <= 0:
+            return None
         normal = (n[near] * area[near, None]).sum(0)
-        normal /= np.linalg.norm(normal)
+        norm = np.linalg.norm(normal)
+        if norm <= 1e-15:
+            return None
+        normal /= norm
         point = (centres[near] * area[near, None]).sum(0) / area[near].sum()
         near = sel & (n @ normal > np.cos(np.radians(5))) & (np.abs((centres - point) @ normal) < 2.0)
     plate_area = float(area[near].sum())
@@ -47,10 +57,104 @@ def _support_plane(V, F, n, area, body):
     # A turntable is round and reaches well past what stands on it. A product's own base (a lamp's square foot, a
     # plinth) usually isn't both; one that is still gets cut, and the result says so (uncut_size_mm, note).
     below_area, roundness = _hull_shape(V[below][:, :2])
+    # In a preview the surface gets clipped at the support. Detached
+    # patches of that support no longer touch the subject. They cannot
+    # make the subject's convex hull as big as the turntable itself.
+    if preview:
+        above = _above_plate(V, F, area, height, 1.0) & body
+        if not above.any():
+            return None
     above_area, _ = _hull_shape(V[above][:, :2])
     if roundness < 0.8 or below_area < 2.5 * above_area:
         return None
     return point, normal
+
+
+def _above_plate(V, F, area, height, offset):
+    """Retain every visible piece except disconnected shallow flecks of the disk."""
+    survives = (height[F] > offset).all(1)
+    if not survives.any():
+        return np.zeros(len(V), dtype=bool)
+    triangles = F[survives]
+    labels = _components(V, triangles)
+    sizes = np.bincount(labels[triangles[:, 0]], area[survives], labels.max() + 1)
+    peaks = np.zeros_like(sizes)
+    np.maximum.at(peaks, labels, height)
+    # Keep large islands or anything that rises meaningfully above the
+    # plane. A separate button, handle, etc. still belongs to the subject.
+    return ((sizes > 0) & ((sizes >= sizes.max() * 0.15) | (peaks > max(5.0, offset*5))))[labels]
+
+
+def _preview_boundary(V, F, area, normal, axis, height, keep):
+    """A display outline above a *confirmed* turntable, in scan XY.
+
+    Photogrammetry can curl the rim into the base of the subject. That
+    creates a low, single-sided ramp that is still connected after a
+    plane cut. Keep the outline of anything with an underside, a steep
+    edge or appreciable height. A foot, lug or button then anchors the
+    outline even when its upper face is horizontal. For sparse or highly
+    sloped subjects leave the entire outline alone.
+    """
+    surviving = keep[F].all(axis=1)
+    high = height[F].max(axis=1) > min(16., .2 * height[keep].max())
+    steep = normal @ axis < .4
+    stable = surviving & (high | steep)
+    trim = area[surviving].sum() > 0 and area[stable].sum() >= .8 * area[surviving].sum()
+    anchors = V[np.unique(F[stable])] if trim else None
+    corners = V[keep, :2]
+    boundary = []
+    for angle in np.arange(16) * np.pi / 8:
+        direction = np.array([np.cos(angle), np.sin(angle)])
+        projection = corners @ direction
+        outer = projection.max()
+        if anchors is not None:
+            edge = (anchors[:, :2] @ direction).max()
+            # A small projection difference could be a real bevel.
+            # Only retract a pronounced one-sided shelf, then leave
+            # clearance around all measured side walls.
+            if outer - edge > max(4., .07 * np.ptp(projection)):
+                outer = edge + 1.
+        boundary.append([*direction.tolist(), float(outer + .1)])
+    return boundary
+
+
+def preview_support(mesh, frame):
+    """A display plane and conservative bounds *in the scan's own frame*.
+
+    Only return a crop when a wide round planar support is measured.
+    Nothing about the part, the subject's CAD envelope or the intended
+    placement enters this calculation. Do not move the geometry.
+    """
+    k = float(frame['meters_per_unit'])*1000
+    V = np.asarray(mesh.vertices, dtype=float)*k
+    if frame['up_axis'] == 'y':
+        V = V[:, [0, 2, 1]] * [1, -1, 1]
+    if len(V) < 12 or np.ptp(V, axis=0).min() < 1e-6:
+        return None
+    F = np.asarray(mesh.faces, dtype=np.int64)
+    tri = V[F]
+    cross = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    length = np.linalg.norm(cross, axis=1)
+    area = length / 2
+    if not area.max() > 0 or not np.isfinite(area).all() or np.ptp(V, axis=0).max() > 100_000:
+        return None
+    labels = _components(V, F)
+    main = np.bincount(labels[F[:, 0]], area).argmax()
+    body = labels == main
+    if np.ptp(V[body], axis=0).min() <= 1e-6:
+        return None
+    normal = cross / np.maximum(length, 1e-20)[:, None]
+    plane = _support_plane(V, F, normal, area, body, preview=True)
+    if plane is None:
+        return None
+    point, axis = plane
+    height = (V - point) @ axis
+    keep = _above_plate(V, F, area, height, 0.5)
+    if not keep.any() or height[keep].max() < 5:
+        return None
+    return {'normal': axis.tolist(), 'above_mm': float(point @ axis + .5),
+            'boundary': _preview_boundary(V, F, area, normal, axis, height, keep),
+            'basis': 'Z-up mm, scan origin unchanged', 'cut_mm': .5}
 
 
 def _hull_shape(xy):
@@ -62,7 +166,11 @@ def _hull_shape(xy):
     except (QhullError, ValueError):
         return 0.0, 0.0
     ring = xy[hull.vertices]
-    radius = np.linalg.norm(ring - ring.mean(0), axis=1).max()
+    nxt = np.roll(ring, -1, axis=0)
+    seg = np.linalg.norm(nxt - ring, axis=1)
+    perim = float(seg.sum())
+    centre = ((0.5 * (ring + nxt)) * seg[:, None]).sum(0) / perim if perim > 0 else ring.mean(0)
+    radius = np.linalg.norm(ring - centre, axis=1).max()
     return float(hull.volume), float(hull.volume / (np.pi * radius ** 2)) if radius > 0 else 0.0
 
 
@@ -155,7 +263,7 @@ def measure_scan(scan, picture="scan-measure.png", support=True, levels=10):
         pick = label2[obj.faces[:, 0]] == int(np.argmax(np.bincount(label2[obj.faces[:, 0]], obj.area_faces)))
         obj = trimesh.Trimesh(obj.vertices, obj.faces[pick], process=False)
         obj.remove_unreferenced_vertices()
-    floor = 0.0 if plane is not None else float(obj.vertices[:, 2].min())
+    floor = float(obj.vertices[:, 2].min())
     obj.apply_translation([0, 0, -floor])
     used_V = np.asarray(obj.vertices)
     Fk = np.asarray(obj.faces)
@@ -166,7 +274,7 @@ def measure_scan(scan, picture="scan-measure.png", support=True, levels=10):
     centre = (P.min(0) + P.max(0)) / 2
     P = P - [centre[0], centre[1], 0]
     size = np.ptp(P, axis=0)
-    size[2] = P[:, 2].max()
+    size[2] = P[:, 2].max() - P[:, 2].min()
     # The whole main piece in the same frame, support included: the size if the cut piece was the object's own base.
     whole = (V[body] - [0, 0, floor]) @ R.T
     uncut = np.ptp(whole, axis=0)

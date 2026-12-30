@@ -31,6 +31,7 @@ def build():
     return project
 
 def use():
+    # Fixed installed pose (+90 deg about Z); changing P["turn"] verifies print_to_use_deg mismatch refusal.
     b = Rot(0, 0, 90) * bar()
     b.label = "Bar"
     return Compound(children=[b])

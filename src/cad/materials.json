@@ -1,0 +1,3784 @@
+[
+  {
+    "grade": "Bambu ABS",
+    "id": "GFB00",
+    "polymer": "ABS",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.2,
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.04,
+    "reference": {
+      "url": "https://store.bblcdn.com/s7/default/23b4cf2b83d5470bb96d19970b5f3ae8/Bambu_ABS_Technical_Data_Sheet_V3.pdf",
+      "sha256": "371323063447db7c7c390bdcf66ef6e902a680bafa0f757b75c417c26cae3fb5",
+      "version": "3.0",
+      "conditioning": "annealed and dried at 80 °C for 12 h",
+      "density_g_cm3": 1.05,
+      "hdt_1_8_mpa_c": 84,
+      "hdt_0_45_mpa_c": 87,
+      "water_25c_55rh_pct": 0.65,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 2200,
+          "plus_minus": 190
+        },
+        "tensile_strength_mpa": {
+          "value": 33,
+          "plus_minus": 3
+        },
+        "flexural_modulus_mpa": {
+          "value": 1880,
+          "plus_minus": 110
+        },
+        "flexural_strength_mpa": {
+          "value": 62,
+          "plus_minus": 4
+        },
+        "break_elongation_pct": {
+          "value": 10.5,
+          "plus_minus": 1.0
+        },
+        "impact_kj_m2": {
+          "value": 39.3,
+          "plus_minus": 3.6
+        },
+        "notched_impact_kj_m2": {
+          "value": 21.5,
+          "plus_minus": 2.2
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 1960,
+          "plus_minus": 110
+        },
+        "tensile_strength_mpa": {
+          "value": 28,
+          "plus_minus": 2
+        },
+        "flexural_modulus_mpa": {
+          "value": 1590,
+          "plus_minus": 100
+        },
+        "flexural_strength_mpa": {
+          "value": 39,
+          "plus_minus": 4
+        },
+        "break_elongation_pct": {
+          "value": 4.7,
+          "plus_minus": 0.8
+        },
+        "impact_kj_m2": {
+          "value": 7.4,
+          "plus_minus": 1.2
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu ABS-GF",
+    "id": "GFB50",
+    "polymer": "ABS-GF",
+    "role": "filled",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.08,
+    "reference": {
+      "url": "https://store.bblcdn.com/69f0758087c943f8a0a87bffa6dc901b.pdf",
+      "sha256": "0d506ed63d1c831a9cb0645ecba3fc0ec4cba09614df2d0f3a957f00cb103b44",
+      "version": "1.0",
+      "conditioning": "annealed and dried at 80 °C for 12 h",
+      "density_g_cm3": 1.08,
+      "hdt_1_8_mpa_c": 88,
+      "hdt_0_45_mpa_c": 99,
+      "water_25c_55rh_pct": 0.53,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 3160,
+          "plus_minus": 170
+        },
+        "tensile_strength_mpa": {
+          "value": 36,
+          "plus_minus": 3
+        },
+        "flexural_modulus_mpa": {
+          "value": 2860,
+          "plus_minus": 130
+        },
+        "flexural_strength_mpa": {
+          "value": 68,
+          "plus_minus": 4
+        },
+        "break_elongation_pct": {
+          "value": 6.3,
+          "plus_minus": 1.2
+        },
+        "impact_kj_m2": {
+          "value": 14.5,
+          "plus_minus": 1.5
+        },
+        "notched_impact_kj_m2": {
+          "value": 4.2,
+          "plus_minus": 1.1
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 2250,
+          "plus_minus": 130
+        },
+        "tensile_strength_mpa": {
+          "value": 29,
+          "plus_minus": 3
+        },
+        "flexural_modulus_mpa": {
+          "value": 1970,
+          "plus_minus": 110
+        },
+        "flexural_strength_mpa": {
+          "value": 46,
+          "plus_minus": 3
+        },
+        "break_elongation_pct": {
+          "value": 2.3,
+          "plus_minus": 0.8
+        },
+        "impact_kj_m2": {
+          "value": 5.3,
+          "plus_minus": 1.4
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu ASA",
+    "id": "GFB01",
+    "polymer": "ASA",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.2,
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.05,
+    "reference": {
+      "url": "https://store.bblcdn.com/ad7b08230c164e72856cffbe06bb7dc9.pdf",
+      "sha256": "9927eba5def39ebb3ffe7e7d2f99aafc6784b654371adca35d55f81bea4eacf0",
+      "version": "3.0",
+      "conditioning": "annealed and dried at 80 °C for 12 h",
+      "density_g_cm3": 1.05,
+      "hdt_1_8_mpa_c": 92,
+      "hdt_0_45_mpa_c": 100,
+      "water_25c_55rh_pct": 0.45,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 2450,
+          "plus_minus": 270
+        },
+        "tensile_strength_mpa": {
+          "value": 37,
+          "plus_minus": 3
+        },
+        "flexural_modulus_mpa": {
+          "value": 1920,
+          "plus_minus": 130
+        },
+        "flexural_strength_mpa": {
+          "value": 65,
+          "plus_minus": 5
+        },
+        "break_elongation_pct": {
+          "value": 9.2,
+          "plus_minus": 1.4
+        },
+        "impact_kj_m2": {
+          "value": 41.0,
+          "plus_minus": 2.3
+        },
+        "notched_impact_kj_m2": {
+          "value": 19.6,
+          "plus_minus": 1.8
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 2120,
+          "plus_minus": 260
+        },
+        "tensile_strength_mpa": {
+          "value": 31,
+          "plus_minus": 4
+        },
+        "flexural_modulus_mpa": {
+          "value": 1650,
+          "plus_minus": 120
+        },
+        "flexural_strength_mpa": {
+          "value": 40,
+          "plus_minus": 3
+        },
+        "break_elongation_pct": {
+          "value": 4.6,
+          "plus_minus": 0.8
+        },
+        "impact_kj_m2": {
+          "value": 4.9,
+          "plus_minus": 0.6
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu ASA-Aero",
+    "id": "GFB02",
+    "polymer": "ASA-AERO",
+    "role": "foam",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 0.99,
+    "reference": {
+      "url": "https://store.bblcdn.com/s1/default/02b005fdf02d450084e3128f7cf0c36f/Bambu_ASA_Aero_Technical_Data_Sheet.pdf",
+      "sha256": "c5f128401819ebcad88fbbd4818eea9b1ceda7b99e58ab43550672633dc8e851",
+      "version": "1.0",
+      "conditioning": "annealed and dried at 80 °C for 12 h",
+      "caution": "Expansion and voids are process dependent. Use measured part mass and effective stiffness.",
+      "density_g_cm3": 0.99,
+      "hdt_1_8_mpa_c": 78,
+      "hdt_0_45_mpa_c": 85,
+      "water_25c_55rh_pct": 0.8,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 2010,
+          "plus_minus": 260
+        },
+        "tensile_strength_mpa": {
+          "value": 32,
+          "plus_minus": 4
+        },
+        "flexural_modulus_mpa": {
+          "value": 1510,
+          "plus_minus": 120
+        },
+        "flexural_strength_mpa": {
+          "value": 58,
+          "plus_minus": 6
+        },
+        "break_elongation_pct": {
+          "value": 5.1,
+          "plus_minus": 1.6
+        },
+        "impact_kj_m2": {
+          "value": 32.0,
+          "plus_minus": 2.5
+        },
+        "notched_impact_kj_m2": {
+          "value": 8.2,
+          "plus_minus": 1.6
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 1180,
+          "plus_minus": 210
+        },
+        "tensile_strength_mpa": {
+          "value": 21,
+          "plus_minus": 4
+        },
+        "flexural_modulus_mpa": {
+          "value": 1220,
+          "plus_minus": 110
+        },
+        "flexural_strength_mpa": {
+          "value": 24,
+          "plus_minus": 3
+        },
+        "break_elongation_pct": {
+          "value": 2.3,
+          "plus_minus": 0.9
+        },
+        "impact_kj_m2": {
+          "value": 3.4,
+          "plus_minus": 0.5
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu ASA-CF",
+    "id": "GFB51",
+    "polymer": "ASA-CF",
+    "role": "filled",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.02,
+    "reference": {
+      "url": "https://store.bblcdn.com/s7/default/65d0af7861b44ef8a46fcddc33d8cea1/Bambu_ASA-CF_Technical_Data_Sheet.pdf",
+      "sha256": "e31ef0e07d2e4204065da7bb8051b23bbb4ad9cd2a17fc9e88bcf7e4a8c7a04d",
+      "version": "3.0",
+      "conditioning": "Black, H2D, filament baked 80 °C for 8 h. Post-print conditioning unspecified.",
+      "caution": "V3.0 differs from V1.0. Verify the spool revision before transferring any property.",
+      "density_g_cm3": 1.06,
+      "hdt_1_8_mpa_c": 90,
+      "hdt_0_45_mpa_c": 95,
+      "water_25c_55rh_pct": 0.33,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 3393,
+          "plus_minus": 180
+        },
+        "tensile_strength_mpa": {
+          "value": 28,
+          "plus_minus": 1.5
+        },
+        "flexural_modulus_mpa": {
+          "value": 2753,
+          "plus_minus": 41
+        },
+        "flexural_strength_mpa": {
+          "value": 62,
+          "plus_minus": 1.6
+        },
+        "break_elongation_pct": {
+          "value": 6.8,
+          "plus_minus": 1.8
+        },
+        "impact_kj_m2": {
+          "value": 15.6,
+          "plus_minus": 1.6
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 2260,
+          "plus_minus": 50
+        },
+        "tensile_strength_mpa": {
+          "value": 15,
+          "plus_minus": 1
+        },
+        "flexural_modulus_mpa": {
+          "value": 1206,
+          "plus_minus": 26
+        },
+        "flexural_strength_mpa": {
+          "value": 28,
+          "plus_minus": 2
+        },
+        "break_elongation_pct": {
+          "value": 4.4,
+          "plus_minus": 0.4
+        },
+        "impact_kj_m2": {
+          "value": 5.3,
+          "plus_minus": 0.6
+        }
+      }
+    },
+    "alternate_reference": {
+      "url": "https://store.bblcdn.com/s7/default/44b0a48ab1d84e819647c980eb179ae9/Bambus_ASA-CF_Technical_Data_Sheet.pdf",
+      "sha256": "d244e24b49638f08317eb93b941b9b55d8232f5bc957b296a4a9678c6dd03b2a",
+      "version": "1.0",
+      "conditioning": "annealed and dried at 80 °C for 12 h",
+      "density_g_cm3": 1.02,
+      "hdt_1_8_mpa_c": 102,
+      "hdt_0_45_mpa_c": 110,
+      "water_25c_55rh_pct": 0.33,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 4200,
+          "plus_minus": 270
+        },
+        "tensile_strength_mpa": {
+          "value": 34,
+          "plus_minus": 3
+        },
+        "flexural_modulus_mpa": {
+          "value": 3740,
+          "plus_minus": 130
+        },
+        "flexural_strength_mpa": {
+          "value": 72,
+          "plus_minus": 5
+        },
+        "break_elongation_pct": {
+          "value": 9.6,
+          "plus_minus": 1.4
+        },
+        "impact_kj_m2": {
+          "value": 14.0,
+          "plus_minus": 2.2
+        },
+        "notched_impact_kj_m2": {
+          "value": 6.2,
+          "plus_minus": 1.4
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 2290,
+          "plus_minus": 260
+        },
+        "tensile_strength_mpa": {
+          "value": 30,
+          "plus_minus": 4
+        },
+        "flexural_modulus_mpa": {
+          "value": 1350,
+          "plus_minus": 120
+        },
+        "flexural_strength_mpa": {
+          "value": 33,
+          "plus_minus": 3
+        },
+        "break_elongation_pct": {
+          "value": 4.4,
+          "plus_minus": 0.8
+        },
+        "impact_kj_m2": {
+          "value": 9.4,
+          "plus_minus": 0.6
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu PA6-CF",
+    "id": "GFN05",
+    "polymer": "PA6-CF",
+    "role": "filled",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.1,
+    "reference": {
+      "url": "https://store.bblcdn.com/b2abc59ac250492b979a52f1ce3e61b3.pdf",
+      "sha256": "9308b0da339853daae60a37c109c73a8eb75b2d630f841c3e2b72bc32b00313e",
+      "version": "3.0",
+      "conditioning": "annealed and dried at 80 °C for 12 h",
+      "density_g_cm3": 1.09,
+      "hdt_1_8_mpa_c": 164,
+      "hdt_0_45_mpa_c": 186,
+      "water_25c_55rh_pct": 2.35,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 4430,
+          "plus_minus": 310
+        },
+        "tensile_strength_mpa": {
+          "value": 102,
+          "plus_minus": 7
+        },
+        "flexural_modulus_mpa": {
+          "value": 5460,
+          "plus_minus": 280
+        },
+        "flexural_strength_mpa": {
+          "value": 151,
+          "plus_minus": 8
+        },
+        "break_elongation_pct": {
+          "value": 5.8,
+          "plus_minus": 1.6
+        },
+        "impact_kj_m2": {
+          "value": 40.3,
+          "plus_minus": 2.5
+        },
+        "notched_impact_kj_m2": {
+          "value": 13.4,
+          "plus_minus": 1.7
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 2170,
+          "plus_minus": 230
+        },
+        "tensile_strength_mpa": {
+          "value": 48,
+          "plus_minus": 6
+        },
+        "flexural_modulus_mpa": {
+          "value": 2240,
+          "plus_minus": 220
+        },
+        "flexural_strength_mpa": {
+          "value": 80,
+          "plus_minus": 7
+        },
+        "break_elongation_pct": {
+          "value": 3.7,
+          "plus_minus": 0.8
+        },
+        "impact_kj_m2": {
+          "value": 15.5,
+          "plus_minus": 1.7
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu PA6-GF",
+    "id": "GFN08",
+    "polymer": "PA6-GF",
+    "role": "filled",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.14,
+    "reference": {
+      "url": "https://store.bblcdn.com/s5/default/f0317db8b3f44d0486553c1e214cff9d.pdf",
+      "sha256": "0e7397acf2007ff23291004bc1d38f1809dd51a512602b2b6205c23cbe14ea26",
+      "version": "1.0",
+      "conditioning": "annealed and dried at 80 °C for 12 h",
+      "density_g_cm3": 1.14,
+      "hdt_1_8_mpa_c": 158,
+      "hdt_0_45_mpa_c": 182,
+      "water_25c_55rh_pct": 2.56,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 2850,
+          "plus_minus": 260
+        },
+        "tensile_strength_mpa": {
+          "value": 75,
+          "plus_minus": 6
+        },
+        "flexural_modulus_mpa": {
+          "value": 3670,
+          "plus_minus": 140
+        },
+        "flexural_strength_mpa": {
+          "value": 120,
+          "plus_minus": 6
+        },
+        "break_elongation_pct": {
+          "value": 3.9,
+          "plus_minus": 0.8
+        },
+        "impact_kj_m2": {
+          "value": 27.2,
+          "plus_minus": 2.2
+        },
+        "notched_impact_kj_m2": {
+          "value": 7.2,
+          "plus_minus": 2.3
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 1950,
+          "plus_minus": 210
+        },
+        "tensile_strength_mpa": {
+          "value": 27,
+          "plus_minus": 5
+        },
+        "flexural_modulus_mpa": {
+          "value": 2300,
+          "plus_minus": 120
+        },
+        "flexural_strength_mpa": {
+          "value": 51,
+          "plus_minus": 5
+        },
+        "break_elongation_pct": {
+          "value": 2.3,
+          "plus_minus": 0.7
+        },
+        "impact_kj_m2": {
+          "value": 4.1,
+          "plus_minus": 0.7
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu PAHT-CF",
+    "id": "GFN04",
+    "polymer": "PAHT-CF",
+    "role": "filled",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.06,
+    "reference": {
+      "url": "https://store.bblcdn.com/7166b20bc68f4c87b32c972b856eeb4b.pdf",
+      "sha256": "6bacdcd4acd3f7ca650217d1c2352f5dbc3c4f676f9196a564a05f5da8ef5f11",
+      "version": "3.0",
+      "conditioning": "annealed and dried at 80 °C for 12 h",
+      "density_g_cm3": 1.06,
+      "hdt_1_8_mpa_c": 170,
+      "hdt_0_45_mpa_c": 194,
+      "water_25c_55rh_pct": 0.88,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 3860,
+          "plus_minus": 230
+        },
+        "tensile_strength_mpa": {
+          "value": 92,
+          "plus_minus": 7
+        },
+        "flexural_modulus_mpa": {
+          "value": 4230,
+          "plus_minus": 210
+        },
+        "flexural_strength_mpa": {
+          "value": 125,
+          "plus_minus": 7
+        },
+        "break_elongation_pct": {
+          "value": 8.4,
+          "plus_minus": 1.8
+        },
+        "impact_kj_m2": {
+          "value": 57.5,
+          "plus_minus": 3.4
+        },
+        "notched_impact_kj_m2": {
+          "value": 22.8,
+          "plus_minus": 1.8
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 2180,
+          "plus_minus": 130
+        },
+        "tensile_strength_mpa": {
+          "value": 47,
+          "plus_minus": 5
+        },
+        "flexural_modulus_mpa": {
+          "value": 1820,
+          "plus_minus": 170
+        },
+        "flexural_strength_mpa": {
+          "value": 61,
+          "plus_minus": 5
+        },
+        "break_elongation_pct": {
+          "value": 4.1,
+          "plus_minus": 1.2
+        },
+        "impact_kj_m2": {
+          "value": 13.3,
+          "plus_minus": 0.8
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu PC",
+    "id": "GFC00",
+    "polymer": "PC",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.2,
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.185,
+    "reference": {
+      "url": "https://store.bblcdn.com/s6/default/33b0c34345924c02908f1cb917e244a3/Bambu_PC_Technical_Data_Sheet.pdf",
+      "sha256": "f0d45692b13f8b602267c0ca40db67d496ad74487681ec67e98a2df9e5b6af7c",
+      "version": "3.0",
+      "conditioning": "annealed and dried at 80 °C for 12 h",
+      "caution": "Inverted HDT order on this sheet. Quarantine both HDT values.",
+      "density_g_cm3": 1.2,
+      "water_25c_55rh_pct": 0.25,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 2110,
+          "plus_minus": 40
+        },
+        "tensile_strength_mpa": {
+          "value": 55,
+          "plus_minus": 4
+        },
+        "flexural_modulus_mpa": {
+          "value": 2310,
+          "plus_minus": 70
+        },
+        "flexural_strength_mpa": {
+          "value": 108,
+          "plus_minus": 4
+        },
+        "break_elongation_pct": {
+          "value": 3.8,
+          "plus_minus": 0.3
+        },
+        "impact_kj_m2": {
+          "value": 34.8,
+          "plus_minus": 2.1
+        },
+        "notched_impact_kj_m2": {
+          "value": 7.5,
+          "plus_minus": 1.3
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 1450,
+          "plus_minus": 60
+        },
+        "tensile_strength_mpa": {
+          "value": 34,
+          "plus_minus": 3
+        },
+        "flexural_modulus_mpa": {
+          "value": 1620,
+          "plus_minus": 80
+        },
+        "flexural_strength_mpa": {
+          "value": 55,
+          "plus_minus": 2
+        },
+        "break_elongation_pct": {
+          "value": 2.1,
+          "plus_minus": 0.4
+        },
+        "impact_kj_m2": {
+          "value": 9.0,
+          "plus_minus": 0.4
+        }
+      }
+    },
+    "alternate_reference": {
+      "url": "https://store.bblcdn.com/a52afdccddfd448583d119587122c8c5.pdf",
+      "sha256": "578ed906bc1604e756e0d1cb5b287b2bf4377390fbf151dc6405f8d38daf551d",
+      "version": "2.0",
+      "conditioning": "annealed and dried at 80 °C for 12 h",
+      "density_g_cm3": 1.2,
+      "water_25c_55rh_pct": 0.25,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 2110,
+          "plus_minus": 40
+        },
+        "tensile_strength_mpa": {
+          "value": 62,
+          "plus_minus": 2
+        },
+        "flexural_modulus_mpa": {
+          "value": 2310,
+          "plus_minus": 70
+        },
+        "flexural_strength_mpa": {
+          "value": 108,
+          "plus_minus": 4
+        },
+        "break_elongation_pct": {
+          "value": 3.8,
+          "plus_minus": 0.3
+        },
+        "impact_kj_m2": {
+          "value": 34.8,
+          "plus_minus": 2.1
+        },
+        "notched_impact_kj_m2": {
+          "value": 7.5,
+          "plus_minus": 1.3
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 1450,
+          "plus_minus": 60
+        },
+        "tensile_strength_mpa": {
+          "value": 56,
+          "plus_minus": 2
+        },
+        "flexural_modulus_mpa": {
+          "value": 1620,
+          "plus_minus": 80
+        },
+        "flexural_strength_mpa": {
+          "value": 55,
+          "plus_minus": 2
+        },
+        "break_elongation_pct": {
+          "value": 2.1,
+          "plus_minus": 0.4
+        },
+        "impact_kj_m2": {
+          "value": 9.0,
+          "plus_minus": 0.4
+        }
+      },
+      "caution": "HDT ordering is inverted in both editions. Quarantine both HDT values."
+    }
+  },
+  {
+    "grade": "Bambu PC FR",
+    "id": "GFC01",
+    "polymer": "PC",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.2,
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.19,
+    "reference": {
+      "url": "https://store.bblcdn.com/s1/default/4adf3c9827a0475d8777e9b8cfd11fbe.pdf",
+      "sha256": "9270695083ba583121736306b8e60fda24402a156a1883771aecd5ddc612be8f",
+      "version": "1.0",
+      "conditioning": "annealed and dried at 80 °C for 12 h",
+      "density_g_cm3": 1.18,
+      "hdt_1_8_mpa_c": 108,
+      "hdt_0_45_mpa_c": 113,
+      "water_25c_55rh_pct": 0.12,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 1670,
+          "plus_minus": 40
+        },
+        "tensile_strength_mpa": {
+          "value": 60,
+          "plus_minus": 4
+        },
+        "flexural_modulus_mpa": {
+          "value": 1890,
+          "plus_minus": 70
+        },
+        "flexural_strength_mpa": {
+          "value": 90,
+          "plus_minus": 4
+        },
+        "break_elongation_pct": {
+          "value": 2.4,
+          "plus_minus": 0.3
+        },
+        "impact_kj_m2": {
+          "value": 55,
+          "plus_minus": 2.1
+        },
+        "notched_impact_kj_m2": {
+          "value": 8.4,
+          "plus_minus": 1.3
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 1450,
+          "plus_minus": 60
+        },
+        "tensile_strength_mpa": {
+          "value": 21,
+          "plus_minus": 3
+        },
+        "flexural_modulus_mpa": {
+          "value": 1660,
+          "plus_minus": 80
+        },
+        "flexural_strength_mpa": {
+          "value": 47,
+          "plus_minus": 2
+        },
+        "break_elongation_pct": {
+          "value": 1.5,
+          "plus_minus": 0.4
+        },
+        "impact_kj_m2": {
+          "value": 8.0,
+          "plus_minus": 0.4
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu PET-CF",
+    "id": "GFT01",
+    "polymer": "PET-CF",
+    "role": "filled",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.29,
+    "reference": {
+      "url": "https://store.bblcdn.com/9690d6226f024acab2ba0dd52dabb654.pdf",
+      "sha256": "7045c5d57f9bcfab43799a6e3606ff405ae33143b3c44cf8da2520da089c2f02",
+      "version": "3.0",
+      "conditioning": "annealed and dried at 80 °C for 12 h",
+      "density_g_cm3": 1.29,
+      "hdt_1_8_mpa_c": 182,
+      "hdt_0_45_mpa_c": 205,
+      "water_25c_55rh_pct": 0.37,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 4730,
+          "plus_minus": 260
+        },
+        "tensile_strength_mpa": {
+          "value": 74,
+          "plus_minus": 6
+        },
+        "flexural_modulus_mpa": {
+          "value": 5320,
+          "plus_minus": 270
+        },
+        "flexural_strength_mpa": {
+          "value": 131,
+          "plus_minus": 6
+        },
+        "break_elongation_pct": {
+          "value": 4.5,
+          "plus_minus": 1.2
+        },
+        "impact_kj_m2": {
+          "value": 36.0,
+          "plus_minus": 2.7
+        },
+        "notched_impact_kj_m2": {
+          "value": 8.6,
+          "plus_minus": 0.5
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 2160,
+          "plus_minus": 170
+        },
+        "tensile_strength_mpa": {
+          "value": 35,
+          "plus_minus": 5
+        },
+        "flexural_modulus_mpa": {
+          "value": 2210,
+          "plus_minus": 180
+        },
+        "flexural_strength_mpa": {
+          "value": 49,
+          "plus_minus": 5
+        },
+        "break_elongation_pct": {
+          "value": 2.4,
+          "plus_minus": 0.8
+        },
+        "impact_kj_m2": {
+          "value": 4.5,
+          "plus_minus": 0.6
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu PETG Basic",
+    "id": "GFG00",
+    "polymer": "PETG",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.2,
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.25,
+    "reference": {
+      "url": "https://store.bblcdn.com/s7/default/696ec1d873084d049c735f3defc4610c/Bambu_PETG_Basic_Technical_Data_Sheet.pdf",
+      "sha256": "fc23b725a4632bd931f28d0076461180e0ba87b7c2ddb6b1f16478ad5c5db6c6",
+      "version": "3.0",
+      "conditioning": "X1 Carbon, 255 °C, bed 70 °C, 150 mm/s. Post-print conditioning unspecified.",
+      "density_g_cm3": 1.25,
+      "hdt_1_8_mpa_c": 68,
+      "hdt_0_45_mpa_c": 71,
+      "water_25c_55rh_pct": 0.45,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 2780,
+          "plus_minus": 65
+        },
+        "tensile_strength_mpa": {
+          "value": 51,
+          "plus_minus": 1
+        },
+        "flexural_modulus_mpa": {
+          "value": 1950,
+          "plus_minus": 50
+        },
+        "flexural_strength_mpa": {
+          "value": 75,
+          "plus_minus": 3
+        },
+        "break_elongation_pct": {
+          "value": 9.5,
+          "plus_minus": 0.7
+        },
+        "impact_kj_m2": {
+          "value": 34.2,
+          "plus_minus": 4.1
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 2550,
+          "plus_minus": 100
+        },
+        "tensile_strength_mpa": {
+          "value": 35,
+          "plus_minus": 6
+        },
+        "flexural_modulus_mpa": {
+          "value": 1740,
+          "plus_minus": 40
+        },
+        "flexural_strength_mpa": {
+          "value": 56,
+          "plus_minus": 4
+        },
+        "break_elongation_pct": {
+          "value": 5.2,
+          "plus_minus": 1.4
+        },
+        "impact_kj_m2": {
+          "value": 10.5,
+          "plus_minus": 1.8
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu PETG HF",
+    "id": "GFG02",
+    "polymer": "PETG",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.2,
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.28,
+    "reference": {
+      "url": "https://store.bblcdn.com/ce12d65176a94f1086e6aefa238e62e2.pdf",
+      "sha256": "51981f734b941947f3fe696cc370c1a4b7419f4eb4cffa77ea97c3d5d4b53ab4",
+      "version": "1.0",
+      "conditioning": "annealed and dried at 75 °C for 8 h",
+      "density_g_cm3": 1.28,
+      "hdt_1_8_mpa_c": 62,
+      "hdt_0_45_mpa_c": 69,
+      "water_25c_55rh_pct": 0.4,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 1810,
+          "plus_minus": 190
+        },
+        "tensile_strength_mpa": {
+          "value": 34,
+          "plus_minus": 4
+        },
+        "flexural_modulus_mpa": {
+          "value": 2050,
+          "plus_minus": 120
+        },
+        "flexural_strength_mpa": {
+          "value": 64,
+          "plus_minus": 3
+        },
+        "break_elongation_pct": {
+          "value": 8.6,
+          "plus_minus": 1.2
+        },
+        "impact_kj_m2": {
+          "value": 31.5,
+          "plus_minus": 2.2
+        },
+        "notched_impact_kj_m2": {
+          "value": 6.2,
+          "plus_minus": 1.8
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 1540,
+          "plus_minus": 130
+        },
+        "tensile_strength_mpa": {
+          "value": 23,
+          "plus_minus": 4
+        },
+        "flexural_modulus_mpa": {
+          "value": 1810,
+          "plus_minus": 140
+        },
+        "flexural_strength_mpa": {
+          "value": 48,
+          "plus_minus": 4
+        },
+        "break_elongation_pct": {
+          "value": 5.1,
+          "plus_minus": 0.8
+        },
+        "impact_kj_m2": {
+          "value": 10.6,
+          "plus_minus": 1.2
+        }
+      },
+      "caution": "Two V1.0 sheets disagree on Z impact. Keep both and identify by hash."
+    },
+    "alternate_reference": {
+      "url": "https://store.bblcdn.com/s6/default/20423d7f839c4a66b9712508549c68b4/Bambu_PETG_HF_TDS.pdf",
+      "sha256": "84621943f7b61b3ab3477f5e93aad804d652d27ef24516b533b81940db3834d6",
+      "version": "1.0",
+      "conditioning": "annealed and dried at 75 °C for 8 h",
+      "density_g_cm3": 1.28,
+      "hdt_1_8_mpa_c": 62,
+      "hdt_0_45_mpa_c": 69,
+      "water_25c_55rh_pct": 0.4,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 1810,
+          "plus_minus": 190
+        },
+        "tensile_strength_mpa": {
+          "value": 34,
+          "plus_minus": 4
+        },
+        "flexural_modulus_mpa": {
+          "value": 2050,
+          "plus_minus": 120
+        },
+        "flexural_strength_mpa": {
+          "value": 64,
+          "plus_minus": 3
+        },
+        "break_elongation_pct": {
+          "value": 8.6,
+          "plus_minus": 1.2
+        },
+        "impact_kj_m2": {
+          "value": 31.5,
+          "plus_minus": 2.2
+        },
+        "notched_impact_kj_m2": {
+          "value": 6.2,
+          "plus_minus": 1.8
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 1540,
+          "plus_minus": 130
+        },
+        "tensile_strength_mpa": {
+          "value": 23,
+          "plus_minus": 4
+        },
+        "flexural_modulus_mpa": {
+          "value": 1810,
+          "plus_minus": 140
+        },
+        "flexural_strength_mpa": {
+          "value": 48,
+          "plus_minus": 4
+        },
+        "break_elongation_pct": {
+          "value": 5.1,
+          "plus_minus": 0.8
+        },
+        "impact_kj_m2": {
+          "value": 7.6,
+          "plus_minus": 0.7
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu PETG Matte",
+    "id": "GFG03",
+    "polymer": "PETG",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.2,
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.25,
+    "reference": {
+      "url": "https://store.bblcdn.eu/s8/default/240fb0c791fb4903a9d72934895e9a16/PETG_Matte.pdf",
+      "sha256": "de3f989980fc583a7b2e0a287bb8972e03b503199189ef792dfed224320ece01",
+      "version": "1.0",
+      "conditioning": "Filament baked 60 °C for 8 h. Post-print conditioning unspecified.",
+      "density_g_cm3": 1.37,
+      "hdt_1_8_mpa_c": 71.2,
+      "hdt_0_45_mpa_c": 72.3,
+      "water_25c_55rh_pct": 0.29,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 3349,
+          "plus_minus": 130
+        },
+        "tensile_strength_mpa": {
+          "value": 42.9,
+          "plus_minus": 1
+        },
+        "flexural_modulus_mpa": {
+          "value": 1995,
+          "plus_minus": 20
+        },
+        "flexural_strength_mpa": {
+          "value": 65,
+          "plus_minus": 2.5
+        },
+        "break_elongation_pct": {
+          "value": 13.8,
+          "plus_minus": 2.6
+        },
+        "impact_kj_m2": {
+          "value": 32.6,
+          "plus_minus": 4.1
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 3174,
+          "plus_minus": 50
+        },
+        "tensile_strength_mpa": {
+          "value": 30.1,
+          "plus_minus": 1
+        },
+        "flexural_modulus_mpa": {
+          "value": 1750,
+          "plus_minus": 46
+        },
+        "flexural_strength_mpa": {
+          "value": 47,
+          "plus_minus": 2.3
+        },
+        "break_elongation_pct": {
+          "value": 6.5,
+          "plus_minus": 0.5
+        },
+        "impact_kj_m2": {
+          "value": 10.0,
+          "plus_minus": 1.5
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu PETG Translucent",
+    "id": "GFG01",
+    "polymer": "PETG",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.2,
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.25,
+    "reference": {
+      "url": "https://store.bblcdn.com/s1/default/338c9cd853fd44d9b6ed354a49048e72/Bambu_PETG_Translucent_Technical_Data_Sheet.pdf",
+      "sha256": "76246afc09c01b232869072208abbace373650b5b1e661ab222b4605f67a5229",
+      "version": "1.0",
+      "conditioning": "annealed and dried at 65 °C for 8 h",
+      "density_g_cm3": 1.25,
+      "hdt_1_8_mpa_c": 68,
+      "hdt_0_45_mpa_c": 74,
+      "water_25c_55rh_pct": 0.3,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 1420,
+          "plus_minus": 160
+        },
+        "tensile_strength_mpa": {
+          "value": 33,
+          "plus_minus": 4
+        },
+        "flexural_modulus_mpa": {
+          "value": 1610,
+          "plus_minus": 130
+        },
+        "flexural_strength_mpa": {
+          "value": 68,
+          "plus_minus": 3
+        },
+        "break_elongation_pct": {
+          "value": 8.2,
+          "plus_minus": 1.3
+        },
+        "impact_kj_m2": {
+          "value": 37.4,
+          "plus_minus": 3.3
+        },
+        "notched_impact_kj_m2": {
+          "value": 8.6,
+          "plus_minus": 2.1
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 1230,
+          "plus_minus": 140
+        },
+        "tensile_strength_mpa": {
+          "value": 29,
+          "plus_minus": 3
+        },
+        "flexural_modulus_mpa": {
+          "value": 1520,
+          "plus_minus": 110
+        },
+        "flexural_strength_mpa": {
+          "value": 55,
+          "plus_minus": 4
+        },
+        "break_elongation_pct": {
+          "value": 5.2,
+          "plus_minus": 0.9
+        },
+        "impact_kj_m2": {
+          "value": 7.2,
+          "plus_minus": 1.8
+        }
+      }
+    },
+    "alternate_reference": {
+      "url": "https://cdn.shopify.com/s/files/1/0574/3116/2995/files/Bambu_PETG_Translucent_Technical_Data_Sheet.pdf?v=1704680051",
+      "sha256": "c10469d003d22c496a7f6d05912f7d28583c72d2208a869cd0b1bf07fc780901",
+      "version": "1.0",
+      "conditioning": "annealed and dried at 65 °C for 8 h",
+      "density_g_cm3": 1.25,
+      "hdt_1_8_mpa_c": 68,
+      "hdt_0_45_mpa_c": 74,
+      "water_25c_55rh_pct": 0.3,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 1420,
+          "plus_minus": 160
+        },
+        "tensile_strength_mpa": {
+          "value": 33,
+          "plus_minus": 4
+        },
+        "flexural_modulus_mpa": {
+          "value": 1610,
+          "plus_minus": 130
+        },
+        "flexural_strength_mpa": {
+          "value": 68,
+          "plus_minus": 3
+        },
+        "break_elongation_pct": {
+          "value": 8.2,
+          "plus_minus": 1.3
+        },
+        "impact_kj_m2": {
+          "value": 37.4,
+          "plus_minus": 3.3
+        },
+        "notched_impact_kj_m2": {
+          "value": 8.6,
+          "plus_minus": 2.1
+        }
+      },
+      "z": {
+        "tensile_strength_mpa": {
+          "value": 29,
+          "plus_minus": 3
+        },
+        "flexural_modulus_mpa": {
+          "value": 1520,
+          "plus_minus": 110
+        },
+        "flexural_strength_mpa": {
+          "value": 55,
+          "plus_minus": 4
+        },
+        "break_elongation_pct": {
+          "value": 5.2,
+          "plus_minus": 0.9
+        },
+        "impact_kj_m2": {
+          "value": 7.2,
+          "plus_minus": 1.8
+        }
+      },
+      "caution": "Secondary document gives a Z modulus spread larger than the mean. Quarantine it."
+    }
+  },
+  {
+    "grade": "Bambu PETG-CF",
+    "id": "GFG50",
+    "polymer": "PETG-CF",
+    "role": "filled",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.25,
+    "reference": {
+      "url": "https://store.bblcdn.com/626e4f424bf345ae965ad0ddfcaf2459.pdf",
+      "sha256": "18ca4ea88470343cd76173c44e5d9e71e6d7e538a6287816a62d80660329bba6",
+      "version": "3.0",
+      "conditioning": "annealed and dried at 65 °C for 8 h",
+      "density_g_cm3": 1.25,
+      "hdt_1_8_mpa_c": 68,
+      "hdt_0_45_mpa_c": 74,
+      "water_25c_55rh_pct": 0.3,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 2460,
+          "plus_minus": 230
+        },
+        "tensile_strength_mpa": {
+          "value": 35,
+          "plus_minus": 5
+        },
+        "flexural_modulus_mpa": {
+          "value": 2910,
+          "plus_minus": 260
+        },
+        "flexural_strength_mpa": {
+          "value": 70,
+          "plus_minus": 5
+        },
+        "break_elongation_pct": {
+          "value": 10.4,
+          "plus_minus": 0.6
+        },
+        "impact_kj_m2": {
+          "value": 41.2,
+          "plus_minus": 2.6
+        },
+        "notched_impact_kj_m2": {
+          "value": 15.7,
+          "plus_minus": 1.6
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 1340,
+          "plus_minus": 150
+        },
+        "tensile_strength_mpa": {
+          "value": 29,
+          "plus_minus": 4
+        },
+        "flexural_modulus_mpa": {
+          "value": 1560,
+          "plus_minus": 180
+        },
+        "flexural_strength_mpa": {
+          "value": 48,
+          "plus_minus": 4
+        },
+        "break_elongation_pct": {
+          "value": 4.7,
+          "plus_minus": 0.4
+        },
+        "impact_kj_m2": {
+          "value": 10.7,
+          "plus_minus": 1.6
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu PLA Aero",
+    "id": "GFA11",
+    "polymer": "PLA-AERO",
+    "role": "foam",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.21,
+    "reference": {
+      "url": "https://store.bblcdn.com/cbc8b808aaf84ead9bb3b0b9b43e66af.pdf",
+      "sha256": "c7730c4bac6f58d8660bbc5bd580fa00f18b956033b9768a5a543d546d15c592",
+      "version": "4.0",
+      "conditioning": "annealed and dried at 55 °C for 8 h",
+      "caution": "Expansion and voids are process dependent. Use measured part mass and effective stiffness.",
+      "density_g_cm3": 1.21,
+      "hdt_1_8_mpa_c": 48,
+      "hdt_0_45_mpa_c": 53,
+      "water_25c_55rh_pct": 0.45,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 1350,
+          "plus_minus": 250
+        },
+        "tensile_strength_mpa": {
+          "value": 24,
+          "plus_minus": 2
+        },
+        "flexural_modulus_mpa": {
+          "value": 1690,
+          "plus_minus": 120
+        },
+        "flexural_strength_mpa": {
+          "value": 45,
+          "plus_minus": 4
+        },
+        "break_elongation_pct": {
+          "value": 2.6,
+          "plus_minus": 0.7
+        },
+        "impact_kj_m2": {
+          "value": 28.8,
+          "plus_minus": 1.3
+        },
+        "notched_impact_kj_m2": {
+          "value": 8.2,
+          "plus_minus": 0.7
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 1240,
+          "plus_minus": 180
+        },
+        "tensile_strength_mpa": {
+          "value": 18,
+          "plus_minus": 3
+        },
+        "flexural_modulus_mpa": {
+          "value": 1410,
+          "plus_minus": 80
+        },
+        "flexural_strength_mpa": {
+          "value": 17,
+          "plus_minus": 3
+        },
+        "break_elongation_pct": {
+          "value": 1.2,
+          "plus_minus": 0.4
+        },
+        "impact_kj_m2": {
+          "value": 3.1,
+          "plus_minus": 0.7
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu PLA Basic",
+    "id": "GFA00",
+    "polymer": "PLA",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.2,
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.26,
+    "reference": {
+      "url": "https://store.bblcdn.com/s7/default/b189de92249a4b9ebed28b8ea1f080f0/Bambu_PLA_Basic_Technical_Data_Sheet.pdf",
+      "sha256": "05b504148050e17c02d2f20f1a4b718b4e35d43af1c406da34127711762ff939",
+      "version": "3.0",
+      "conditioning": "annealed and dried at 55 °C for 8 h",
+      "density_g_cm3": 1.24,
+      "hdt_1_8_mpa_c": 54,
+      "hdt_0_45_mpa_c": 57,
+      "water_25c_55rh_pct": 0.43,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 2580,
+          "plus_minus": 220
+        },
+        "tensile_strength_mpa": {
+          "value": 35,
+          "plus_minus": 4
+        },
+        "flexural_modulus_mpa": {
+          "value": 2750,
+          "plus_minus": 160
+        },
+        "flexural_strength_mpa": {
+          "value": 76,
+          "plus_minus": 5
+        },
+        "break_elongation_pct": {
+          "value": 12.2,
+          "plus_minus": 1.8
+        },
+        "impact_kj_m2": {
+          "value": 26.6,
+          "plus_minus": 2.8
+        },
+        "notched_impact_kj_m2": {
+          "value": 7.9,
+          "plus_minus": 1.2
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 2060,
+          "plus_minus": 170
+        },
+        "tensile_strength_mpa": {
+          "value": 31,
+          "plus_minus": 3
+        },
+        "flexural_modulus_mpa": {
+          "value": 2370,
+          "plus_minus": 150
+        },
+        "flexural_strength_mpa": {
+          "value": 59,
+          "plus_minus": 6
+        },
+        "break_elongation_pct": {
+          "value": 7.5,
+          "plus_minus": 1.3
+        },
+        "impact_kj_m2": {
+          "value": 13.8,
+          "plus_minus": 0.9
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu PLA Galaxy",
+    "id": "GFA15",
+    "polymer": "PLA",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.19,
+    "reference": {
+      "url": "https://store.bblcdn.com/8f0b6b2741e3498689c2c7706374c482.pdf",
+      "sha256": "75cfdf621cfe629d80e0bffcad327c5088a1ddcd891cfb24cac0cc717cf63e21",
+      "version": "1.0",
+      "conditioning": "annealed and dried at 55 °C for 8 h",
+      "density_g_cm3": 1.19,
+      "hdt_1_8_mpa_c": 52,
+      "hdt_0_45_mpa_c": 55,
+      "water_25c_55rh_pct": 0.45,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 1540,
+          "plus_minus": 190
+        },
+        "tensile_strength_mpa": {
+          "value": 26,
+          "plus_minus": 3
+        },
+        "flexural_modulus_mpa": {
+          "value": 2200,
+          "plus_minus": 120
+        },
+        "flexural_strength_mpa": {
+          "value": 58,
+          "plus_minus": 3
+        },
+        "break_elongation_pct": {
+          "value": 9.3,
+          "plus_minus": 1.1
+        },
+        "impact_kj_m2": {
+          "value": 55.4,
+          "plus_minus": 3.7
+        },
+        "notched_impact_kj_m2": {
+          "value": 17.6,
+          "plus_minus": 2.2
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 1320,
+          "plus_minus": 150
+        },
+        "tensile_strength_mpa": {
+          "value": 21,
+          "plus_minus": 4
+        },
+        "flexural_modulus_mpa": {
+          "value": 1850,
+          "plus_minus": 140
+        },
+        "flexural_strength_mpa": {
+          "value": 37,
+          "plus_minus": 3
+        },
+        "break_elongation_pct": {
+          "value": 7.1,
+          "plus_minus": 0.9
+        },
+        "impact_kj_m2": {
+          "value": 5.8,
+          "plus_minus": 1.2
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu PLA Glow",
+    "id": "GFA12",
+    "polymer": "PLA",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.26,
+    "reference": {
+      "url": "https://store.bblcdn.com/cd34cf072d14484bbf027290d16abe9b.pdf",
+      "sha256": "7ebb92f0abcb8ebfe225d1fda4556454eaaf20bc27c42a06831d67d56e3ae919",
+      "version": "1.0",
+      "conditioning": "annealed and dried at 55 °C for 8 h",
+      "density_g_cm3": 1.26,
+      "hdt_1_8_mpa_c": 52,
+      "hdt_0_45_mpa_c": 55,
+      "water_25c_55rh_pct": 0.46,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 2030,
+          "plus_minus": 210
+        },
+        "tensile_strength_mpa": {
+          "value": 32,
+          "plus_minus": 3
+        },
+        "flexural_modulus_mpa": {
+          "value": 2640,
+          "plus_minus": 130
+        },
+        "flexural_strength_mpa": {
+          "value": 76,
+          "plus_minus": 4
+        },
+        "break_elongation_pct": {
+          "value": 8.6,
+          "plus_minus": 1.2
+        },
+        "impact_kj_m2": {
+          "value": 27.3,
+          "plus_minus": 2.2
+        },
+        "notched_impact_kj_m2": {
+          "value": 8.8,
+          "plus_minus": 1.7
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 1750,
+          "plus_minus": 180
+        },
+        "tensile_strength_mpa": {
+          "value": 26,
+          "plus_minus": 3
+        },
+        "flexural_modulus_mpa": {
+          "value": 2230,
+          "plus_minus": 110
+        },
+        "flexural_strength_mpa": {
+          "value": 55,
+          "plus_minus": 3
+        },
+        "break_elongation_pct": {
+          "value": 6.5,
+          "plus_minus": 0.8
+        },
+        "impact_kj_m2": {
+          "value": 19.8,
+          "plus_minus": 1.8
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu PLA Lite",
+    "id": "GFA18",
+    "polymer": "PLA",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.2,
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.4,
+    "reference": {
+      "url": "https://store.bblcdn.com/s9/default/2c196e5a43f1499b9e22a8568bdcd329/Bambu_PLA_Lite_Technical_Data_Sheet.pdf",
+      "sha256": "8a3379f0af16ecdebb3958e14e5fb35aedbbbe22af23d0a94c9b02bf214c9a08",
+      "version": "3.0",
+      "conditioning": "annealed and dried at 50 °C for 8 h",
+      "density_g_cm3": 1.4,
+      "hdt_1_8_mpa_c": 56,
+      "hdt_0_45_mpa_c": 60,
+      "water_25c_55rh_pct": 0.26,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 2170,
+          "plus_minus": 190
+        },
+        "tensile_strength_mpa": {
+          "value": 32,
+          "plus_minus": 5
+        },
+        "flexural_modulus_mpa": {
+          "value": 2240,
+          "plus_minus": 120
+        },
+        "flexural_strength_mpa": {
+          "value": 51,
+          "plus_minus": 3
+        },
+        "break_elongation_pct": {
+          "value": 11.2,
+          "plus_minus": 3.1
+        },
+        "impact_kj_m2": {
+          "value": 19.0,
+          "plus_minus": 3.7
+        },
+        "notched_impact_kj_m2": {
+          "value": 6.8,
+          "plus_minus": 2.2
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 1750,
+          "plus_minus": 150
+        },
+        "tensile_strength_mpa": {
+          "value": 16.7,
+          "plus_minus": 4
+        },
+        "flexural_modulus_mpa": {
+          "value": 1980,
+          "plus_minus": 140
+        },
+        "flexural_strength_mpa": {
+          "value": 27,
+          "plus_minus": 4
+        },
+        "break_elongation_pct": {
+          "value": 4.6,
+          "plus_minus": 1.7
+        },
+        "impact_kj_m2": {
+          "value": 6,
+          "plus_minus": 1.2
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu PLA Marble",
+    "id": "GFA07",
+    "polymer": "PLA",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.22,
+    "reference": {
+      "url": "https://store.bblcdn.com/b81e083c7d1f4e2182ef749d48f9ec86.pdf",
+      "sha256": "5e5b81ceef7fe995c3e31e42ee6e12f79606619eabdd6d4438f00bb797bbdcf1",
+      "version": "3.0",
+      "conditioning": "annealed and dried at 55 °C for 8 h",
+      "density_g_cm3": 1.22,
+      "hdt_1_8_mpa_c": 53,
+      "hdt_0_45_mpa_c": 56,
+      "water_25c_55rh_pct": 0.44,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 2330,
+          "plus_minus": 240
+        },
+        "tensile_strength_mpa": {
+          "value": 33,
+          "plus_minus": 4
+        },
+        "flexural_modulus_mpa": {
+          "value": 2920,
+          "plus_minus": 180
+        },
+        "flexural_strength_mpa": {
+          "value": 75,
+          "plus_minus": 5
+        },
+        "break_elongation_pct": {
+          "value": 6.7,
+          "plus_minus": 0.5
+        },
+        "impact_kj_m2": {
+          "value": 24.0,
+          "plus_minus": 2.5
+        },
+        "notched_impact_kj_m2": {
+          "value": 9.5,
+          "plus_minus": 2.6
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 1970,
+          "plus_minus": 210
+        },
+        "tensile_strength_mpa": {
+          "value": 30,
+          "plus_minus": 4
+        },
+        "flexural_modulus_mpa": {
+          "value": 2560,
+          "plus_minus": 170
+        },
+        "flexural_strength_mpa": {
+          "value": 55,
+          "plus_minus": 4
+        },
+        "break_elongation_pct": {
+          "value": 5.3,
+          "plus_minus": 0.4
+        },
+        "impact_kj_m2": {
+          "value": 6.5,
+          "plus_minus": 0.8
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu PLA Matte",
+    "id": "GFA01",
+    "polymer": "PLA",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.2,
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.32,
+    "reference": {
+      "url": "https://store.bblcdn.com/s7/default/5b061f2feeac4ba88f355a33248bbda7/Bambu_PLA_Matte_Technical_Data_Sheet.pdf",
+      "sha256": "544f98056f3a142969983a97dcd75140b447bca397f99e17edeb260cd2d0d3f5",
+      "version": "3.0",
+      "conditioning": "annealed and dried at 55 °C for 8 h",
+      "density_g_cm3": 1.31,
+      "hdt_1_8_mpa_c": 52,
+      "hdt_0_45_mpa_c": 58,
+      "water_25c_55rh_pct": 0.4,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 1960,
+          "plus_minus": 180
+        },
+        "tensile_strength_mpa": {
+          "value": 30,
+          "plus_minus": 5
+        },
+        "flexural_modulus_mpa": {
+          "value": 2360,
+          "plus_minus": 250
+        },
+        "flexural_strength_mpa": {
+          "value": 53,
+          "plus_minus": 6
+        },
+        "break_elongation_pct": {
+          "value": 14.8,
+          "plus_minus": 4.2
+        },
+        "impact_kj_m2": {
+          "value": 19.2,
+          "plus_minus": 3.7
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 1670,
+          "plus_minus": 140
+        },
+        "tensile_strength_mpa": {
+          "value": 22,
+          "plus_minus": 4
+        },
+        "flexural_modulus_mpa": {
+          "value": 1770,
+          "plus_minus": 210
+        },
+        "flexural_strength_mpa": {
+          "value": 29,
+          "plus_minus": 5
+        },
+        "break_elongation_pct": {
+          "value": 4.8,
+          "plus_minus": 1.7
+        },
+        "impact_kj_m2": {
+          "value": 6.6,
+          "plus_minus": 1.1
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu PLA Metal",
+    "id": "GFA02",
+    "polymer": "PLA",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.25,
+    "reference": {
+      "url": "https://store.bblcdn.com/c6c28a13ba294c6f9fe62755ec9188fa.pdf",
+      "sha256": "89844096f35cf7a7bf44b8ac80cfd7f191b99fbcf8b839a4fa24bcb712e3f161",
+      "version": "3.0",
+      "conditioning": "annealed and dried at 55 °C for 8 h",
+      "density_g_cm3": 1.25,
+      "hdt_1_8_mpa_c": 58,
+      "hdt_0_45_mpa_c": 62,
+      "water_25c_55rh_pct": 0.4,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 2010,
+          "plus_minus": 220
+        },
+        "tensile_strength_mpa": {
+          "value": 34,
+          "plus_minus": 4
+        },
+        "flexural_modulus_mpa": {
+          "value": 2290,
+          "plus_minus": 210
+        },
+        "flexural_strength_mpa": {
+          "value": 66,
+          "plus_minus": 3
+        },
+        "break_elongation_pct": {
+          "value": 14.7,
+          "plus_minus": 1.5
+        },
+        "impact_kj_m2": {
+          "value": 58.9,
+          "plus_minus": 3.4
+        },
+        "notched_impact_kj_m2": {
+          "value": 22.3,
+          "plus_minus": 0.9
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 1710,
+          "plus_minus": 150
+        },
+        "tensile_strength_mpa": {
+          "value": 31,
+          "plus_minus": 3
+        },
+        "flexural_modulus_mpa": {
+          "value": 2150,
+          "plus_minus": 180
+        },
+        "flexural_strength_mpa": {
+          "value": 51,
+          "plus_minus": 5
+        },
+        "break_elongation_pct": {
+          "value": 4.5,
+          "plus_minus": 1.3
+        },
+        "impact_kj_m2": {
+          "value": 16.8,
+          "plus_minus": 1.2
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu PLA Palette",
+    "id": "GFA20",
+    "polymer": "PLA",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.2,
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.26,
+    "reference": {
+      "url": "https://store.bblcdn.com/s7/default/151751b0ed7c4b4e963b2b30fbf6e698/TDS.pdf",
+      "sha256": "0660e08a6c907a584c8261043b43eab219904d450ff8ae8fb0471a0cc6732bdc",
+      "version": "1.0",
+      "conditioning": "Yellow, filament baked 60 °C for 8 h. Post-print conditioning unspecified.",
+      "hdt_1_8_mpa_c": 56,
+      "hdt_0_45_mpa_c": 58,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 2920,
+          "plus_minus": 180
+        },
+        "tensile_strength_mpa": {
+          "value": 47,
+          "plus_minus": 1.5
+        },
+        "flexural_modulus_mpa": {
+          "value": 3043,
+          "plus_minus": 30
+        },
+        "flexural_strength_mpa": {
+          "value": 73,
+          "plus_minus": 3
+        },
+        "break_elongation_pct": {
+          "value": 11.0,
+          "plus_minus": 0.5
+        },
+        "impact_kj_m2": {
+          "value": 18.3,
+          "plus_minus": 3
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 2570,
+          "plus_minus": 160
+        },
+        "tensile_strength_mpa": {
+          "value": 24,
+          "plus_minus": 1.5
+        },
+        "flexural_modulus_mpa": {
+          "value": 2636,
+          "plus_minus": 30
+        },
+        "flexural_strength_mpa": {
+          "value": 51,
+          "plus_minus": 3
+        },
+        "break_elongation_pct": {
+          "value": 6.8,
+          "plus_minus": 1.8
+        },
+        "impact_kj_m2": {
+          "value": 10.2,
+          "plus_minus": 1.5
+        }
+      },
+      "caution": "No ISO 1183 density in this sheet. Profile density is only for planning."
+    }
+  },
+  {
+    "grade": "Bambu PLA Pure",
+    "id": "GFA19",
+    "polymer": "PLA",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.2,
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.24,
+    "reference": {
+      "url": "https://store.bblcdn.com/s7/default/27097dd1552447c9819dd18da9489cc3/PLA_PURE_TDS_26-11-4.pdf",
+      "sha256": "3fefd4f97bc568c68ba9959985e4ed02e51d3f47bc6bf21324cf015b77a8e666",
+      "version": "1.0",
+      "conditioning": "Filament baked 50 °C for 8 h. Post-print conditioning unspecified.",
+      "density_g_cm3": 1.24,
+      "hdt_1_8_mpa_c": 56,
+      "hdt_0_45_mpa_c": 60,
+      "water_25c_55rh_pct": 0.28,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 2481,
+          "plus_minus": 20
+        },
+        "tensile_strength_mpa": {
+          "value": 51.5,
+          "plus_minus": 2
+        },
+        "flexural_modulus_mpa": {
+          "value": 2880,
+          "plus_minus": 100
+        },
+        "flexural_strength_mpa": {
+          "value": 75,
+          "plus_minus": 2
+        },
+        "break_elongation_pct": {
+          "value": 5.6,
+          "plus_minus": 1.0
+        },
+        "impact_kj_m2": {
+          "value": 20.6,
+          "plus_minus": 0.7
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 2196,
+          "plus_minus": 25
+        },
+        "tensile_strength_mpa": {
+          "value": 30.0,
+          "plus_minus": 3
+        },
+        "flexural_modulus_mpa": {
+          "value": 2599,
+          "plus_minus": 71
+        },
+        "flexural_strength_mpa": {
+          "value": 55,
+          "plus_minus": 5
+        },
+        "break_elongation_pct": {
+          "value": 2.8,
+          "plus_minus": 0.5
+        },
+        "impact_kj_m2": {
+          "value": 10.0,
+          "plus_minus": 0.7
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu PLA Silk",
+    "id": "GFA05",
+    "polymer": "PLA",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.2,
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.32,
+    "reference": {
+      "url": "https://store.bblcdn.com/295ef97080284984bc5222d90974339f.pdf",
+      "sha256": "12f113ec91d367ae9bd11f15209649a732efb700e2d229c81610899d97d2b92b",
+      "version": "3.0",
+      "conditioning": "annealed and dried at 55 °C for 8 h",
+      "density_g_cm3": 1.32,
+      "hdt_1_8_mpa_c": 50,
+      "hdt_0_45_mpa_c": 53,
+      "water_25c_55rh_pct": 0.52,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 1830,
+          "plus_minus": 210
+        },
+        "tensile_strength_mpa": {
+          "value": 27,
+          "plus_minus": 4
+        },
+        "flexural_modulus_mpa": {
+          "value": 2370,
+          "plus_minus": 150
+        },
+        "flexural_strength_mpa": {
+          "value": 66,
+          "plus_minus": 4
+        },
+        "break_elongation_pct": {
+          "value": 3.5,
+          "plus_minus": 0.6
+        },
+        "impact_kj_m2": {
+          "value": 24.5,
+          "plus_minus": 1.7
+        },
+        "notched_impact_kj_m2": {
+          "value": 8.2,
+          "plus_minus": 0.5
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 1250,
+          "plus_minus": 140
+        },
+        "tensile_strength_mpa": {
+          "value": 18,
+          "plus_minus": 4
+        },
+        "flexural_modulus_mpa": {
+          "value": 1840,
+          "plus_minus": 160
+        },
+        "flexural_strength_mpa": {
+          "value": 21,
+          "plus_minus": 5
+        },
+        "break_elongation_pct": {
+          "value": 1.7,
+          "plus_minus": 0.2
+        },
+        "impact_kj_m2": {
+          "value": 4.6,
+          "plus_minus": 1.1
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu PLA Silk+",
+    "id": "GFA06",
+    "polymer": "PLA",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.2,
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.27,
+    "reference": {
+      "url": "https://store.bblcdn.com/s7/default/3d4344cb7ecc4daf98a0d53c2fdb39b4/Bambu_PLA_Silk__Technical_Data_Sheet.pdf",
+      "sha256": "336eab9b2bd1b8e1768880cc82b44da4ab16f8de4ccc434d9d47b2beebb22ea6",
+      "version": "1.0",
+      "conditioning": "annealed and dried at 55 °C for 8 h",
+      "density_g_cm3": 1.27,
+      "hdt_1_8_mpa_c": 56,
+      "hdt_0_45_mpa_c": 60,
+      "water_25c_55rh_pct": 0.4,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 2130,
+          "plus_minus": 210
+        },
+        "tensile_strength_mpa": {
+          "value": 33,
+          "plus_minus": 4
+        },
+        "flexural_modulus_mpa": {
+          "value": 2460,
+          "plus_minus": 150
+        },
+        "flexural_strength_mpa": {
+          "value": 75,
+          "plus_minus": 4
+        },
+        "break_elongation_pct": {
+          "value": 2.8,
+          "plus_minus": 0.6
+        },
+        "impact_kj_m2": {
+          "value": 18.5,
+          "plus_minus": 1.6
+        },
+        "notched_impact_kj_m2": {
+          "value": 10.3,
+          "plus_minus": 0.5
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 1850,
+          "plus_minus": 140
+        },
+        "tensile_strength_mpa": {
+          "value": 25,
+          "plus_minus": 4
+        },
+        "flexural_modulus_mpa": {
+          "value": 2150,
+          "plus_minus": 160
+        },
+        "flexural_strength_mpa": {
+          "value": 30,
+          "plus_minus": 5
+        },
+        "break_elongation_pct": {
+          "value": 1.5,
+          "plus_minus": 0.2
+        },
+        "impact_kj_m2": {
+          "value": 8.5,
+          "plus_minus": 1.1
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu PLA Sparkle",
+    "id": "GFA08",
+    "polymer": "PLA",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.26,
+    "reference": {
+      "url": "https://store.bblcdn.com/169532c9ce4d4610a9e85d92c0222bb9.pdf",
+      "sha256": "aff0134b09ee327c60a7b5a0966aad140cbaa4373952abb7a633e5f7aacd6550",
+      "version": "1.0",
+      "conditioning": "annealed and dried at 55 °C for 8 h",
+      "density_g_cm3": 1.26,
+      "hdt_1_8_mpa_c": 53,
+      "hdt_0_45_mpa_c": 55,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 1940,
+          "plus_minus": 230
+        },
+        "tensile_strength_mpa": {
+          "value": 39,
+          "plus_minus": 3
+        },
+        "flexural_modulus_mpa": {
+          "value": 2350,
+          "plus_minus": 140
+        },
+        "flexural_strength_mpa": {
+          "value": 75,
+          "plus_minus": 4
+        },
+        "break_elongation_pct": {
+          "value": 11.7,
+          "plus_minus": 0.7
+        },
+        "impact_kj_m2": {
+          "value": 66.5,
+          "plus_minus": 3.6
+        },
+        "notched_impact_kj_m2": {
+          "value": 23.2,
+          "plus_minus": 2.4
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 1660,
+          "plus_minus": 210
+        },
+        "tensile_strength_mpa": {
+          "value": 32,
+          "plus_minus": 2
+        },
+        "flexural_strength_mpa": {
+          "value": 51,
+          "plus_minus": 2
+        },
+        "break_elongation_pct": {
+          "value": 6.8,
+          "plus_minus": 0.6
+        },
+        "impact_kj_m2": {
+          "value": 10.3,
+          "plus_minus": 0.7
+        }
+      },
+      "caution": "Z bending modulus row lacks units. Value withheld.",
+      "water_25c_55rh_pct": 0.44
+    }
+  },
+  {
+    "grade": "Bambu PLA Tough+",
+    "id": "GFA10",
+    "polymer": "PLA",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.2,
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.21,
+    "reference": {
+      "url": "https://store.bblcdn.com/s7/default/80a85371db2e40bda97069d283fed76c/BambuPLA_Tough_TechnicalData_Sheet_(2).pdf",
+      "sha256": "73fc789bc00aee976c7d70890bada6103fc8fadcbae50cd955872549c7603f61",
+      "version": "3.0",
+      "conditioning": "annealed and dried at 50 °C for 8 h",
+      "caution": "Impact varies by color. Ambiguous Z impact row withheld.",
+      "density_g_cm3": 1.21,
+      "hdt_1_8_mpa_c": 58,
+      "hdt_0_45_mpa_c": 61,
+      "water_25c_55rh_pct": 0.27,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 1860,
+          "plus_minus": 70
+        },
+        "tensile_strength_mpa": {
+          "value": 34.9,
+          "plus_minus": 1
+        },
+        "flexural_modulus_mpa": {
+          "value": 2140,
+          "plus_minus": 80
+        },
+        "flexural_strength_mpa": {
+          "value": 65,
+          "plus_minus": 1
+        },
+        "break_elongation_pct": {
+          "value": 9.4,
+          "plus_minus": 2.3
+        },
+        "impact_kj_m2": {
+          "value": 80.6,
+          "plus_minus": 9.5
+        },
+        "notched_impact_kj_m2": {
+          "value": 72.3,
+          "plus_minus": 6.1
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 1920,
+          "plus_minus": 20
+        },
+        "tensile_strength_mpa": {
+          "value": 20.9,
+          "plus_minus": 1
+        },
+        "flexural_modulus_mpa": {
+          "value": 2066,
+          "plus_minus": 100
+        },
+        "flexural_strength_mpa": {
+          "value": 54,
+          "plus_minus": 4
+        },
+        "break_elongation_pct": {
+          "value": 9.3,
+          "plus_minus": 3
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu PLA Translucent",
+    "id": "GFA17",
+    "polymer": "PLA",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.2,
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.22,
+    "reference": {
+      "url": "https://store.bblcdn.com/s7/default/729a8bf233e9474db25c8d5be1e64a00/Bambu_PLA_Translucent_Technical_Data_Sheet.pdf",
+      "sha256": "9a0d6356bb2c0839e1586c256e8b38b2f69dd60b86ae044607af19a72e3e379b",
+      "version": "3.0",
+      "conditioning": "annealed and dried at 50 °C for 8 h",
+      "density_g_cm3": 1.22,
+      "hdt_1_8_mpa_c": 55,
+      "hdt_0_45_mpa_c": 60,
+      "water_25c_55rh_pct": 0.34,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 2880,
+          "plus_minus": 190
+        },
+        "tensile_strength_mpa": {
+          "value": 55.4,
+          "plus_minus": 5
+        },
+        "flexural_modulus_mpa": {
+          "value": 3000,
+          "plus_minus": 120
+        },
+        "flexural_strength_mpa": {
+          "value": 85,
+          "plus_minus": 3
+        },
+        "break_elongation_pct": {
+          "value": 11,
+          "plus_minus": 3.1
+        },
+        "impact_kj_m2": {
+          "value": 18.5,
+          "plus_minus": 3.7
+        },
+        "notched_impact_kj_m2": {
+          "value": 6.7,
+          "plus_minus": 2.2
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 2550,
+          "plus_minus": 150
+        },
+        "tensile_strength_mpa": {
+          "value": 28.9,
+          "plus_minus": 4
+        },
+        "flexural_modulus_mpa": {
+          "value": 2650,
+          "plus_minus": 140
+        },
+        "flexural_strength_mpa": {
+          "value": 42,
+          "plus_minus": 4
+        },
+        "break_elongation_pct": {
+          "value": 9.6,
+          "plus_minus": 1.7
+        },
+        "impact_kj_m2": {
+          "value": 8.5,
+          "plus_minus": 1.2
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu PLA Wood",
+    "id": "GFA16",
+    "polymer": "PLA",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.21,
+    "reference": {
+      "url": "https://store.bblcdn.com/s4/default/6fda0ae88e5a4e66bb5d58f2968eee42/Bambus_PLA_Wood_Technical_Data_Sheet.pdf",
+      "sha256": "0d4a7db697bb84866f7852860a81035d5329a645008844ba0f39a03d80bddf52",
+      "version": "1.0",
+      "conditioning": "annealed and dried at 55 °C for 8 h",
+      "density_g_cm3": 1.21,
+      "hdt_1_8_mpa_c": 57,
+      "hdt_0_45_mpa_c": 60,
+      "water_25c_55rh_pct": 1.25,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 2360,
+          "plus_minus": 190
+        },
+        "tensile_strength_mpa": {
+          "value": 26,
+          "plus_minus": 5
+        },
+        "flexural_modulus_mpa": {
+          "value": 2780,
+          "plus_minus": 120
+        },
+        "flexural_strength_mpa": {
+          "value": 55,
+          "plus_minus": 4
+        },
+        "break_elongation_pct": {
+          "value": 15.3,
+          "plus_minus": 3.1
+        },
+        "impact_kj_m2": {
+          "value": 15.7,
+          "plus_minus": 3.7
+        },
+        "notched_impact_kj_m2": {
+          "value": 6.3,
+          "plus_minus": 2.2
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 1770,
+          "plus_minus": 150
+        },
+        "tensile_strength_mpa": {
+          "value": 15,
+          "plus_minus": 4
+        },
+        "flexural_modulus_mpa": {
+          "value": 1975,
+          "plus_minus": 140
+        },
+        "flexural_strength_mpa": {
+          "value": 28,
+          "plus_minus": 4
+        },
+        "break_elongation_pct": {
+          "value": 4.5,
+          "plus_minus": 1.7
+        },
+        "impact_kj_m2": {
+          "value": 5.6,
+          "plus_minus": 1.2
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu PLA-CF",
+    "id": "GFA50",
+    "polymer": "PLA-CF",
+    "role": "filled",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.22,
+    "reference": {
+      "url": "https://cdn.shopify.com/s/files/1/0584/7236/6216/files/Bambu_PLA-CF_Technical_Data_Sheet_V3.pdf",
+      "sha256": "1939edfb494813529cd5324854975b0248e662af8adc11045599257f08bffae3",
+      "version": "2.0",
+      "conditioning": "annealed and dried at 55 °C for 8 h",
+      "caution": "The second impact row repeats XY. No Z impact inferred.",
+      "density_g_cm3": 1.22,
+      "hdt_1_8_mpa_c": 54,
+      "hdt_0_45_mpa_c": 55,
+      "water_25c_55rh_pct": 0.42,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 2790,
+          "plus_minus": 120
+        },
+        "tensile_strength_mpa": {
+          "value": 38,
+          "plus_minus": 4
+        },
+        "flexural_modulus_mpa": {
+          "value": 3950,
+          "plus_minus": 190
+        },
+        "flexural_strength_mpa": {
+          "value": 89,
+          "plus_minus": 4
+        },
+        "break_elongation_pct": {
+          "value": 8.4,
+          "plus_minus": 3.2
+        },
+        "impact_kj_m2": {
+          "value": 23.2,
+          "plus_minus": 3.7
+        },
+        "notched_impact_kj_m2": {
+          "value": 7.6,
+          "plus_minus": 2.6
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 2160,
+          "plus_minus": 90
+        },
+        "tensile_strength_mpa": {
+          "value": 26,
+          "plus_minus": 2
+        },
+        "flexural_modulus_mpa": {
+          "value": 2260,
+          "plus_minus": 180
+        },
+        "flexural_strength_mpa": {
+          "value": 49,
+          "plus_minus": 3
+        },
+        "break_elongation_pct": {
+          "value": 3.6,
+          "plus_minus": 0.7
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu PPA-CF",
+    "id": "GFN06",
+    "polymer": "PPA-CF",
+    "role": "filled",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.17,
+    "reference": {
+      "url": "https://store.bblcdn.com/05b0e4ca5ee14a4cb378cfa48df24f91.pdf",
+      "sha256": "bfc041b0898b8d0a183e0622143d6978cfb95df12ccf51a7515b4a0934e45951",
+      "version": "1.0",
+      "conditioning": "not annealed before testing",
+      "density_g_cm3": 1.25,
+      "hdt_1_8_mpa_c": 196,
+      "hdt_0_45_mpa_c": 227,
+      "water_25c_55rh_pct": 1.3,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 11800,
+          "plus_minus": 670
+        },
+        "tensile_strength_mpa": {
+          "value": 168,
+          "plus_minus": 4
+        },
+        "flexural_modulus_mpa": {
+          "value": 9860,
+          "plus_minus": 480
+        },
+        "flexural_strength_mpa": {
+          "value": 208,
+          "plus_minus": 6
+        },
+        "break_elongation_pct": {
+          "value": 3.2,
+          "plus_minus": 0.4
+        },
+        "impact_kj_m2": {
+          "value": 41.7,
+          "plus_minus": 2.8
+        },
+        "notched_impact_kj_m2": {
+          "value": 6.5,
+          "plus_minus": 2.3
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 4300,
+          "plus_minus": 340
+        },
+        "tensile_strength_mpa": {
+          "value": 57,
+          "plus_minus": 5
+        },
+        "flexural_modulus_mpa": {
+          "value": 3240,
+          "plus_minus": 360
+        },
+        "flexural_strength_mpa": {
+          "value": 63,
+          "plus_minus": 4
+        },
+        "break_elongation_pct": {
+          "value": 0.9,
+          "plus_minus": 0.2
+        },
+        "impact_kj_m2": {
+          "value": 4.3,
+          "plus_minus": 0.4
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu PPS-CF",
+    "id": "GFT02",
+    "polymer": "PPS-CF",
+    "role": "filled",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.26,
+    "reference": {
+      "url": "https://store.bblcdn.com/26f4f40359484040a8660c9150a90fc0.pdf",
+      "sha256": "d0246a1d2acd61802385e8f9d8a1e3a3e6db5b426337f6c56993402d4c2f2cd0",
+      "version": "1.0",
+      "conditioning": "not annealed before testing",
+      "density_g_cm3": 1.26,
+      "hdt_1_8_mpa_c": 235,
+      "hdt_0_45_mpa_c": 264,
+      "water_25c_55rh_pct": 0.05,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 8230,
+          "plus_minus": 270
+        },
+        "tensile_strength_mpa": {
+          "value": 87,
+          "plus_minus": 5
+        },
+        "flexural_modulus_mpa": {
+          "value": 7160,
+          "plus_minus": 280
+        },
+        "flexural_strength_mpa": {
+          "value": 142,
+          "plus_minus": 5
+        },
+        "break_elongation_pct": {
+          "value": 1.2,
+          "plus_minus": 0.4
+        },
+        "impact_kj_m2": {
+          "value": 27.8,
+          "plus_minus": 2.3
+        },
+        "notched_impact_kj_m2": {
+          "value": 6.2,
+          "plus_minus": 1.6
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 2850,
+          "plus_minus": 160
+        },
+        "tensile_strength_mpa": {
+          "value": 24,
+          "plus_minus": 3
+        },
+        "flexural_modulus_mpa": {
+          "value": 2460,
+          "plus_minus": 190
+        },
+        "flexural_strength_mpa": {
+          "value": 36,
+          "plus_minus": 4
+        },
+        "break_elongation_pct": {
+          "value": 0.7,
+          "plus_minus": 0.3
+        },
+        "impact_kj_m2": {
+          "value": 2.8,
+          "plus_minus": 0.4
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu PVA",
+    "id": "GFS04",
+    "polymer": "PVA",
+    "role": "support",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.27,
+    "reference": {
+      "url": "https://store.bblcdn.com/s7/default/868930e5a44944258586caa250cc8143/Bambu_PVA_Technical_Data_Sheet.pdf",
+      "sha256": "7ca185263fec71442794b3f34409233557bd30995613b759e810532616fe955b",
+      "version": "1.0",
+      "conditioning": "No structural specimen data.",
+      "density_g_cm3": 1.27,
+      "water_25c_55rh_pct": 6.25
+    }
+  },
+  {
+    "grade": "Bambu Support For PA/PET",
+    "id": "GFS03",
+    "polymer": "PA",
+    "role": "support",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.22,
+    "reference": {
+      "url": "https://store.bblcdn.com/7e83189be1eb4a3dab8ce9b9a7b2065a.pdf",
+      "sha256": "8aa9c8a2a4572bf5e15ae2b4752254b498449e55cab8bc1628f9cf9f024994b7",
+      "version": "1.0",
+      "conditioning": "No structural specimen data.",
+      "density_g_cm3": 1.17,
+      "water_25c_55rh_pct": 1.23
+    }
+  },
+  {
+    "grade": "Bambu Support For PLA",
+    "id": "GFS02",
+    "polymer": "PLA",
+    "role": "support",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.2,
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.3,
+    "reference": {
+      "url": "https://store.bblcdn.com/s2/default/200ef29f5cd04b20ba6c2c86f0cc3ec0/Bambus_Support_for_PLA_Technical_Data_Sheet.pdf",
+      "sha256": "4e070b33f2d0ff9c6169519635e7c2d508fd0760e2379dfc5cbd525ee89bdf2d",
+      "version": "1.0",
+      "conditioning": "No structural specimen data.",
+      "density_g_cm3": 1.33,
+      "water_25c_55rh_pct": 0.43
+    }
+  },
+  {
+    "grade": "Bambu Support For PLA/PETG",
+    "id": "GFS05",
+    "polymer": "PLA",
+    "role": "support",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.2,
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.19,
+    "reference": {
+      "url": "https://cdn.shopify.com/s/files/1/0645/5876/0155/files/Bambu_Support_for_PLA_PETG_Technical_Data_Sheet.pdf",
+      "sha256": "37022b948f4947a27c1378467f8f51618b3aadca79244856622013d6ffaadd3a",
+      "version": "1.0",
+      "conditioning": "No structural specimen data.",
+      "density_g_cm3": 1.28,
+      "water_25c_55rh_pct": 1.02
+    }
+  },
+  {
+    "grade": "Bambu Support for ABS",
+    "id": "GFS06",
+    "polymer": "ABS",
+    "role": "support",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.16,
+    "reference": {
+      "url": "https://store.bblcdn.com/4ea7b59ca78c485f828115735ed35050.pdf",
+      "sha256": "35f3f69ae2f5097c2d9ef0d7a928a48dc25b478fb01d8b5cf0ac2a9d9904e655",
+      "version": "1.0",
+      "conditioning": "No structural specimen data.",
+      "density_g_cm3": 1.16,
+      "water_25c_55rh_pct": 0.14
+    }
+  },
+  {
+    "grade": "Bambu TPU 75A(2.85mm)",
+    "id": "GFU06",
+    "nominal_shore": {
+      "scale": "A",
+      "value": 75
+    },
+    "polymer": "TPU",
+    "role": "flexible",
+    "diameter_mm": 2.85,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.18,
+    "reference": {
+      "url": "https://store.bblcdn.eu/s8/default/6c98f7913de24007b54cb75052cd39b5/Bambu_TPU_75A-TDS.pdf",
+      "sha256": "0618e5272c326c401c50bd4984d1808856ad097cfa5271b5294017b8bac20ff4",
+      "version": "1.0",
+      "conditioning": "dried at 70 °C for 12 h",
+      "density_g_cm3": 1.17,
+      "water_25c_55rh_pct": 0.7,
+      "xy": {
+        "tensile_strength_mpa": {
+          "value": 11.5,
+          "plus_minus": 0.5
+        },
+        "break_elongation_pct": {
+          "greater_than": 800
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu TPU 85A",
+    "id": "GFU04",
+    "nominal_shore": {
+      "scale": "A",
+      "value": 85
+    },
+    "polymer": "TPU",
+    "role": "flexible",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.18,
+    "reference": {
+      "url": "https://cdn.shopify.com/s/files/1/0645/5876/0155/files/Bambu_TPU_85A_Technical_Data_Sheet_a7233668-497b-487f-af8a-3adb49fafaa1.pdf",
+      "sha256": "70f480e450f416c4df7a0a0445c4fb356da782382c4308bddcb76ae4b401e4ae",
+      "version": "1.0",
+      "conditioning": "dried at 70 °C for 12 h",
+      "caution": "The 85A and 90A XY tensile moduli do not follow hardness order. Never interpolate by Shore.",
+      "density_g_cm3": 1.18,
+      "water_25c_55rh_pct": 0.67,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 6.8,
+          "plus_minus": 0.7
+        },
+        "tensile_strength_mpa": {
+          "value": 12.0,
+          "plus_minus": 0.8
+        },
+        "break_elongation_pct": {
+          "greater_than": 700
+        },
+        "impact_kj_m2": {
+          "value": 124.3
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 5.2,
+          "plus_minus": 0.6
+        },
+        "tensile_strength_mpa": {
+          "value": 10.5,
+          "plus_minus": 0.6
+        },
+        "break_elongation_pct": {
+          "greater_than": 350
+        },
+        "impact_kj_m2": {
+          "value": 88.5
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu TPU 90A",
+    "id": "GFU03",
+    "nominal_shore": {
+      "scale": "A",
+      "value": 90
+    },
+    "polymer": "TPU",
+    "role": "flexible",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.24,
+    "reference": {
+      "url": "https://cdn.shopify.com/s/files/1/0645/5876/0155/files/Bambu_TPU_90A_Technical_Data_Sheet_582bf8f6-1f0a-474c-aeda-9e72af3689dc.pdf",
+      "sha256": "1bd702da7bb1dd6c8b56816d2469f29f5c3d9943524b7d84b779b064203effb0",
+      "version": "1.0",
+      "conditioning": "dried at 70 °C for 12 h",
+      "caution": "The 85A and 90A XY tensile moduli do not follow hardness order. Never interpolate by Shore.",
+      "density_g_cm3": 1.24,
+      "water_25c_55rh_pct": 0.61,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 5.3,
+          "plus_minus": 0.7
+        },
+        "tensile_strength_mpa": {
+          "value": 12.5,
+          "plus_minus": 0.8
+        },
+        "break_elongation_pct": {
+          "greater_than": 650
+        },
+        "impact_kj_m2": {
+          "value": 124.2
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 4.4,
+          "plus_minus": 0.6
+        },
+        "tensile_strength_mpa": {
+          "value": 10.1,
+          "plus_minus": 0.6
+        },
+        "break_elongation_pct": {
+          "greater_than": 350
+        },
+        "impact_kj_m2": {
+          "value": 87.3
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu TPU 95A HF",
+    "id": "GFU00",
+    "nominal_shore": {
+      "scale": "A",
+      "value": 95
+    },
+    "polymer": "TPU",
+    "role": "flexible",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.22,
+    "reference": {
+      "url": "https://store.bblcdn.com/s6/default/a6ca55f14aa54ddb92679d06df4700ae/Bambu_TPU_95A_HF_Technical_Data_Sheet.pdf",
+      "sha256": "6cd9e6f498a215b99ccaa296dad8711cbfa19e45987ac4ae489704fa771bc3b2",
+      "version": "3.0",
+      "conditioning": "annealed and dried at 70 °C for 12 h",
+      "density_g_cm3": 1.22,
+      "water_25c_55rh_pct": 1.08,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 9.8,
+          "plus_minus": 0.7
+        },
+        "tensile_strength_mpa": {
+          "value": 27.3,
+          "plus_minus": 0.8
+        },
+        "break_elongation_pct": {
+          "greater_than": 650
+        },
+        "impact_kj_m2": {
+          "value": 123.2
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 7.4,
+          "plus_minus": 0.6
+        },
+        "tensile_strength_mpa": {
+          "value": 22.3,
+          "plus_minus": 0.6
+        },
+        "break_elongation_pct": {
+          "greater_than": 480
+        },
+        "impact_kj_m2": {
+          "value": 86.3
+        }
+      }
+    }
+  },
+  {
+    "grade": "Bambu TPU for AMS",
+    "id": "GFU02",
+    "nominal_shore": {
+      "scale": "D",
+      "value": 68
+    },
+    "polymer": "TPU-AMS",
+    "role": "flexible",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.26,
+    "reference": {
+      "url": "https://store.bblcdn.com/s6/default/eb5be21c22dd404094cff677bc0b0817/Bambu_TPU_for_AMS_Technical_Data_Sheet.pdf",
+      "sha256": "587ca053a17fdeb1b40d5e639b178c5d980f4c440789d8c2842d67057a0b9b8c",
+      "version": "1.0",
+      "conditioning": "annealed and dried at 70 °C for 12 h",
+      "caution": "68D. Confirm the unusually precise tensile modulus with a printed coupon.",
+      "density_g_cm3": 1.26,
+      "water_25c_55rh_pct": 1.2,
+      "xy": {
+        "tensile_modulus_mpa": {
+          "value": 1190,
+          "plus_minus": 0.4
+        },
+        "tensile_strength_mpa": {
+          "value": 22.4,
+          "plus_minus": 0.6
+        },
+        "break_elongation_pct": {
+          "greater_than": 650
+        },
+        "impact_kj_m2": {
+          "value": 124.3
+        }
+      },
+      "z": {
+        "tensile_modulus_mpa": {
+          "value": 600,
+          "plus_minus": 0.5
+        },
+        "tensile_strength_mpa": {
+          "value": 11.2,
+          "plus_minus": 0.5
+        },
+        "break_elongation_pct": {
+          "value": 31
+        },
+        "impact_kj_m2": {
+          "value": 9.6,
+          "plus_minus": 0.3
+        }
+      }
+    }
+  },
+  {
+    "grade": "Generic ABS",
+    "id": "GFB99",
+    "polymer": "ABS",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.2,
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.04
+  },
+  {
+    "grade": "Generic ASA",
+    "id": "GFB98",
+    "polymer": "ASA",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.2,
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.04
+  },
+  {
+    "grade": "Generic BVOH",
+    "id": "GFS97",
+    "polymer": "BVOH",
+    "role": "support",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.13
+  },
+  {
+    "grade": "Generic EVA",
+    "id": "GFR99",
+    "polymer": "EVA",
+    "role": "flexible",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 0.94
+  },
+  {
+    "grade": "Generic HIPS",
+    "id": "GFS98",
+    "polymer": "HIPS",
+    "role": "support",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.2,
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.06
+  },
+  {
+    "grade": "Generic PA",
+    "id": "GFN99",
+    "polymer": "PA",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.04
+  },
+  {
+    "grade": "Generic PA-CF",
+    "id": "GFN98",
+    "polymer": "PA-CF",
+    "role": "filled",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.12
+  },
+  {
+    "grade": "Generic PC",
+    "id": "GFC99",
+    "polymer": "PC",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.2,
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.2
+  },
+  {
+    "grade": "Generic PCTG",
+    "id": "GFG97",
+    "polymer": "PCTG",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.29
+  },
+  {
+    "grade": "Generic PE",
+    "id": "GFP99",
+    "polymer": "PE",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 0.95
+  },
+  {
+    "grade": "Generic PE-CF",
+    "id": "GFP98",
+    "polymer": "PE-CF",
+    "role": "filled",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.05
+  },
+  {
+    "grade": "Generic PETG",
+    "id": "GFG99",
+    "polymer": "PETG",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.2,
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.27
+  },
+  {
+    "grade": "Generic PETG HF",
+    "id": "GFG96",
+    "polymer": "PETG",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.2,
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.28
+  },
+  {
+    "grade": "Generic PETG-CF",
+    "id": "GFG98",
+    "polymer": "PETG-CF",
+    "role": "filled",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.25
+  },
+  {
+    "grade": "Generic PHA",
+    "id": "GFR98",
+    "polymer": "PHA",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.24
+  },
+  {
+    "grade": "Generic PLA",
+    "id": "GFL99",
+    "polymer": "PLA",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.2,
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.24
+  },
+  {
+    "grade": "Generic PLA High Speed",
+    "id": "GFL95",
+    "polymer": "PLA",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.2,
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.24
+  },
+  {
+    "grade": "Generic PLA Silk",
+    "id": "GFL96",
+    "polymer": "PLA",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.24
+  },
+  {
+    "grade": "Generic PLA-CF",
+    "id": "GFL98",
+    "polymer": "PLA-CF",
+    "role": "filled",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.24
+  },
+  {
+    "grade": "Generic PP",
+    "id": "GFP97",
+    "polymer": "PP",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 0.93
+  },
+  {
+    "grade": "Generic PP-CF",
+    "id": "GFP96",
+    "polymer": "PP-CF",
+    "role": "filled",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.01
+  },
+  {
+    "grade": "Generic PP-GF",
+    "id": "GFP95",
+    "polymer": "PP-GF",
+    "role": "filled",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.05
+  },
+  {
+    "grade": "Generic PPA-CF",
+    "id": "GFN97",
+    "polymer": "PPA-CF",
+    "role": "filled",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.17
+  },
+  {
+    "grade": "Generic PPA-GF",
+    "id": "GFN96",
+    "polymer": "PPA-GF",
+    "role": "filled",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.17
+  },
+  {
+    "grade": "Generic PPS",
+    "id": "GFT97",
+    "polymer": "PPS",
+    "role": "standard",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.36
+  },
+  {
+    "grade": "Generic PPS-CF",
+    "id": "GFT98",
+    "polymer": "PPS-CF",
+    "role": "filled",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.26
+  },
+  {
+    "grade": "Generic PVA",
+    "id": "GFS99",
+    "polymer": "PVA",
+    "role": "support",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.24
+  },
+  {
+    "grade": "Generic TPU",
+    "id": "GFU99",
+    "polymer": "TPU",
+    "role": "flexible",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.24
+  },
+  {
+    "grade": "Generic TPU for AMS",
+    "id": "GFU98",
+    "polymer": "TPU-AMS",
+    "role": "flexible",
+    "diameter_mm": 1.75,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.26
+  },
+  {
+    "grade": "Generic TPU(2.85mm)",
+    "id": "GFU97",
+    "polymer": "TPU",
+    "role": "flexible",
+    "diameter_mm": 2.85,
+    "nozzles_mm": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "profile_density_g_cm3": 1.18
+  }
+]

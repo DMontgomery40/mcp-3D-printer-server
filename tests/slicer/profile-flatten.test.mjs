@@ -445,6 +445,7 @@ test("nozzleVolumeType override produces matching-length array", async () => {
     instantiation: "true",
     nozzle_diameter: ["0.4", "0.4"],
     extruder_type: ["Direct Drive", "Direct Drive"],
+    extruder_variant_list: ["Direct Drive Standard,Direct Drive High Flow", "Direct Drive Standard,Direct Drive High Flow"],
     default_nozzle_volume_type: ["Standard", "Standard"],
     printer_model: "Bambu Lab TESTDUAL",
   });

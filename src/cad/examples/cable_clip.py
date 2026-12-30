@@ -3,8 +3,8 @@ Use for: holding one cable, cord or charger lead on a desk, wall or bedside; any
 Pattern: sweep a rounded (slot) section along an arc for the C ring + loft the pad up into it, fillet the lip tips
 Modelled on: 3M Command Clear Round Cord Clips 17017CLR (https://argo.webstaurantstore.com/3m-command-8482-7100027385-clear-round-cord-clips-pack/39917017CLRES.html)
 Published sizes used: 13/16 in (20.6 mm) = clip width, 1/2 in (12.7 mm) = clip depth (retailer, URL above); cable diameter, mouth and wall are design choices
-Concept: A stick-on clip that parks one charging cable at the desk edge. The cable is pushed down through a mouth narrower than itself; the two lips of the C ring spring apart and close over it, so it slides lengthways but cannot lift out. The pull of the cable goes round the ring, down the lofted neck and spreads over the whole pad, which is flat for a foam tape square. Prints as modelled, pad on the bed, no supports (the channel is a 5.6 mm bridge-free arch). The lips are 4 lines wide and the ring is one continuous sweep, so the perimeters run round the C; the flex still crosses layers at the ring's sides, so print PETG (or PLA for light cables) and do not shrink the mouth below about 70% of the cable.
-What makes this good: one swept ring with fully rounded lips and a neck that flows into the pad, so it reads as a moulded clip rather than a bracket.
+Concept: A C-shaped cable guide on a flat pad for adhesive. The mouth dimension is the minimum opening after rounding both tips. A rigid 5 mm lead passing through the default 4.6 mm opening would need at least 0.2 mm outward travel per lip under symmetric insertion. Clearance in the channel does not establish sliding resistance, retention, reversible strain or tape capacity. Printing pad-down puts opening stress across Z-layer lines near the lip root; inspect the lip toolpaths and test the opening on a short gauge (or orient flat on a flush side if repeated flex life matters).
+What makes this good: The lip radius is included in the opening calculation. The rounded section follows the bend and the neck joins it to a broad pad.
 """
 from math import asin, degrees
 
@@ -12,11 +12,11 @@ from build123d import *
 
 P = {
     "cable_d": 5.0,      # cable it holds (design choice: a thick USB-C or power lead)
-    "channel_clear": 0.6,  # channel is this much bigger than the cable so it slides
-    "mouth": 3.6,        # gap between the lips; the cable squeezes through (72% of cable_d)
-    "lip_t": 1.68,       # ring wall = 4 x 0.42 mm lines, thin enough to spring
-    "ring_w": 8.0,       # ring length along the cable; wide so the jacket is not creased
-    "tip_r": 0.7,        # rounding of the lip tips (finger and cable lead-in)
+    "channel_clear": 0.6,  # diametral allowance in the channel
+    "mouth": 4.6,        # finished gap after rounding the tips
+    "lip_t": 1.26,       # nominally three 0.42 mm lines
+    "ring_w": 8.0,       # ring length along the cable
+    "tip_r": 0.54,        # rounding of the lip tips (finger and cable lead-in)
     "pad_l": 20.6,       # pad length across the cable (published clip width)
     "pad_w": 12.7,       # pad width along the cable (published clip depth)
     "pad_t": 1.2,        # pad edge thickness
@@ -32,7 +32,17 @@ def build():
     zc = P["seat_h"] + r_in  # channel centre height
 
     # C ring: one sweep round the cable axis (Y), open at the top by the mouth angle
-    half_mouth = degrees(asin(P["mouth"] / 2 / r_in))
+    mouth, fillet_r = P["mouth"], P["tip_r"]
+    if not 0 < mouth < P["cable_d"] or P["channel_clear"] <= 0:
+        raise ValueError("Leave a narrower mouth than the cable and positive clearance in the channel.")
+    if not 0 < 2 * fillet_r < P["lip_t"] < P["ring_w"]:
+        raise ValueError("The two tip fillets must fit inside the lip section.")
+    # Each inner fillet centre is at radius r_in + fillet_r, offset by
+    # fillet_r from the radial end face. Its nearest point sits at mouth/2.
+    centre_r = r_in + fillet_r
+    half_mouth = degrees(asin((mouth / 2 + fillet_r) / centre_r) - asin(fillet_r / centre_r))
+    travel = (P["cable_d"] - mouth) / 2
+    print(f"Minimum lip travel for centred rigid insertion: {travel:.3g} mm per side. Recovery and grip unverified.")
     arc = Plane.XZ * CenterArc((0, zc), r_mid, 90 + half_mouth, 360 - 2 * half_mouth)
     section = Plane(arc @ 0, x_dir=(0, 1, 0), z_dir=arc % 0) * SlotOverall(P["ring_w"], P["lip_t"])
     ring = sweep(section, path=arc)
@@ -40,9 +50,10 @@ def build():
     tips = ring.faces().filter_by(GeomType.PLANE).edges()
     ring = fillet(tips, P["tip_r"])
 
-    # pad + neck: loft from the tape footprint up round the lower third of the ring, so the
-    # cable's pull spreads into the whole pad and only the upper lips are free to spring
+    # The upper lips are free above the loft. The real bond stress will depend on the tape and desk.
     neck_top = zc - r_in * P["cradle"]
+    if not 0 < P["cradle"] < 1 or not 0 < P["pad_t"] < neck_top - 0.8:
+        raise ValueError("End the neck below the channel centre and above the pad transition.")
     neck_l = 2 * (r_out**2 - (zc - neck_top) ** 2) ** 0.5  # chord of the ring at that height
     base = loft([
         Plane.XY * RectangleRounded(P["pad_l"], P["pad_w"], P["pad_corner_r"]),
@@ -50,7 +61,6 @@ def build():
         Plane.XY.offset(P["pad_t"] + 0.8) * RectangleRounded(neck_l + 3, P["ring_w"], 2.5),
         Plane.XY.offset(neck_top) * RectangleRounded(neck_l, P["ring_w"] - 1.5, 2.0),
     ])
-    # clear the channel out of the neck; cutting at mid-wall hides the cut inside the ring,
-    # so the cable only ever touches the smooth swept surface
-    base -= Pos(0, 0, zc) * Rot(90, 0, 0) * Cylinder(r_mid, P["pad_w"])
+    # Cut into the ring wall to clear the channel through the full neck.
+    base -= Pos(0, 0, zc) * Rot(90, 0, 0) * Cylinder(r_mid, 2 * max(P["pad_w"], P["ring_w"]))
     return base + ring

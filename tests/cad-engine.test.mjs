@@ -363,7 +363,9 @@ test("looking and fit checks never install anything: they say which call does", 
   const { root, calls, engine } = await freshEngine(t);
   const model = path.join(root, "a.stl");
   await fs.writeFile(model, "x");
-  for (const call of [engine.view({ model }), engine.checkFit({ model, reference: model })])
+  // Start each operation with its rejection handler attached. A missing
+  // engine can reject the second call while the first still waits on I/O.
+  for (const call of [() => engine.view({ model }), () => engine.checkFit({ model, reference: model })])
     await assert.rejects(call, (e) => e.code === "cad-not-ready" && /cad_setup with install: true/.test(e.message));
   assert.equal((await engine.ensureReady()).ready, false);
   assert.equal(calls.length, 0);
@@ -978,6 +980,17 @@ test("final is recorded only when the engine finds the design ready; the designe
   assert.equal(ready.final_refused, undefined);
   verdict = {};                                  // mesh mode and 3MF projects carry no verdict: today's path
   assert.equal((await run("mesh")).final, true);
+  for (const purpose of [{ready:false}, {requirements:[{status:"fail"}]}, {requirements:[{status:"not_modelled"}]}]) {
+    verdict={ready:true,purpose};
+    assert.equal((await run("incomplete")).final,false);
+  }
+  for (const ready of [undefined, true]) {
+    verdict = { valid: false, ready, checks: { watertight: false } };
+    const bad = await run(ready ? "contradiction" : "open");
+    assert.equal(bad.final, false);
+    assert.match(bad.final_refused.join(" "), /watertight/);
+    assert.equal(JSON.parse(await fs.readFile(bad.result_manifest, "utf8")).final, false);
+  }
 });
 
 test("every receipt says whether the run is the design or a check, and every valid run that is not final says why (scan-to-make #790)", async (t) => {

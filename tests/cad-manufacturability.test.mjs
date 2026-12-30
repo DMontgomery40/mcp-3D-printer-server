@@ -202,3 +202,28 @@ print(json.dumps(manufacturability.check_manufacturability(geometry.manifold(m),
   assert.ok(res.regions[0].max_free_edge_mm >= 29 && res.regions[0].max_free_edge_mm <= 32);
   assert.equal(res.issues.length, 1);
 });
+
+test("a post under one percent of a roof or a nearby body centre cannot clear the whole unsupported region", runtime,()=>{
+  const res=runPython(`
+import json,sys
+sys.path.insert(0,${JSON.stringify(cadDir)})
+import geometry, manufacturability, trimesh
+from build123d import Box, Compound, Pos
+def check(w,foreign=False):
+ parts=[(w,w,10),(40,40,2)]
+ heights=[5,11.4]
+ bodies=Compound(children=[Pos(0,0,h)*Box(*p) for p,h in zip(parts,heights)])
+ assembly=geometry.bodies(bodies,{})
+ mesh=trimesh.util.concatenate([trimesh.creation.box(p).apply_translation([0,0,h]) for p,h in zip(parts,heights)])
+ if foreign:
+  assembly["above_bed"]=[{"at":[0,0,10.4],"starts_mm_above_bed":10.4,"solid":"elsewhere","bounds_xy_mm":[-5,-5,5,5]}]
+ return manufacturability.check_manufacturability(geometry.manifold(mesh),mesh,material="PETG",assembly=assembly)
+print(json.dumps([check(2),check(40),check(2,True)]))
+`);
+  assert.ok(res[0].issues.length);
+  assert.match(res[0].issues[0],/partial|projection|projected/i);
+  assert.equal(res[1].issues.length,0);
+  assert.ok(res[2].issues.length);
+  assert.equal(res[0].scope.min_area_mm2,25);
+  assert.match(res[0].scope.basis,/heuristic/);
+});

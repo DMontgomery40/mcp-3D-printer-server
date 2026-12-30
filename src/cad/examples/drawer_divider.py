@@ -3,7 +3,7 @@ Use for: dividing a drawer, box or shelf into compartments for cutlery, tools, s
 Pattern: one function makes a strip from its length and slot count; every strip is a flat plate with rounded corners and half-depth slots with a lead-in; the set is laid out on the plate from the drawer's inside sizes, and "pose" stands it up as the grid
 Modelled on: slotted plastic drawer divider strips, as in the 2 in high clip-and-strip sets (https://www.med-supply.net/products/divider-strip-only-2-inch)
 Published sizes used: 2 in (50.8 mm) high x 21 1/4 in long = a bought strip (retailer listing, URL above), which is cut to the drawer; these are printed to length, so the drawer's inside length, width and height are the person's measurements
-Concept: A grid that drops into a drawer and makes compartments. The long strips have slots cut down from the top edge and the cross strips have slots cut up from the bottom edge, each to half the height, so they cross flush like an egg crate and hold each other upright; the drawer's walls stop the grid sliding. Strips are 1 mm shorter than the drawer so they go in without bowing its sides. The slot is the strip thickness plus 0.3 mm: a hand push fit that still comes apart. Each strip is a plate, so it is drawn flat and extruded to its thickness, and printed lying down: the layers then run the length of the strip and it cannot split along its slots. 6 lines (2.4 mm) thick is stiff enough at 45 mm high. Measure the drawer at the bottom, where it is narrowest. PLA or PETG, no supports; a drawer longer than the bed needs each long strip in two halves butted at a cross strip.
+Concept: Interlocking flat strips for a drawer. Cross slots enter from opposing edges. Each cut extends 0.3 mm past half-height for 0.6 mm total depth relief. The default width provides 0.3 mm total nominal clearance. Test slot fit with a printed pair, including first-layer spread. Print the strips flat so long perimeters follow their length. Slot roots still concentrate stress. Measure the narrowest usable drawer dimensions and check that the whole layout fits the plate.
 What makes this good: it is sized from the three numbers a person can measure, every strip comes from one function, and the slots, not glue, do the holding.
 """
 from build123d import *
@@ -34,7 +34,7 @@ def strip(length, slots, from_top):
     inward = -1 if from_top else 1
     for i in range(slots):
         x = length * (i + 1) / (slots + 1) - length / 2
-        cut = Pos(x, edge + inward * h / 4) * Rectangle(w, h / 2 + 0.6)         # 0.3 past half way, so the laps seat fully
+        cut = Pos(x, edge + inward * h / 4) * Rectangle(w, h / 2 + 0.6)         # 0.3 mm depth relief per cut
         pts = [(x - w / 2 - P["lead_in"], edge), (x + w / 2 + P["lead_in"], edge), (x + w / 2, edge + inward * P["lead_in"] * 2),
                (x - w / 2, edge + inward * P["lead_in"] * 2)]
         plate -= cut + Polygon(*pts[::-inward], align=None)
@@ -42,7 +42,17 @@ def strip(length, slots, from_top):
 
 
 def build():
+    if P["pose"] not in ("plate", "assembled"):
+        raise ValueError("Choose plate or assembled.")
+    if any(type(P[k]) is not int or P[k] < 1 for k in ("long_strips", "cross_strips")):
+        raise ValueError("Use at least one whole strip in each direction.")
+    if min(P["fit"], P["t"], P["gap_on_plate"]) <= 0 or P["end_gap"] < 0:
+        raise ValueError("Use positive slot and plate clearance and leave room in the drawer.")
     long_l, cross_l = P["drawer_l"] - P["end_gap"], P["drawer_w"] - P["end_gap"]
+    spacing = min(long_l / (P["cross_strips"] + 1), cross_l / (P["long_strips"] + 1))
+    slot_width = P["t"] + P["fit"] + 2 * P["lead_in"]
+    if P["lead_in"] <= 0 or spacing <= max(slot_width, P["corner_r"] + slot_width / 2):
+        raise ValueError("Keep the slot flares clear of each other and of the rounded ends.")
     parts = [strip(long_l, P["cross_strips"], True) for _ in range(P["long_strips"])]
     parts += [strip(cross_l, P["long_strips"], False) for _ in range(P["cross_strips"])]
     if P["pose"] == "plate":

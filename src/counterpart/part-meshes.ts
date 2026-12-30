@@ -13,6 +13,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { inspectSafe3mfFile, type Safe3mfInspector } from "../safety/archive.js";
 import { listModelPlates } from "./model-plates.js";
+import {assemblyFile,insertFile,partMarker,partNote} from "../slicer/insert-marker.js";
 import { COUNTERPART_CONTRACT } from "./contract.js";
 
 const RE_VERTEX = /<(?:\w+:)?vertex\b([^>]*)\/?>/g;
@@ -51,6 +52,7 @@ export interface PartMeshes {
   units: "mm";
   folder: string;
   parts: PartMesh[];
+  preview_only?: string;
   skipped?: { id: string; name: string; reason: string }[];
 }
 
@@ -150,7 +152,7 @@ function parseMesh(model: ModelFile, file: string, id: string, mesh: string): Pa
 }
 
 /** An object's triangles in the build frame: its own mesh, or its components' meshes, each through its transform. */
-async function collect(read: ReturnType<typeof modelReader>, file: string, id: string, transform: number[], out: number[], budget: number, depth = 0): Promise<string | undefined> {
+async function collect(read: ReturnType<typeof modelReader>, file: string, id: string, transform: number[], out: {length:number;push(x:number,y:number,z:number):unknown}, budget: number, depth = 0): Promise<string | undefined> {
   if (depth > MAX_DEPTH) return "its components nest too deeply";
   const model = await read(file);
   if (typeof model === "string") return model;
@@ -182,11 +184,35 @@ async function collect(read: ReturnType<typeof modelReader>, file: string, id: s
   return undefined;
 }
 
+/** Mesh bounds before the build-item transform. A slicer may centre the
+ * components of a multipart object separately, leaving its origin outside
+ * the solid. Resolve each referenced object once without expanding an STL. */
+export function localObjectFrame(archive:Safe3mfInspector) {
+  const read=modelReader(archive),cache=new Map<string,{centre:number[];size:number[]}>();
+  let left=MAX_TOTAL_TRIANGLES;
+  return async (id:string)=>{
+    const cached=cache.get(id);
+    if(cached)return cached;
+    const low=[Infinity,Infinity,Infinity],high=[-Infinity,-Infinity,-Infinity];
+    const sink={length:0,push(x:number,y:number,z:number){
+      low[0]=Math.min(low[0],x);low[1]=Math.min(low[1],y);low[2]=Math.min(low[2],z);
+      high[0]=Math.max(high[0],x);high[1]=Math.max(high[1],y);high[2]=Math.max(high[2],z);
+      this.length+=3;
+    }};
+    const problem=await collect(read,ROOT,id,matrix(undefined),sink,left);
+    if(problem||!sink.length)throw new Error("Cannot locate the insert host. "+(problem??"Empty mesh."));
+    left-=sink.length/9;
+    const frame={centre:low.map((v,i)=>(high[i]+v)/2),size:low.map((v,i)=>high[i]-v)};
+    cache.set(id,frame);
+    return frame;
+  };
+}
+
 /** A binary STL of a flat triangle list, with each facet's normal. */
-function stl(values: number[]): Buffer {
+function stl(values: number[],previewOnly:boolean): Buffer {
   const count = values.length / 9;
   const buffer = Buffer.alloc(84 + count * 50);
-  buffer.write("counterpart_part_meshes", 0, "ascii");
+  buffer.write(previewOnly?partMarker:"counterpart_part_meshes", 0, "ascii");
   buffer.writeUInt32LE(count, 80);
   for (let i = 0; i < count; i++) {
     const base = i * 9;
@@ -235,6 +261,7 @@ export async function partMeshes(args: Record<string, unknown>): Promise<PartMes
   if (typeof args.out_dir !== "string" || !args.out_dir.trim()) fail("out_dir must name an existing folder.");
   const source = path.resolve(args.three_mf_path);
   const { archive } = await inspectSafe3mfFile(source);
+  const previewOnly=archive.has(insertFile)||archive.has(assemblyFile);
   const plates = await listModelPlates(source, { archive });
   const settings = (await archive.read("Metadata/model_settings.config"))?.toString("utf8") ?? "";
   const hasPlates = /<plate\b/.test(settings);
@@ -290,7 +317,7 @@ export async function partMeshes(args: Record<string, unknown>): Promise<PartMes
       const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
       for (let i = 0; i < triangles.length; i++) { min[i % 3] = Math.min(min[i % 3], triangles[i]); max[i % 3] = Math.max(max[i % 3], triangles[i]); }
       const stlPath = path.join(folder, `${parts.length + 1}-${slug(part.name)}.stl`);
-      await fs.writeFile(stlPath, stl(triangles), { flag: "wx" });
+      await fs.writeFile(stlPath, stl(triangles,previewOnly), { flag: "wx" });
       const colour = colours.get(part.filament);
       parts.push({
         id, name: part.name,
@@ -310,7 +337,7 @@ export async function partMeshes(args: Record<string, unknown>): Promise<PartMes
     await fs.rm(folder, { recursive: true, force: true }).catch(() => {});
     throw error;
   }
-  return { contract: COUNTERPART_CONTRACT, units: "mm", folder, parts, ...(skipped.length ? { skipped } : {}) };
+  return { contract: COUNTERPART_CONTRACT, units: "mm", folder, parts, ...(previewOnly?{preview_only:partNote}:{}), ...(skipped.length ? { skipped } : {}) };
 }
 
 export const PART_MESHES_OUTPUT_SCHEMA = {
@@ -318,6 +345,7 @@ export const PART_MESHES_OUTPUT_SCHEMA = {
   properties: {
     contract: { type: "string", const: COUNTERPART_CONTRACT },
     units: { type: "string", const: "mm" },
+    preview_only: { type:"string",description:"Assembly hardware instructions cannot travel with loose STLs. Use the original 3MF." },
     folder: { type: "string", description: "The new folder the STLs were written in." },
     parts: {
       type: "array",

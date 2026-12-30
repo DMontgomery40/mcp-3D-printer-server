@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { h3cTrayIndex, h3cTrayLabel } from "../ams-rack.js";
 import { manualSpoolName } from "./manual-spool.js";
-import { hasSpoolTag, reportedAt, trayPresent, trayReading } from "./tray-presence.js";
+import { hasSpoolTag, reportedAt, trayPresent, trayReading, spoolTag } from "./tray-presence.js";
 
 export type ColourNames = {
   spool(filamentId: string, colour: string, sku?: string): string | undefined;
@@ -83,6 +83,18 @@ export function inventorySpool(tray: Tray | undefined, {ams, unit, local, extern
   if (!external && !reportedAt(reportedAt(ams?.ams, unit)?.tray, local)) return;
   if (external || !trayReading(ams, unit, local, hasSpoolTag(tray))) return tray;
   return undefined;
+}
+
+/** The printer can identify a tagged product even if Studio lacks a name
+ * for this swatch (or it is a multicolour spool). A guessed name or colour,
+ * a partial tag and the previous tray report during a read are insufficient. */
+export function taggedProfile(tray: Tray | undefined, observation: SpoolObservation): "rfid" | undefined {
+  const stable = inventorySpool(tray, observation);
+  if (!stable || !spoolTag(stable) || !clean(stable.tray_type, 64)) return;
+  const {external, ams, unit, local} = observation;
+  if (!external && trayPresent(ams, unit, local) === false) return;
+  const id = clean(stable.tray_info_idx, 32);
+  if (id && /^[a-z0-9_-]+$/i.test(id)) return "rfid";
 }
 
 /** Report only the identity associated with this physical spool. Never resolve a manual spool by colour. */

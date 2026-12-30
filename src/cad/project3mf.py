@@ -132,16 +132,25 @@ def _read(path, sliced=False):
     for item in root.iter(CORE + 'item'):
         placements.setdefault(item.get('objectid'), []).append(_matrix(item.get('transform')))
 
-    def mesh_of(element):
+    UNIT_SCALE = {'micron': 1e-3, 'millimeter': 1.0, 'centimeter': 10.0, 'inch': 25.4, 'foot': 304.8, 'meter': 1000.0}
+
+    def unit_scale(doc):
+        u = (doc.get('unit') or 'millimeter').strip().lower()
+        if u not in UNIT_SCALE:
+            raise ValueError(f'Unsupported 3MF model unit {u!r}.')
+        return UNIT_SCALE[u]
+
+    def mesh_of(element, scale):
         mesh = element.find(CORE + 'mesh')
         if mesh is None:
             return None, False
-        vertices = np.array([[float(v.get(a)) for a in 'xyz'] for v in mesh.iter(CORE + 'vertex')], dtype=float).reshape(-1, 3)
+        vertices = np.array([[float(v.get(a)) for a in 'xyz'] for v in mesh.iter(CORE + 'vertex')], dtype=float).reshape(-1, 3) * scale
         triangles = list(mesh.iter(CORE + 'triangle'))
         faces = np.array([[int(t.get(a)) for a in ('v1', 'v2', 'v3')] for t in triangles], dtype=np.int64).reshape(-1, 3)
         painted = any(t.get('paint_color') for t in triangles)
         return trimesh.Trimesh(vertices, faces, process=False), painted
 
+    root_scale = unit_scale(root)
     objects = []
     for object_id, items in placements.items():
         element = resources.get(object_id)
@@ -165,14 +174,18 @@ def _read(path, sliced=False):
                                      'the inspection mesh cannot yet apply their subtraction. Use a project with the cut baked into its mesh.')
                 if part is not None and part.get('subtype', 'normal_part') in SKIPPED_SUBTYPES:
                     continue
-                target = next((o for o in model(path).iter(CORE + 'object') if o.get('id') == part_id), None)
+                part_doc = model(path)
+                target = next((o for o in part_doc.iter(CORE + 'object') if o.get('id') == part_id), None)
                 if target is None:
                     raise ValueError(f'Component {part_id} of object {object_id} is missing from {path}.')
-                mesh, painted = mesh_of(target)
+                mesh, painted = mesh_of(target, unit_scale(part_doc))
                 if mesh is None:
                     raise ValueError('CAD inspection of nested or empty 3MF components is not supported; '
                                      'use a project whose object components directly contain meshes.')
                 local = _matrix(component.get('transform'))
+                if root_scale != 1.0:
+                    local = local.copy()
+                    local[:3, 3] *= root_scale
                 mesh.apply_transform(local)
                 # Studio clears a volume's extruder when it loads a single-volume object.
                 # A new part inherits this base colour even before the edit is written.
@@ -180,11 +193,18 @@ def _read(path, sliced=False):
                 parts.append(Part(int(object_id), int(part_id), '/' + path, part_meta.get('name') or meta.get('name', ''),
                                   volume or object_filament, mesh, painted, local))
         else:
-            mesh, painted = mesh_of(element)
+            mesh, painted = mesh_of(element, root_scale)
             if mesh is not None:
                 part = Part(int(object_id), int(object_id), '/' + ROOT_MODEL, meta.get('name', ''), object_filament, mesh, painted, np.eye(4))
                 part.plain = True
                 parts.append(part)
+        if root_scale != 1.0:
+            scaled_items = []
+            for pl in items:
+                pl_s = pl.copy()
+                pl_s[:3, 3] *= root_scale
+                scaled_items.append(pl_s)
+            items = scaled_items
         objects.append(Object(int(object_id), meta.get('name', ''), plate_of.get(object_id, 1), parts, items))
     if not objects:
         raise ValueError('The input 3MF has no object with a mesh.' + (
@@ -222,10 +242,11 @@ def _name(value, label):
 class Project3mf:
     """What build() returns for a 3MF project. Made by project_3mf(base=None)."""
 
-    def __init__(self, base, base_path, *, plate_names=None, materials=None):
+    def __init__(self, base, base_path, *, plate_names=None, materials=None, palette=None):
         self.base = base
         self.plate_names = plate_names
         self.materials = materials
+        self.palette = palette
         self.objects, self.filaments = _read(base_path) if base_path else ([], 0)
         self._new = []      # new project: {object, plate, name, filament, geometry}
         self._edits = []    # edit: operations on the base
@@ -317,12 +338,12 @@ class Project3mf:
 def project_factory(inputs):
     declared = dict(inputs)
 
-    def project_3mf(base=None, *, plate_names=None, materials=None):
+    def project_3mf(base=None, *, plate_names=None, materials=None, palette=None):
         """A new project can name its plates and declare each filament's material, in index order."""
         if base is None:
-            return Project3mf(None, None, plate_names=plate_names, materials=materials)
-        if plate_names is not None or materials is not None:
-            raise ValueError('plate_names and materials apply only to a new project.')
+            return Project3mf(None, None, plate_names=plate_names, materials=materials, palette=palette)
+        if plate_names is not None or materials is not None or palette is not None:
+            raise ValueError('plate_names, materials and palette apply only to a new project.')
         if base not in declared or not str(declared[base]).lower().endswith('.3mf'):
             raise ValueError('project_3mf(base) needs the name of a declared .3mf input.')
         return Project3mf(base, declared[base])
@@ -362,6 +383,24 @@ def _fused(meshes):
     return [trimesh.Trimesh(np.asarray(body.vert_properties, dtype=float)[:, :3], np.asarray(body.tri_verts, dtype=np.int64), process=False)] + open_parts
 
 
+def export_solid_stl(geometry, path):
+    """Use the same millimetre tolerance for the main mesh and every 3MF part.
+    build123d.export_stl passes a *relative* deflection to OCCT. A nominal
+    0.01 left the handle loft 0.28 mm off the STEP. Discard any triangulation
+    cached by the script and ask for an absolute chord on a fresh copy.
+    The separate inspector still checks the result against the STEP.
+    """
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
+    from OCP.StlAPI import StlAPI_Writer
+    shape = BRepBuilderAPI_Copy(geometry.wrapped, True, False).Shape()
+    mesher = BRepMesh_IncrementalMesh(shape, 0.025, False, 0.1, True)
+    writer = StlAPI_Writer()
+    writer.ASCIIMode = False
+    if not mesher.IsDone() or not writer.Write(shape, str(path)):
+        raise ValueError('The solid could not be exported as a triangle mesh.')
+
+
 def export(project, out, mode):
     """Write the project's parts as STL, a manifest the MCP writes the 3MF from, and one combined STL (plus STEP for a
     new all-solid project) for the engine's usual checks and renders. The combined STL holds one fused body per object
@@ -383,8 +422,7 @@ def export(project, out, mode):
         if isinstance(geometry, trimesh.Trimesh):
             mesh = geometry.copy()
         else:
-            import build123d as cad
-            cad.export_stl(geometry, str(target), tolerance=0.01, angular_tolerance=0.1)
+            export_solid_stl(geometry, target)
             mesh = trimesh.load(str(target), force='mesh')
         if transform is not None:
             mesh.apply_transform(transform)
@@ -430,10 +468,35 @@ def export(project, out, mode):
                 {'stl': index, 'name': part['name'], 'filament': part['filament'], **({'color': part['color']} if 'color' in part else {})})
             meshes.setdefault(key, []).append(mesh)
         for key in objects:
-            combined += _fused(meshes[key])
+            objects[key]['plate'] = objects[key]['plate']
+        # Separate distinct plates along X in the combined inspection STL/STEP so objects on
+        # different build plates never collide in print-plate geometry checks.
+        plate_ids = sorted({o['plate'] for o in objects.values()})
+        plate_shift = {}
+        if len(plate_ids) > 1:
+            cursor_x = None
+            for pid in plate_ids:
+                p_meshes = [m for k, o in objects.items() if o['plate'] == pid for m in meshes[k]]
+                p_min = min(float(m.bounds[0][0]) for m in p_meshes)
+                p_max = max(float(m.bounds[1][0]) for m in p_meshes)
+                if cursor_x is None:
+                    plate_shift[pid] = 0.0
+                    cursor_x = p_max + 25.0
+                else:
+                    dx = max(0.0, cursor_x - p_min)
+                    plate_shift[pid] = dx
+                    cursor_x = p_max + dx + 25.0
+        for key in objects:
+            dx = plate_shift.get(objects[key]['plate'], 0.0)
+            if dx:
+                objects[key]['inspection_offset_mm'] = [dx, 0.0, 0.0]
+            fused = _fused(meshes[key])
+            combined += [m.copy().apply_translation([dx, 0.0, 0.0]) for m in fused] if dx else fused
         manifest['objects'] = list(objects.values())
         if project.plate_names is not None:
             manifest['plate_names'] = project.plate_names
+        if project.palette is not None:
+            manifest['palette'] = project.palette
         if project.materials is not None:
             manifest['materials'] = project.materials
         shapes = [p['geometry'] for p in project._new]
@@ -447,6 +510,9 @@ def export(project, out, mode):
             for key in objects:
                 members = [p['geometry'] for p in project._new if p['object'] == key]
                 body = members[0].fuse(*members[1:]) if len(members) > 1 else members[0].moved(cad.Location())
+                dx = plate_shift.get(objects[key]['plate'], 0.0)
+                if dx:
+                    body = body.moved(cad.Location((dx, 0.0, 0.0)))
                 body.label = key
                 labelled.append(body)
             cad.export_step(cad.Compound(children=labelled), str(out) + '.step')

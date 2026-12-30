@@ -99,7 +99,7 @@ test("printer status decodes an H3C's tool rack, nozzles and AMS-3H as Bambu Stu
   bambu.getPrinter = async () => ({ data: H3C_RACK_REPORT, publish: async () => {} });
   const { model, toolRack } = await bambu.getStatus("127.0.0.1", "8883", "32XTEST" + ":TEST_TOKEN");
   assert.equal(model, "H3C");
-  assert.match(toolRack.source, /not verified against an H3C report/);
+  assert.match(toolRack.source, /status fields compared with a live H3C report/);
   assert.deepEqual(toolRack.holder, { status: "pick-hotend", job: 1, steps: [1, 2], type: "A", calibrated: true },
     "a directly connected rack reports no position");
   assert.deepEqual(toolRack.nozzles, [

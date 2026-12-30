@@ -99,9 +99,12 @@ function inspect(fixture, mode = "solid", extra = {}, parameters = {}, edit = un
       fs.writeFileSync(script, edited);
     }
     fs.writeFileSync(request, JSON.stringify({ output: dir, name: "part", script, parameters: path.join(dir, "p.json"), mode, ...extra }));
-    for (const step of ["build", "inspect"]) {
+    // Mirror CadEngine's merge so $param references resolve to the same
+    // value in build(), use() and the independent purpose inspector.
+    for (const step of ["parameters", "build", "inspect"]) {
       const r = spawnSync(python, ["-I", "-B", worker, step, request], { encoding: "utf8", timeout: 240000 });
       assert.equal(r.status, 0, r.stderr);
+      if (step === "parameters") fs.writeFileSync(path.join(dir, "p.json"), r.stdout);
       if (step === "build") afterBuild?.(dir);
       if (step === "inspect") {
         const result = JSON.parse(r.stdout);
@@ -147,7 +150,7 @@ test("a stand that tips when its phone is pressed is not ready", runtime, () => 
   assert.equal(r.ready, false);
   const rests = find(r, "rests on desk");
   assert.equal(rests.status, "fail");
-  assert.match(rests.says, /tips over/);
+  assert.match(rests.says, /reaches or crosses a tipping edge/);
   assert.match(r.purpose.blocked[0], /^Widen or lengthen the base under the load/);
 });
 
@@ -188,6 +191,15 @@ test("a use() part with the built part's volume but another shape is not the bui
   assert.equal(r.ready, false);
   assert.equal(find(r, "use is the built part").status, "fail");
   assert.match(r.purpose.blocked.join(" "), /Build the part in use\(\) from build\(\)[^.]*its shape is not the shape build\(\) exports/);
+});
+
+test("an installed STEP may turn the plate, but cannot move a mounting hole relative to its edges", runtime, () => {
+  // A 2 mm move of the bore retains the volume, area, and bounds. It
+  // fits within 3% of the diagonal, even though a screw no longer fits.
+  const [moved, original] = [2, 0].map(offset => inspect("use_moved_bore.py", "solid", {}, { offset }));
+  assert.equal(moved.ready, false);
+  assert.equal(find(moved, "use is the built part").status, "fail");
+  assert.equal(original.ready, true, JSON.stringify(original.purpose.blocked));
 });
 
 test("a held body inside the part does not sit on it; one resting on its face does", runtime, () => {
@@ -245,7 +257,7 @@ test("tape that cannot carry the load is refused, with the stress computed from 
   assert.equal(r.ready, false);
   assert.equal(status(r, "tape on wall, sustained"), "fail");
   assert.ok(peak(r, "gravity") > 30, String(peak(r, "gravity")));
-  assert.match(r.purpose.blocked.join(" "), /Spread the tape or bring the load closer to it/);
+  assert.match(r.purpose.blocked.join(" "), /Spread the tape over at least/);
 });
 
 test("the 30 mm strip puts more tension on its tape than the 60 mm pad does, under the same phone", runtime, () => {
@@ -473,9 +485,10 @@ test("each piece of a 3MF design weighs what its own filament's material does, w
   for (const r of [one, split]) weighed(r, heavyRight);
   weighed(twins, rests(PLA, beam(PLA), ...blocks(PP, PP)));                          // two alike in one material need no names
   weighed(liners, rests(PC, beam(PC), ...blocks(PC, TPU95A)), [["Foot", "PC", 7.2], ["Beam", "PC", 14.4], ["Left", "PC", 19.2], ["Right", "TPU 95A", 19.52]]);
-  // An older project does not say: PURPOSE's one material, PLA where it names none, stands for all of it.
+  // Older projects without a stock declaration use the catalog density scenario, explicitly marked.
   weighed(old, rests(PLA, beam(PLA), ...blocks(PLA, PLA)));
-  assert.deepEqual([old.purpose.material, old.purpose.pieces], ["pla", undefined]);
+  assert.deepEqual([old.purpose.material, old.purpose.pieces], ["unspecified", undefined]);
+  assert.equal(old.purpose.mass_basis[0].basis, "undeclared_scenario");
   // A joint carries the piece its label says: each block 200 mm from where it is held.
   near(row(joint, "gravity", "left").torque_nm, (PP * 16 * 9.81 * 200) / 1e6, 0.0006);
   near(row(joint, "gravity", "right").torque_nm, (PPS * 16 * 9.81 * 200) / 1e6, 0.0006);
@@ -516,12 +529,30 @@ test("3MF materials that are missing, unknown or not what PURPOSE says block the
   const [short, long, text, blank, metal, foam, other, same, idle] = purposes([balance({ materials: "PLA,PP" }), balance({ materials: "PLA,PP,PPS,PC" }), balance({ materials: "a string" }), balance({ materials: "PLA, ,PPS" }),
     balance({ materials: "PLA,PP,PLA Metal" }), balance({ materials: "PLA-AERO,PP,PPS" }), balance({}, { material: "PETG" }), balance({}, { material: "pps" }), balance({ materials: "PLA,PP,PLA Metal" }, { mounts: null })]);
   for (const r of [short, long, text, blank]) unweighed(r, /does not name one material for each filament/);
-  unweighed(metal, /^Right prints in filament 3, which is "PLA Metal": the engine has no density for that/);
+  assert.equal(metal.purpose.pieces.find(q=>q.piece==="Right").mass_g,20);
+  const proxy=metal.purpose.mass_basis.find(b=>b.name==="PLA Metal");
+  assert.equal(proxy.basis,"family_estimate");assert.equal(proxy.sheet_sha256,undefined);
   unweighed(foam, /^Foot prints in filament 1, which is "PLA-AERO"/);
-  assert.match(metal.purpose.blocked[0], /^Name every filament's material by its type in project_3mf\(materials=\[\.\.\.\]\), filament 1 first, as one of ABS, .*TPU/);
+  assert.match(foam.purpose.blocked[0], /^Name every filament's material by its type in project_3mf\(materials=\[\.\.\.\]\), filament 1 first, as one of ABS, .*TPU/);
   assert.deepEqual([other.ready, find(other, "material").status], [false, "fail"]);
   assert.match(find(other, "material").says, /^PURPOSE says PETG, but the project prints in PLA, PP, PPS$/);
   for (const r of [same, idle]) assert.equal(r.ready, true, r.said + JSON.stringify(r.purpose.blocked));
+});
+
+test("missing friction gives the critical cone angle, a required no-slip check needs material evidence",runtime,()=>{
+  const setup=(extra)=>balance({materials:"PLA,PLA,PLA"},{jolt_g:0.10,mounts:[{body:"desk",by:"rests",...extra}]});
+  const [scenario, required, measured, fails, limit] = purposes([setup({}),setup({require_static:true}),
+    setup({require_static:true,static_mu:.15,friction_source:"measured lower bound"}),setup({static_mu:.09,friction_source:"tilt"}),
+    setup({static_mu:.1/Math.sqrt(.99),friction_source:"incipient slide"})]);
+  const rest=r=>find(r,"rests on desk");
+  assert.equal(rest(scenario).sliding_status,"not_modelled");
+  near(rest(scenario).required_static_mu,0.1/Math.sqrt(0.99),1e-9);
+  assert.equal(rest(required).status,"not_modelled");
+  assert.equal(rest(measured).status,"pass");
+  assert.equal(rest(fails).status,"fail");
+  assert.equal(rest(limit).status,"not_modelled");
+  assert.equal(limit.ready,false);
+  assert.match(rest(limit).says,/No positive friction margin/);
 });
 
 test("curved, regular, repeated and crowded 3MF bodies are told apart in use()", runtime, () => {
@@ -541,7 +572,7 @@ test("the mesh error of a curved body is not taken for a body shown twice, and h
 
 /** Checks many 3MF designs in one process: [[parameters, null when it is ready, or [requirement, says] that fails], ...]. */
 function verdicts(fixture, cases) {
-  return purposes(cases.map(([p]) => [fixture, p])).map((r, i) => {
+  return purposes(cases.map(([p, , purpose]) => [fixture, p, purpose])).map((r, i) => {
     const [, fails] = cases[i];
     assert.equal(r.ready, !fails, r.said + JSON.stringify(r.purpose.blocked));
     if (fails) {
@@ -595,10 +626,14 @@ test("an independent upper support cannot lend tape to the bracket below the loa
   verdicts("project_brackets.py", [[{above:1}, alone], [{above:0.35}, alone], [{above:0.01}, alone]]);
 });
 
+// A 160 g payload cantilevered 60 mm out plus the two brackets fits the static
+// area guide (including cleavage/peel) with two pads (>= 2800 mm^2) but exceeds one (1600 mm^2).
+const lightDrill = { holds: [{body:"drill", mass_g:160}] };
+
 test("a collar that holds a drill by its sides carries it alone: a piece over the drill or against it lends no tape", runtime, () => {
   const alone = ["tape on wall, sustained (Left bracket)", /peak tension 4[45][0-9.]* kPa.* over 1600 mm\^2/], collar = "one";
   const all = verdicts("project_brackets.py", [[{ collar, above: 1 }, alone], [{ collar, above: 0.35 }, alone], [{ collar, above: 0.01 }, alone], [{ collar, above: 0.35, air: 0.3 }, alone],
-    [{ collar, above: 0.1, lip: true }, alone], [{ collar, side: true }, alone], [{ collar: "two" }, null]]);
+    [{ collar, above: 0.1, lip: true }, alone], [{ collar, side: true }, alone], [{ collar: "two" }, null, lightDrill]]);
   for (const r of all.slice(1, 3)) assert.deepEqual(r.purpose.loads, all[0].purpose.loads, r.said);      // however near the piece above comes
   assert.match(find(all.at(-1), "tape on wall, sustained").says, /over 3200 mm\^2/, "two collars share it");
 });
@@ -665,7 +700,11 @@ test("a moved through-slot with unchanged print bounds and volume invalidates di
   };
   const r = inspect(barFile, "solid", {}, {...couponP, new_project: true},
     source => source.replace("Box(40, 10, 8)", "Box(40, 10, 8) - Pos(9,5,4) * Box(2,2,12)"), change);
-  assert.equal(r.valid, true);
+  // The combined preview is still faithful. Its printable part is not.
+  assert.equal(r.checks.stl_step_surfaces_agree, true);
+  assert.equal(r.checks.printable_part_meshes, false);
+  assert.equal(r._part_stls_verified, false);
+  assert.equal(r.valid, false);
   assert.equal(r.ready, false);
   const s = r.purpose.structural;
   assert.equal(s.status, "refused");
@@ -780,12 +819,12 @@ test("refusing to enumerate ambiguous loads never claims those cases were checke
 
 test("a support that a load does not reach shares it only where the load would tip onto it", runtime, () => {
   const wide = 100, low = 0.4;
-  const [level, near] = verdicts("project_brackets.py", [[{ wide }, null], [{ wide, low }, null], [{ wide, low, drill_x: -22 }, ["tape on wall, sustained (Left bracket)", /over 1600 mm\^2/]]]);
+  const [level, near] = verdicts("project_brackets.py", [[{ wide }, null, lightDrill], [{ wide, low }, null, lightDrill], [{ wide, low, drill_x: -22 }, ["tape on wall, sustained (Left bracket)", /over 1600 mm\^2/]]]);
   for (const r of [level, near]) assert.match(find(r, "tape on wall, sustained").says, /over 3200 mm\^2/, r.said);
 });
 
 test("a load nothing bears neither keeps a post from tipping nor is left out where it tips it", runtime, () => {
-  const [, , , lid] = verdicts("project_posts.py", [[{}, ["rests on desk (Left post)", /^gravity with weight held elsewhere: tips over/]], [{ arm: 20 }, ["rests on desk (Left post)", /^gravity: tips over/]],
+  const [, , , lid] = verdicts("project_posts.py", [[{}, ["rests on desk (Left post)", /^gravity with weight held elsewhere: reaches or crosses a tipping edge/]], [{ arm: 20 }, ["rests on desk (Left post)", /^gravity: reaches or crosses a tipping edge/]],
     [{ foot: 160 }, null], [{ foot: 160, lid: true }, null]]);
   for (const part of ["Left post + Lid", "Right post + Lid"]) {       // the weight goes with the 7.4 g lid that lies on it
     const force = (name) => lid.purpose.loads.find((l) => l.part === part && l.case === name).force_n;
@@ -810,7 +849,7 @@ test("rotating the whole assembly preserves the pose and independent labels of r
 });
 
 test("pieces that fill one place in use() are refused, and a surface they share is taped once", runtime, () => {
-  const [fine, , sheet, over] = verdicts("project_brackets.py", [[{}, null], [{ apart: 39.7 }, null], [{ sheet: true }, null], [{ apart: 30, sheet: true }, null],
+  const [fine, , sheet, over] = verdicts("project_brackets.py", [[{}, null, lightDrill], [{ apart: 39.7 }, null, lightDrill], [{ sheet: true }, null, lightDrill], [{ apart: 30, sheet: true }, null, lightDrill],
     [{ apart: 2 }, ["Left bracket and Right bracket are apart", /same space in use\(\), about [0-9.]+ mm deep/]], [{ apart: 2 }, ["tape on wall, sustained", /over 1680 mm\^2/]],
     [{ apart: 2, sheet: true }, ["Left bracket and Right bracket are apart", /same space/]]]);
   for (const r of [fine, sheet]) assert.match(find(r, "mounts wall").says, /^3200 mm\^2/, r.said);      // 0.15 mm thin: both its faces are within reach of the wall
@@ -819,22 +858,42 @@ test("pieces that fill one place in use() are refused, and a surface they share 
 
 test("a bracket lends its tape only to what it carries, not to a drill beside it or one that brushes it", runtime, () => {
   const alone = ["tape on wall, sustained (Left bracket)", /over 1600 mm\^2/];
-  const [far] = verdicts("project_brackets.py", [[{ apart: 200 }, alone], [{ apart: 40, drill_x: -26 }, alone], [{ apart: 39.7, drill_x: -26 }, alone], [{ side: true }, alone], [{ apart: 40 }, null]]);
+  const [far] = verdicts("project_brackets.py", [[{ apart: 200 }, alone], [{ apart: 40, drill_x: -26 }, alone], [{ apart: 39.7, drill_x: -26 }, alone], [{ side: true }, alone], [{ apart: 40 }, null, lightDrill]]);
   assert.equal(find(far, "tape on wall, sustained (Right bracket)").status, "pass");
   assert.deepEqual([...new Set(far.purpose.loads.map((l) => l.part))], ["Left bracket", "Right bracket"]);
-  // The same wall listed twice is one surface.
+  // Two entries for the same wall are ambiguous and must never double its apparent area.
   const twice = inspect("project_brackets.py", "solid", {}, { apart: 200 }, (s) => s.replace('{"body": "wall", "by": "tape"}', '{"body": "wall", "by": "tape"}, {"body": "wall", "by": "tape"}'));
   assert.equal(twice.ready, false);
-  assert.match(find(twice, "tape on wall, sustained (Left bracket)").says, /over 1600 mm\^2/);
+  assert.match(twice.purpose.blocked.join(" "), /each world body in mounts once/);
+  assert.deepEqual(twice.purpose.loads, []);
 });
 
-test("a thin shim under a base, separate or not, adds no footprint: the stand tips just the same", runtime, () => {
+test("a thin shim limits the footprint to what actually reaches the desk", runtime, () => {
+  const tips = ["rests on desk", /^gravity: reaches or crosses a tipping edge/];
   const cases = [];
-  for (const shim of ["part", "apart", "small", "gap"]) cases.push([{ shim }, ["rests on desk", /^gravity: tips over/]], [{ shim, tin_x: 20 }, null]);
-  const all = verdicts("project_shim.py", cases);
-  all.forEach((r, i) => {
+  for (const shim of ["part", "apart", "gap"]) cases.push([{ shim }, tips], [{ shim, tin_x: 20 }, null]);
+  const all = verdicts("project_shim.py", [...cases,
+    [{shim:"small",tin_x:20},null], [{shim:"small",tin_x:44},tips], [{shim:"apart",tin_x:44},null]]);
+  all.slice(0,cases.length).forEach((r, i) => {
     assert.match(find(r, "mounts desk").says, /^8000 mm\^2/, r.said);
-    assert.ok(Math.abs(r.purpose.loads[0].tip_margin_mm - all[i % 2].purpose.loads[0].tip_margin_mm) < 0.5, r.said + JSON.stringify(r.purpose.loads[0]));
+    assert.ok(Math.abs(r.purpose.loads[0].tip_margin_mm - all[i % 2].purpose.loads[0].tip_margin_mm) < 0.5, r.said);
+  });
+  const [centred, over, full] = all.slice(-3);
+  for (const r of [centred,over]) assert.match(find(r,"mounts desk").says, /^2000 mm\^2/);
+  // The 50 mm shim raises the 100 mm base by 0.16 mm. The edge moves inward 25 mm.
+  near(over.purpose.loads[0].tip_margin_mm,-9.8,.2);
+  near(full.purpose.loads[0].tip_margin_mm,15.3,.2);
+
+  // Place the gravity resultant 2 microns to either side of the edge.
+  // The 300 g tin on the 64.32 cm³ base and shim still fails under a press.
+  const offsets = [.002, -.002];
+  const nearEdge = purposes(offsets.map(margin => ["project_shim.py", {
+    shim: "small", tin_x: (25 - margin) * (300 + 64.32 * RHO.PLA) / 300,
+  }]));
+  nearEdge.forEach(({purpose}, i) => {
+    const gravity = purpose.loads.find(load => load.case === "gravity");
+    assert.equal(gravity.tips, offsets[i] < 0);
+    near(gravity.tip_margin_mm, offsets[i], 1e-8);
   });
 });
 
@@ -847,7 +906,7 @@ test("a load does not cross a gap: every printed piece needs something real that
 
 test("a bought rod, a jar under its lid and a split socket carry what they bear, but not what they miss or only touch", runtime, () => {
   const lost = (says) => ["Carried piece carried", says];
-  const all = verdicts("project_rod.py", [[{}, null], [{ design: "mast" }, null], [{ design: "lid" }, null], [{ design: "ball" }, null], [{ wrong: "short" }, lost(/2\.0 mm from Base/)],
+  const all = verdicts("project_rod.py", [[{}, null], [{ design: "mast" }, null], [{ design: "lid" }, null], [{ design: "ball" }, null, {connections:[{name:"socket seat",between:["Base","Lower half"],by:"press_fit"}]}], [{ wrong: "short" }, lost(/2\.0 mm from Base/)],
     [{ design: "mast", wrong: "loose" }, lost(/only leaning on held:core/)], [{ design: "lid", wrong: "beside" }, lost(/only leaning on held:core/)], [{ design: "ball", wrong: "dropped" }, ["Lower half carried", /mm from/]]]);
   assert.ok(all[1].purpose.not_checked.some((n) => /held:core grips Carried piece/.test(n)));
   assert.ok(all[3].purpose.not_checked.some((n) => /how the printed pieces that touch are joined.*Base and Carried piece, Base and Lower half/.test(n)));
@@ -896,8 +955,9 @@ test("the worst shock and the worst press are solved right: plain sums over samp
 test("a jolt comes from the worst direction: tape that holds along every axis is refused where a slanted jolt pulls it off", runtime, () => {
   const [slanted, milder] = arms([
     [{ pad: 40 }, { jolt_g: 4.5 }, ["tape on wall, short-term", /^gravity \+ 4\.5 g from the direction that loads the tape most: /]],
-    [{ pad: 40 }, { jolt_g: 4 }],
+    [{ pad: 40 }, { jolt_g: 4 }, ["tape on wall, sustained", /reference area/]],
   ]);
+  assert.equal(find(milder, "tape on wall, short-term").status, "pass");
   const along = slanted.purpose.loads.filter((l) => / g along /.test(l.case));
   assert.equal(along.length, 6);
   assert.ok(along.every((l) => l.peak_tension_kpa < 72 && l.shear_kpa < 72), "the six axes alone would pass it");
@@ -989,7 +1049,7 @@ test("what is flat is pressed on its face, from both sides where the part does n
 test("a press is tried all over the screen use() shows, and only its middle, said so, without one", runtime, () => {
   const on = { design: "stand" };
   const [edge, middle, deeper, small] = arms([
-    [{ ...on, base: 80 }, ON_DESK, ["rests on desk", /^gravity \+ 1\.5 N on the screen of phone, at the point that tips it most: tips over$/]],
+    [{ ...on, base: 80 }, ON_DESK, ["rests on desk", /^gravity \+ 1\.5 N on the screen of phone, at the point that tips it most: reaches or crosses a tipping edge$/]],
     [{ ...on, base: 80, screen: "" }, ON_DESK],
     [{ ...on, base: 100 }, ON_DESK],
     [{ ...on, screen: "small" }, ON_DESK],
@@ -1012,18 +1072,20 @@ test("a press is tried all over the screen use() shows, and only its middle, sai
 
 test("the tape's thickness is part of the lever, drawn or not", runtime, () => {
   const tape = (tape_mm, by = "tape") => ({ ...hinge({}), mounts: [{ body: "wall", by, tape_mm }] });
-  const on = { design: "hinge", pad: 40 };
+  const on = { design: "hinge", pad: 60 };
   const [bare, thick, drawn] = arms([
     [on, hinge({})],
     [on, tape(3)],
     [{ ...on, off: 3 }, tape(3)],
+    [{ ...on, off: .16 }, tape(.16)],
+    [{ ...on, off: .16 }, hinge({}), ["mounts wall", /does not touch world:wall/]],
     [{ ...on, off: 3 }, hinge({}), ["mounts wall", /does not touch world:wall/]],
     [on, tape(40), ["mounts", /from 0 to 10/]],
     [on, tape("3"), ["mounts", /from 0 to 10/]],
     [on, tape(3, "screw"), ["mounts", /"by": "tape"/]],
   ]);
-  // Bending about X on a 40 mm square pad: M c / I, M measured to the far face of the tape.
-  const g = row(bare, "gravity"), kpa = (moment) => ((moment * 20) / (40 ** 4 / 12)) * 1000;
+  // Bending about X on a 60 mm square pad: M c / I, M measured to the far face of the tape.
+  const g = row(bare, "gravity"), kpa = (moment) => ((moment * 30) / (60 ** 4 / 12)) * 1000;
   const sideways = bare.purpose.loads[0].peak_tension_kpa - kpa(g.moment_nm * 1000);
   near(thick.purpose.loads[0].peak_tension_kpa, kpa(g.moment_nm * 1000 + g.force_n * 3) + sideways, 0.15);
   near(drawn.purpose.loads[0].peak_tension_kpa, thick.purpose.loads[0].peak_tension_kpa, 0.11);
@@ -1155,8 +1217,8 @@ with tempfile.TemporaryDirectory() as d:
   assert.deepEqual(read('PURPOSE = {"for": "x"}'), [{ for: "x" }, null]);
 });
 
-// Three taped shelves under a 1200 g drill 130 mm wide. Which of them carry it, by the area of their tape.
-const shelves = (cases) => purposes(cases.map((p) => ["project_brackets.py", { third: true, wide: 130, ...p }, { holds: [{ body: "drill", mass_g: 1200 }] }]));
+// Three taped shelves under a 280 g cantilevered drill 130 mm wide: fits three pads (4800 mm^2) including cleavage/peel, fails two (3200 mm^2).
+const shelves = (cases) => purposes(cases.map((p) => ["project_brackets.py", { third: true, wide: 130, ...p }, { holds: [{ body: "drill", mass_g: 280 }] }]));
 const taped = (r) => r.purpose.requirements.filter((q) => /^tape on wall, sustained/.test(q.requirement)).map((q) => [Number(/over (\d+) mm\^2/.exec(q.says)[1]), q.status]);
 
 test("a third shelf on the far side of a tipping load never lends tape, whether it or the load is stepped", runtime, () => {
@@ -1191,8 +1253,179 @@ test("level shelves bear a load where its own underside reaches them: a foot und
 const SETTLES = /^how (held|hardware):bar settles: .* whether it slides or rattles there was not checked$/;
 const grams = (r, part) => r.purpose.loads.filter((l) => (l.part ?? "") === part && /^gravity( with .* held elsewhere)?$/.test(l.case)).map((l) => Math.round((l.force_n / 9.81) * 1000));
 
+// A face-to-face strap can tie both ends only with an actual joint.
+const fixedStrap={connections:["Left block","Right block"].map((block,i)=>({
+  name:"seam "+i, by:"adhesive",between:[block,"Strap"]
+}))};
+const capturedFixture=p=>["project_captured.py",p,p.strap?fixedStrap:undefined];
+
+test("cookbook designs using project_3mf pass their in-use checks in the pinned CAD runtime", runtime, async (t) => {
+  // Exercise the actual examples even when CI only has CAD_PYTHON. This
+  // covers generated script variants as well as standalone source files.
+  const { cadExamples } = await import("../dist/cad/examples.js");
+  const examples = cadExamples().filter(e => /\bproject_3mf\s*\(/.test(e.script));
+  assert.ok(examples.length > 0);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cad-cookbook-use-"));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  for (const {name, script} of examples) {
+    const file = path.join(dir, name + ".py");
+    fs.writeFileSync(file, script);
+    const result = inspect(file);
+    const why = name + " " + JSON.stringify(result.purpose?.blocked ?? result.checks);
+    assert.equal(result.valid, true, why);
+    assert.equal(result.solid_count, result.mesh_solids, why);
+    assert.equal(result.mesh_components, result.mesh_solids + result.internal_cavities, why);
+    assert.equal(result.purpose.declared, true, why);
+    assert.equal(result.ready, true, why);
+    assert.ok(!result.purpose.gravity_stops?.some(stop => stop.status !== "pass"), why);
+  }
+});
+
+test("a stopped socket supports a tapered tip, but a sliding bore or a distant floor cannot", runtime, () => {
+  const [level, tilted, steep, horizontal, open, chute, sloping, loose, low] = purposes([
+    {}, {angle: 11}, {angle: 52}, {open_bore: true, angle: 90},
+    {open_bore: true}, {angle: 22, open_bore: true}, {angle: 52, open_bore: true},
+    {play: 3}, {angle: 52, play: 3}
+  ].map(params => ["project_captive_nib.py", params]));
+  for (const good of [level, tilted]) {
+    assert.equal(good.ready, true, JSON.stringify(good.purpose.blocked));
+    assert.match(good.purpose.not_checked.join(" "), /Buffer.*Cup.*force/i);
+    assert.equal(good.purpose.gravity_stops[0].member, "Buffer");
+    assert.equal(good.purpose.gravity_stops[0].bearing, "Cup");
+  }
+  assert.equal(tilted.purpose.gravity_stops[0].directions.length, 2);
+  assert.equal(steep.ready, true, JSON.stringify(steep.purpose.blocked));
+  // The axis of a horizontal sleeve has no downhill component.
+  assert.equal(horizontal.ready, true, JSON.stringify(horizontal.purpose.blocked));
+  for (const unsupported of [open, chute, sloping, loose, low]) {
+    assert.equal(unsupported.ready, false, unsupported.said);
+    assert.match(find(unsupported,"part connections").says, /no load path/i);
+    assert.equal(unsupported.purpose.gravity_stops, undefined);
+  }
+});
+
+test("a sloped recess cannot keep a loose plaque by its roof or walls", runtime, () => {
+  const angles = [15, 20, 29, 48];
+  const cases = angles.flatMap(angle => [false, true].map(rim => ["project_plaque.py", {angle, rim}]));
+  const rows = purposes(cases);
+  for (let i = 0; i < rows.length; i += 2) {
+    const loose = rows[i], stopped = rows[i + 1];
+    assert.equal(loose.ready, false, loose.said);
+    assert.match(find(loose, "part connections").says, /no load path.*Plaque/i);
+    assert.equal(stopped.ready, true, JSON.stringify(stopped.purpose.blocked));
+  }
+});
+
+test("a reference name cannot supply a mass for an external body in use()", runtime, () => {
+  const [external] = purposes([["project_rod.py", {}, {for: "a moving guide", modelled_on: "a pin holder", holds: []}]]);
+  assert.equal(external.ready, false);
+  assert.match(find(external, "holds").says, /separate payload.*mass/);
+});
+
+test("an action described by a holder still needs the actual payload and mounting path", runtime, () => {
+  const cases = [
+    {for: "keeps my phone upright on the wall by the bed", modelled_on: "a magnetic phone holder"},
+    {for: "keeps headphones off the desk", modelled_on: "a headphone hanger"},
+  ];
+  for (const result of purposes(cases.map(p => ["project_shelf_seat.py", {seat: "flat"}, {...p, mounts: null}]))) {
+    assert.equal(result.ready, false, result.said);
+    assert.match(find(result,"holds").says, /mass/);
+    assert.match(find(result,"mounts").says, /into the world/);
+  }
+});
+
+test("a nearly level sleeve relies on friction, never a geometric stop", runtime, () => {
+  const angles = [0, 1, 10, 20, 30, 45];
+  const rows = purposes(angles.map(angle => ["project_shelf_seat.py", {seat: "sleeve", angle}]));
+  for (const [i, result] of rows.entries()) {
+    const angle = angles[i], notes = result.purpose.not_checked.join(" ");
+    assert.equal(result.ready, angle <= 20, JSON.stringify({angle, blocked: result.purpose.blocked}));
+    if (!angle) {
+      assert.doesNotMatch(notes, /downhill/);
+    } else if (angle <= 20) {
+      assert.match(notes, /Slide.*downhill.*sliding/i);
+      const stop = result.purpose.gravity_stops[0];
+      assert.equal(stop.status, "not_checked");
+      assert.equal(stop.reason, "friction_required");
+      assert.equal(stop.capacity_verified, false);
+      near(stop.required_static_mu, Math.tan(angle * Math.PI / 180), 0.001, "inclined guide friction");
+    } else {
+      assert.match(find(result, "part connections").says, /no load path/i);
+    }
+  }
+});
+
+test("a loose segment on one ledge reports sliding and tipping separately", runtime, () => {
+  const [slope, tip, flat] = purposes(["chute", "corner", "flat"].map(seat => ["project_shelf_seat.py", {seat}]));
+  for (const result of [slope, tip, flat]) assert.equal(result.ready, true, JSON.stringify(result.purpose.blocked));
+  assert.match(slope.purpose.not_checked.join(" "), /Slide.*downhill.*sliding/i);
+  assert.match(tip.purpose.not_checked.join(" "), /centre of mass.*Slide.*tipping/i);
+  assert.doesNotMatch(flat.purpose.not_checked.join(" "), /downhill path|projects beyond/);
+});
+
+test("a compound-angle bore needs an actual stop, including on off-centre contacts", runtime, () => {
+  const axis = {yaw: 0, slope: 11, roll: 0, point: true};
+  const [through, blind, shifted, press] = purposes([
+    {open: true}, {}, {...axis, radius: 4.2, offset: 0.05}, {...axis, radius: 3.95},
+  ].map(p => ["project_sloped_insert.py", p]));
+  assert.equal(through.ready, false, through.said);
+  assert.match(find(through, "part connections").says, /no load path.*Pin/i);
+  for (const seat of [blind, shifted]) assert.equal(seat.ready, true, JSON.stringify(seat.purpose.blocked));
+  assert.ok(blind.purpose.classes.includes("holder"));
+  assert.match(blind.purpose.not_checked.join(" "), /no separate payload/i);
+  assert.equal(press.purpose.gravity_stops[0].status, "not_checked");
+  assert.equal(press.purpose.gravity_stops[0].reason, "initial_overlap");
+  assert.match(press.purpose.not_checked.join(" "), /Pin.*unverified/i);
+});
+
+test("a failed stop check reports uncertainty for the seat and everything resting on it", runtime, () => {
+  const checker = fileURLToPath(new URL("./cad_purpose_project_check.py", import.meta.url));
+  const r = spawnSync(python, ["-I", "-B", "-c", `
+import json, sys, tempfile
+sys.path.insert(0, ${JSON.stringify(path.dirname(checker))})
+from cad_purpose_project_check import purpose
+import interlocks
+
+def fail(*args, **kwargs):
+    raise RuntimeError("forced BRep failure")
+
+def inspect():
+    with tempfile.TemporaryDirectory() as folder:
+        return purpose("project_sloped_insert.py",
+                       {"yaw": 0, "slope": 0, "roll": 0, "point": True, "cap": True}, folder)
+
+full = inspect()
+interlocks.MAX_TOTAL_BOOLEAN_OPS = 1
+limited = inspect()
+interlocks.verify_interface = fail
+print(json.dumps([full, limited, inspect()]))
+`], { encoding: "utf8", timeout: 60000 });
+  assert.equal(r.status, 0, r.stderr);
+  const [p, limited, error] = JSON.parse(r.stdout.trim().split("\n").at(-1));
+  assert.equal(p.ready, true, JSON.stringify(p.blocked));
+  assert.equal(p.gravity_stops[0].status, "pass");
+  assert.equal(limited.gravity_stops[0].reason, "untested_budget_exceeded");
+  assert.equal(error.gravity_stops[0].reason, "probe_error");
+  for (const result of [limited, error]) {
+    assert.equal(result.gravity_stops[0].status, "not_checked");
+    const check = result.requirements.find(x => x.requirement === "gravity stop");
+    assert.equal(check.status, "not_checked");
+    assert.match(check.says, /Cap/);
+    assert.match(check.says, /Pin/);
+    assert.doesNotMatch(JSON.stringify(result.requirements), /no load path/i);
+  }
+});
+
+test("contact alone cannot hold a socket half or a vertical strap",runtime,()=>{
+  const open=purposes([["project_captured.py",{strap:true}],["project_rod.py",{design:"ball"}]]);
+  for(const r of open){
+    assert.equal(r.ready,false);
+    assert.match(find(r,"part connections").says,/no load path/i);
+  }
+});
+
 test("a bar, tube or spring held loosely in bores or over a sleeve is carried by them, and its settling said to be unchecked", runtime, () => {
-  const [rings, dip, stop, sleeve, close] = purposes([{}, { slope: 20 }, { slope: 45, design: "blind" }, { design: "sleeve", strap: true }, { air: 0.1 }].map((p) => ["project_captured.py", p]));
+  const [rings, dip, stop, sleeve, close] = purposes([{}, { slope: 20 }, { slope: 45, design: "blind" }, { design: "sleeve", strap: true }, { air: 0.1 }].map(capturedFixture));
   for (const r of [rings, dip, stop, sleeve]) {
     assert.equal(r.ready, true, r.said + JSON.stringify(r.purpose.blocked));
     assert.equal(find(r, "support of"), undefined, r.said);
@@ -1202,7 +1435,7 @@ test("a bar, tube or spring held loosely in bores or over a sleeve is carried by
   // A close fit is contact as drawn: nothing to settle. The same bar, bought rather than held, weighs as much.
   assert.ok(!close.purpose.not_checked.some((n) => SETTLES.test(n)));
   assert.deepEqual(grams(close, ""), grams(rings, ""));
-  const hardware = inspect("project_captured.py", "solid", {}, { design: "sleeve", strap: true }, (s) => s.replace('"holds": [{"body": "bar", "mass_g": 60}]', '"hardware": [{"body": "bar", "mass_g": 60}]').replace('"held:bar"', '"hardware:bar"'));
+  const hardware = inspect("project_captured.py", "solid", {}, { design: "sleeve", strap: true }, (s) => s.replace('PURPOSE = {','PURPOSE = {'+JSON.stringify(fixedStrap).slice(1,-1)+',').replace('"holds": [{"body": "bar", "mass_g": 60}]', '"hardware": [{"body": "bar", "mass_g": 60}]').replace('"held:bar"', '"hardware:bar"'));
   assert.equal(hardware.valid, true, JSON.stringify(hardware.problems));
   assert.equal(hardware.purpose.ready, true, JSON.stringify(hardware.purpose.blocked));
   assert.ok(hardware.purpose.not_checked.some((n) => SETTLES.test(n)));
@@ -1233,7 +1466,7 @@ test("a loose bar that would slide out, or that one tape has to hold down on ano
   const loose = { length: 200, bar_x: 55 };           // its middle is past both blocks: the far one holds its end down
   // Friction on its own weight holds it to 21.8 degrees (0.4), so not at 25; the test above has it at 20.
   // A bore drawn to the bar's own size, or under it, still prints with some air: that proves no clamp.
-  const airs = [0.3, 0.1, 0, -0.05], all = purposes([...airs.map((air) => ({ ...loose, air })), ...airs.map((air) => ({ ...loose, air, strap: true })), { slope: 25 }, { slope: 45, length: 160 }].map((p) => ["project_captured.py", p]));
+  const airs = [0.3, 0.1, 0, -0.05], all = purposes([...airs.map((air) => ({ ...loose, air })), ...airs.map((air) => ({ ...loose, air, strap: true })), { slope: 25 }, { slope: 45, length: 160 }].map(capturedFixture));
   const tied = all.splice(airs.length, airs.length);
   for (const r of all) {
     assert.equal(r.ready, false, r.said);
@@ -1243,7 +1476,7 @@ test("a loose bar that would slide out, or that one tape has to hold down on ano
   for (const r of tied) assert.equal(r.ready, true, "one structure holds both ends, loose or pressed in: " + r.said + JSON.stringify(r.purpose.blocked));
 });
 
-test("purpose distinguishes explicitly declared material from default PLA density fallback", () => {
+test("purpose distinguishes explicitly declared material from an unassigned density scenario", () => {
   const cadDir = fileURLToPath(new URL("../src/cad/", import.meta.url));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cad-purpose-mat-"));
   try {
@@ -1267,13 +1500,13 @@ test("purpose distinguishes explicitly declared material from default PLA densit
     };
 
     const omitted = runPy('PURPOSE = {"for": "protective camera case", "modelled_on": "silicone bumper"}\n');
-    assert.equal(omitted.compiled.material, "pla");
+    assert.equal(omitted.compiled.material, "unspecified");
     assert.equal(omitted.compiled.material_declared, false);
-    assert.equal(omitted.inspected.material, "pla");
+    assert.equal(omitted.inspected.material, "unspecified");
     assert.equal(omitted.inspected.material_declared, false);
 
     const blank = runPy('PURPOSE = {"for": "protective camera case", "modelled_on": "silicone bumper", "material": "   "}\n');
-    assert.equal(blank.compiled.material, "pla");
+    assert.equal(blank.compiled.material, "unspecified");
     assert.equal(blank.compiled.material_declared, false);
     assert.equal(blank.inspected.material_declared, false);
 
@@ -1434,7 +1667,8 @@ def build():
 def use():
   base = Pos(0, 0, 2) * Box(40, 40, 4); base.label = "Base"
   inlay = Pos(0, 0, 5) * Box(20, 20, 2); inlay.label = "Inlay"
-  return Compound(children=[base, inlay])
+  obstacle = Pos(0, 0, -50) * Box(120, 120, 4); obstacle.label = "world:bench"
+  return Compound(children=[base, inlay, obstacle])
 `);
       return p;
     };
@@ -1602,4 +1836,268 @@ test("symlinked and >1 MiB sidecar project manifests are refused by purpose.py a
   } finally {
     fs.rmSync(outside, { recursive: true, force: true });
   }
+});
+
+test("use() cannot silently drop a payload, count it twice or bury one in another", runtime, () => {
+  const change = (from,to) => inspect("held_twins.py","solid",{},{},s=>s.replace(from,to));
+  const missed = change(', {"body": "right", "mass_g": 100}', "");
+  assert.equal(missed.ready, false);
+  assert.match(missed.purpose.blocked.join(" "), /held:right/);
+  const repeated = change('"right", "mass_g"', '"left", "mass_g"');
+  assert.equal(repeated.ready, false);
+  assert.match(repeated.purpose.blocked.join(" "), /once|duplicate/i);
+  const duplicate = change("held:right","held:left");
+  assert.match(duplicate.purpose.blocked.join(" "), /held:left/);
+  const overlapping = change("Pos(25, 0, 18)", "Pos(-20, 0, 18)");
+  assert.equal(overlapping.ready, false);
+  assert.match(overlapping.purpose.blocked.join(" "), /held:left.*held:right/);
+});
+
+test("a mistyped service load, eye or reach cannot become a smaller default", runtime, () => {
+  const r = spawnSync(python,["-I","-B","-c",`
+import sys
+sys.path.insert(0,sys.argv[1])
+from purpose import compile_purpose
+for key, value in [('jolt_g','5'),('jolt_g',-4),('press_n',True),('press_n','80 N'),
+                   ('reach_mm','500'),('reach_mm',0),('user',[0,1,True]),('faces','phone'),
+                   ('faces',{'body':'phone','within_deg':-1}),('faces',{'body':'phone','within_deg':'5'})]:
+    try:
+        out=compile_purpose({'for':'test','modelled_on':'sample',key:value})
+    except ValueError as e:
+        assert key in str(e), str(e)
+    else:
+        assert any(error for name,error in out['requirements'] if name==key), (key,value)
+`,path.dirname(worker)],{encoding:"utf8"});
+  assert.equal(r.status,0,r.stderr);
+});
+
+test("a tape sizing check cannot verify adhesive capacity or treat edge peel as static shear", runtime, () => {
+  const [small,larger,heavy] = purposes([["project_brackets.py",{}], ["load_arm.py",{}],
+    ["project_brackets.py",{third:true,wide:130,drill_x:12},{holds:[{body:"drill",mass_g:1200}]}]]);
+  assert.deepEqual(taped(heavy), [[4800,"fail"]]);
+  const under = find(small,"tape on wall, sustained");
+  assert.equal(under.status,"fail",under.says);
+  assert.ok(under.reference_area_mm2 > 800 * 5.7);
+  assert.match(under.says,/area/i);
+  const tape = find(larger,"tape on wall, sustained");
+  assert.equal(tape.status,"pass",tape.says);
+  assert.equal(tape.unverified_capacity,true);
+  assert.doesNotMatch(tape.says,/allowed/);
+  assert.match(tape.says,/unverified/);
+  assert.match(tape.source,/3m\.com/);
+  assert.ok(larger.purpose.not_checked.some(n=>/peel/i.test(n)));
+});
+
+test("a sideways push can spin a stand without translating it or tipping it",runtime,()=>{
+  const r=spawnSync(python,["-I","-B","-c",`
+import sys,numpy as np
+sys.path.insert(0,sys.argv[1])
+from purpose import _Contact
+sq=np.array([[-10,-10,0],[10,-10,0],[10,10,0],[-10,10,0]],float)
+g={'area':400.,'centroid':np.zeros(3),'normal':np.array([0,0,-1.]),'tri':sq[[[0,1,2],[0,2,3]]],'static_mu':.4}
+c=_Contact(g,'rests',[('load',1000.,np.zeros(3))])
+F=np.array([0.,0.,-10.])
+push=np.array([0.,1.,0.])
+M=np.zeros(3)
+for side in [-1,1]:
+    # Even all 10 N at a radius of sqrt(200) can supply < 57 N mm.
+    p=np.array([100.*side,0.,0.])
+    row=c.row(*c.press(F,M,p,push))
+    assert not row['tips'] and row['slides'] and row['required_static_mu']>.70, row
+    assert abs(row['twist_n_mm']-100)<1e-8
+    pressed=c.worst_presses(F,M,np.array([M,p]),np.array([push,push]))
+    assert any(k==1 for _,k in pressed), pressed
+    # A single force through the centre of pressure demands no friction couple,
+    # even off-centre. Tipping onset at the actual edge has no restoring margin.
+    load=F+push
+    line=c.row(load,np.cross(np.array([5.*side,0.,0.]),load))
+    assert not line['tips'] and not line['slides'] and abs(line['required_static_mu']-.1)<1e-9, line
+    assert c.row(F,np.cross(np.array([10.*side,0.,0.]),F))['tips']
+`,path.dirname(worker)],{encoding:"utf8"});
+  assert.equal(r.status,0,r.stderr);
+});
+
+test("duplicate, overwritten or misspelled PURPOSE data cannot silently weaken a load",runtime,()=>{
+  const r=spawnSync(python,["-I","-B","-c",`
+import sys,tempfile,pathlib
+sys.path.insert(0,sys.argv[1])
+from purpose import read,compile_purpose
+with tempfile.TemporaryDirectory() as tmp:
+    file=pathlib.Path(tmp)/'case.py'
+    for text in ["PURPOSE={'holds':[{'body':'cup','mass_g':500,'mass_g':50}]}",
+                 "PURPOSE={}\\nif True: PURPOSE={'jolt_g':10}",
+                 "PURPOSE={}\\nPURPOSE['jolt_g']=9", "PURPOSE={}\\nPURPOSE.update({'jolt_g':9})"]:
+        file.write_text(text)
+        assert read(file)[1], text
+for data in [{'user':[0,0,1],'reach_mm':200},{'user':[0,0,1],'faces':{}},{'press_n':10},{'jolts_g':7},{'press_N':110},{'for':True},{'mounts':{}},{'holds':False},
+             {'mounts':[{'body':'desk','by':'rests','static_muu':.08}]},
+             {'mounts':[{'body':'wall','by':'tape'},{'body':'wall','by':'tape'}]}]:
+    try:
+        out=compile_purpose({'for':'assembly','modelled_on':'sample',**data})
+        assert any(error for _,error in out['requirements']), data
+    except ValueError: pass
+`,path.dirname(worker)],{encoding:"utf8"});
+  assert.equal(r.status,0,r.stderr);
+});
+
+test("parallel pads on different levels cannot be merged into one bearing or adhesive plane",runtime,()=>{
+  for(const by of ["rests","tape"]){
+    const r=inspect("shelf_base.py", "solid", {}, {}, s=>s.replaceAll('tray','block').replace('"by": "rests"', '"by": "'+by+'"')
+      .replace("return Pos(0, 0, 2.5) * Box(100, 60, 5)", "return Pos(0,0,10)*Box(100,60,4) + Pos(-30,0,4)*Box(20,20,8) + Pos(30,0,6)*Box(20,20,4)")
+      .replace("base = Pos(0, 0, 0 + 2.5) * Box(100, 60, 5)", "base = build()")
+      .replace("Pos(0, 0, -10) * Box(300, 20, 20)", "Pos(0,0,-10)*Box(300,120,20) + Pos(30,0,2)*Box(50,70,4)"));
+    assert.equal(r.valid,true,r.said);
+    assert.equal(r.ready,false,JSON.stringify(r.purpose.requirements));
+    assert.ok(r.purpose.requirements.some(q=>q.status==="not_modelled" && /plane|flat patch/.test(q.says)),JSON.stringify(r.purpose));
+  }
+});
+
+test("a structural weight load follows the actual held object's centre of mass and cannot be counted twice", runtime, ()=>{
+  const runLoad=(point,{repeat=false,z=13,normal=[0,0,1],edit=""}={})=>bar({},s=>{
+    const weight='{"name":"gravity", "weight_of":"load", "normal":'+JSON.stringify(normal)+(point?', "point_mm":'+point:'')+'}';
+    return s.replace('"structural":{"body"', '"holds":[{"body":"load","mass_g":10}], "structural":{"duty":"instantaneous","body"')
+      .replace(/"loads":\[.*\],/,'"loads":['+weight+(repeat?','+weight.replace('"gravity"','"duplicate"'):'')+'],')
+      .replaceAll('"can_pull":False','"can_pull":True')
+      .replace('    return Compound(children=[b])','    weight = Pos(-5,20,'+z+')*Box(8,20,10)'+edit+'; weight.label="held:load"\n    return Compound(children=[b, weight])');
+  }).purpose;
+  const weigh=(...args)=>runLoad(...args).structural;
+  const misplaced=weigh("[-5,5,8]");
+  assert.equal(misplaced.status,"refused");
+  assert.match(misplaced.refusal.message,/line of action/);
+  assert.match(weigh("[-5,20,8]",{repeat:true}).refusal.message,/once/);
+  for(const [point,z] of [[null,13],["[-5,20,8]",8]]){
+    const result=weigh(point);
+    assert.equal(result.status,"ok",JSON.stringify(result.refusal));
+    assert.deepEqual(result.loads[0].point_mm.map(v=>Math.round(v)),[-5,20,z]);
+    assert.equal(result.loads[0].weight_of,"load");
+    assert.equal(result.loads[0].area_mm2,160,"8 × 20 mm footprint on a 10 × 40 mm bar");
+    assert.match(result.loads[0].contact_basis,/shared horizontal footprint/);
+    assert.ok(Math.abs(result.loads[0].force_n[2]+.0981)<1e-4);
+  }
+  const bored=weigh(null,{edit:" - Pos(-5,20,13)*Box(2,8,20)"});
+  assert.equal(bored.status,"ok",JSON.stringify(bored.refusal));
+  assert.equal(bored.loads[0].area_mm2,144,"the bore transmits no pressure");
+  assert.match(weigh(null,{normal:[0,1,0]}).refusal.message,/upward horizontal seat/);
+  const gap=runLoad(null,{z:13.2});
+  assert.match(gap.structural.refusal.message,/no flat face on the selected seat/);
+  const contact=gap.requirements.find(row=>row.contact_body==="load");
+  assert.equal(contact.unverified_contact,true);
+  near(contact.gap_mm,.2,1e-6);
+  // COM is still above the footprint, but too far from its centre for full linear bearing.
+  const eccentric=weigh(null,{edit:" + Pos(-5,32,20)*Box(8,22,8)"});
+  assert.equal(eccentric.refusal.code,"load-would-lift");
+  assert.equal(eccentric.displacement,null);
+});
+
+test("counterweight threshold keeps payload and hardware fixed, checks every edge and re-optimises shocks", runtime, () => {
+  const result = spawnSync(python, ["-I", "-B", "-c", `
+import sys, math, numpy as np
+sys.path.insert(0,sys.argv[1])
+from purpose import _Contact, G
+ring=np.array([[-20,-20,0],[20,-20,0],[20,20,0],[-20,20,0]],float)
+g=dict(area=1600.,centroid=np.zeros(3),normal=np.array([0,0,-1.]),tri=ring[[[0,1,2],[0,2,3]]])
+body=[('foot',200.,np.array([0.,0.,15.])),('stem',200.,np.array([0.,0.,15.]))]
+def limit(fixed,j=0.,force=()):
+    return _Contact(g,'rests',body+fixed).balance_limit(body,fixed,j,force)
+# A thin reserve and the same overhang must never both be reported as 0.0 mm.
+stand=_Contact(g,'rests',body)
+for x in (19.998,20.,20.002):
+    down=np.array([0.,0.,-1.])
+    row=stand.row(down,np.cross(np.array([x,0.,0.]),down))
+    assert row['tips']==(x>=20.) and abs(row['tip_margin_mm']-(20.-x))<1.e-10, row
+# The moment of a 100 g payload at x=50 mm is balanced by 150 g at x=0.
+outboard=[('tool',100.,np.array([50.,0.,60.]))]
+assert abs(limit(outboard)['tip_or_lift_threshold_g']-150) < 1e-7
+assert limit(outboard)['modelled_printed_mass_g']==400
+hardware=[('bolt',50.,np.array([-20.,0.,15.]))]
+assert abs(limit(outboard+hardware)['tip_or_lift_threshold_g']-50) < 1e-7
+# Worst force direction in a spherical 0.4 g jolt is tangent to that sphere.
+payload=[('tool',100.,np.array([0.,0.,60.]))]
+height=20*math.sqrt(1-.4**2)/.4
+need=100*(60-height)/(height-15)
+assert abs(limit(payload,.4)['tip_or_lift_threshold_g']-need) < 1e-7
+assert limit(payload) is None and limit(outboard,.99) is None
+# Gravity and a 1 N push at 70 mm about a rim 20 mm from the centre.
+for sign in (-1,1):
+    forces=np.array([[.1,0,0],[0,sign,0]])
+    for at in [np.array([0.,0.,70.]),np.array([[0.,0.,10.],[0.,0.,70.]])]:
+        q=limit(payload,0.,[(at,forces)])
+        assert abs(q['tip_or_lift_threshold_g']-(70*1000/(20*G)-100)) < 1e-7
+# A normal pull at the centre can lift off without any edge torque.
+assert abs(limit(payload,0.,[(np.zeros(3),np.array([[0.,0.,2.]]))])['tip_or_lift_threshold_g']-(2000/G-100))<1e-7
+`,path.dirname(worker)],{encoding:"utf8"});
+  assert.equal(result.status,0,result.stderr);
+});
+
+test("a loose group of hardware needs a chain of contact back to the printed part", runtime, () => {
+  const evaluate = z => inspect("strip_square.py", "solid", {}, {}, () => `from build123d import *
+P = {}
+PURPOSE = {"for": "a self-contained counterweight", "modelled_on": "window balance", "material": "PLA",
+           "hardware": [{"body": "weight", "mass_g": 10}]}
+def build():
+    return Pos(0, 0, 4) * Box(20, 20, 8)
+def use():
+    part = build()
+    part.label = "body"
+    lower = Pos(0, 0, ${z}) * Box(10, 10, 10)
+    upper = Pos(0, 0, ${z + 10}) * Box(10, 10, 10)
+    lower.label = upper.label = "hardware:weight"
+    return Compound(children=[part, upper, lower])
+`);
+  const loose = evaluate(70);
+  assert.equal(loose.valid, true);
+  assert.equal(loose.ready, false);
+  assert.match(loose.purpose.blocked.join(), /hardware:weight.*printed part/);
+  const attached = evaluate(13);
+  assert.equal(attached.ready, true, attached.purpose.blocked.join());
+  assert.match(attached.purpose.not_checked.join(), /hardware.*retention/i);
+});
+
+test("a connection without a support cannot disappear from a ready result", runtime, () => {
+  const run = (method, details) => inspect("strip_square.py", "solid", {}, {}, () => `from build123d import *
+P = {"print_in_place": False}
+PURPOSE = {"for": "a two-piece case", "modelled_on": "sliding case", "material": "PLA",
+           "connections": [{"name": "clasp", "by": "${method}", "between": ["Base", "Lid"]${details}}]}
+def build():
+    return Compound(children=[Pos(0, 0, 4) * Box(20, 20, 8), Pos(40, 0, 4) * Box(20, 20, 8)])
+def use():
+    base, lid = build().solids()
+    lid = Pos(-40, 0, 8) * lid
+    base.label, lid.label = "Base", "Lid"
+    return Compound(children=[base, lid])
+`);
+  const missing = run("magnet", ', "pairs": [["a", "b"]], "retention": "bond"');
+  assert.equal(missing.valid, true);
+  assert.equal(missing.ready, false);
+  assert.match(missing.purpose.blocked.join(), /hardware/);
+  assert.match(missing.purpose.blocked.join(), /mounts/);
+  const mechanical = run("snap", "");
+  assert.equal(mechanical.ready, true, mechanical.purpose.blocked.join());
+  assert.equal(find(mechanical, "connection clasp").unverified_capacity, true);
+  assert.match(mechanical.purpose.not_checked.join(), /load capacity of clasp/);
+});
+
+test("connection inputs reject ignored loads, duplicate physical sites and unmodelled acceleration", runtime, () => {
+  const r = spawnSync(python, ["-I", "-B", "-c", `
+import sys
+sys.path.insert(0, sys.argv[1])
+from purpose import compile_purpose
+from connections import connections
+magnet = dict(name="seam", by="magnet", between=["Base","Lid"], pairs=[["a","b"]], retention="bond")
+assert len(connections({"connections":[magnet, dict(magnet, name="other", pairs=[["c","d"]])]})) == 2
+for bad in ([dict(magnet, open_n=500)], [dict(magnet, pair_specs=[])],
+            [dict(name="snap", by="snap", between=["a","b"], release_max_n=1)],
+            [magnet, dict(magnet, name="copy")],
+            [magnet, dict(magnet, name="reversed", between=["Lid","Base"], pairs=[["b","a"]])],
+            [magnet, dict(magnet, name="again", pairs=[["a","c"]])]):
+    try: connections({"connections": bad})
+    except ValueError: pass
+    else: raise AssertionError(bad)
+# A disc in the middle of a stack can act on two distinct seams.
+back = dict(magnet, name="back", between=["Lid","Frame"], pairs=[["b","c"]])
+assert len(connections({"connections": [magnet, back]})) == 2
+request = compile_purpose({"for":"a two-piece toy","modelled_on":"a puzzle","jolt_g":3})
+assert any(k=="mounts" and problem for k, problem in request["requirements"])
+`, path.dirname(worker)], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
 });

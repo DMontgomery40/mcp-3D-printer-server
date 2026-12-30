@@ -23,56 +23,122 @@ import numpy as np
 
 KINDS = ('tape', 'rests', 'screw', 'clamp', 'hook', 'other')
 G = 9.81
-DENSITY = {
-    'pla': 1.24,
-    'petg': 1.27,
-    'abs': 1.04,
-    'asa': 1.07,
-    'tpu': 1.21,
-    'tpu 75a': 1.17,
-    'tpu75a': 1.17,
-    'tpu 85a': 1.18,
-    'tpu85a': 1.18,
-    'tpu 90a': 1.24,
-    'tpu90a': 1.24,
-    'tpu 95a': 1.22,
-    'tpu 95a hf': 1.22,
-    'tpu95a': 1.22,
-    'tpu95ahf': 1.22,
-    'tpu for ams': 1.26,
-    'tpu ams': 1.26,
-    'tpu 68d': 1.26,
-    'tpu68d': 1.26,
-    'pc': 1.20,
-    'pa': 1.14,
-    'nylon': 1.14,
-}
+# Family densities are retained for older, unbranded designs. Exact grades below use the same
+# pinned source as cad_materials. A slicer preset is not a measurement of a printed part.
+FILAMENT = {'pla': 1.24, 'petg': 1.27, 'abs': 1.04, 'asa': 1.07, 'tpu': 1.21, 'pc': 1.20, 'pa': 1.14, 'nylon': 1.14,
+            'abs-gf': 1.08, 'asa-cf': 1.02, 'eva': 0.94, 'hips': 1.06, 'pa-cf': 1.09, 'pa-gf': 1.14, 'pa6-cf': 1.10,
+            'pa6-gf': 1.14, 'paht-cf': 1.06, 'pctg': 1.29, 'pe': 0.95, 'pe-cf': 0.95, 'pet-cf': 1.29, 'petg-cf': 1.25, 'pha': 1.24, 'pla-cf': 1.22,
+            'pp': 0.93, 'pp-cf': 1.01, 'pp-gf': 1.05, 'ppa-cf': 1.17, 'ppa-gf': 1.17, 'pps': 1.36, 'pps-cf': 1.26,
+            'petg-hf': 1.28, 'tpu-75a': 1.17, 'tpu-85a': 1.18, 'tpu-90a': 1.24, 'tpu-95a': 1.22, 'tpu-95a-hf': 1.22, 'tpu-ams': 1.26, 'tpu-68d': 1.26}
+
+def _grade_key(name):
+    clean = re.sub(r'\s*\(', '(', str(name).strip().lower())
+    return re.sub(r'[\s_/-]+', '-', clean)
+
+
+GRADES = {_grade_key(r['grade']): r for r in json.loads(Path(__file__).with_name('materials.json').read_text('utf8'))}
+PROFILE_IDS = {r['id'].lower(): k for k, r in GRADES.items()}
+# Match whole product names. Do not guess an exact commercial formulation from an unqualified family.
+FAMILIES = json.loads(Path(__file__).with_name('families.json').read_text('utf8'))
+for _label, _basis in FAMILIES['density'].items():
+    FILAMENT[_label] = _basis['g_cm3']
+ALIASES = {k: _grade_key(v) for k, v in FAMILIES['aliases'].items()
+           if _grade_key(v) in FILAMENT and (k not in FILAMENT or k in ('tpu-68d', 'nylon'))}
+# Do not equate one generic PA subtype to another's measurement.
+ALIASES.update({'pa6': 'pa', 'pa66': 'pa',
+                'bambu-tpu-68d': 'bambu-tpu-for-ams', 'bambu-tpu-75a': 'bambu-tpu-75a(2.85mm)'})
+for _key in GRADES:
+    if _key.startswith('bambu-'):
+        _short = _key[6:]
+        if _short not in FILAMENT and _short not in ALIASES and _short != 'pva':
+            ALIASES[_short] = _key
+# Keep measurements on a maker or a particular polymer subtype separate from the nominal family value.
+for _key, _fallback in list(ALIASES.items()):
+    if _fallback in FILAMENT and _key not in ('nylon', 'tpu-for-ams', 'tpu-68d', 'tpu68d', 'pa-ht-cf', 'pet-g'):
+        FILAMENT.setdefault(_key, FILAMENT[_fallback])
+        del ALIASES[_key]
+# The median is only a scenario when no stock was specified. Show the full reference range as well.
+_REFERENCE_DENSITIES = sorted(r['reference']['density_g_cm3'] for r in GRADES.values()
+                              if r['role'] in ('standard', 'filled') and 'density_g_cm3' in r.get('reference', {}))
+_DENSITY_SCENARIO = (_REFERENCE_DENSITIES[(len(_REFERENCE_DENSITIES)-1)//2] + _REFERENCE_DENSITIES[len(_REFERENCE_DENSITIES)//2]) / 2
+
+for _key, _record in GRADES.items():
+    if _record['role'] in ('foam', 'support') and _record['polymer'] != 'HIPS':
+        continue
+    _ref = _record.get('reference', {})
+    _family = _grade_key(_record['polymer'])
+    # A generic PC or nylon preset can inherit an unrelated density. Never take it for a measurement.
+    if 'density_g_cm3' in _ref:
+        FILAMENT[_key] = _ref['density_g_cm3']
+        # Unbranded variants use that formulation as a density proxy. Keep
+        # measurements and sheet provenance bound to their own identifiers.
+        if _key.startswith("bambu-") and ALIASES.get(_key[6:]) == _key:
+            FILAMENT.setdefault(_key[6:], FILAMENT[_key])
+            del ALIASES[_key[6:]]
+    elif _family in FILAMENT:
+        FILAMENT[_key] = FILAMENT[_family]
+    else:
+        FILAMENT[_key] = _record['profile_density_g_cm3']
 
 
 def _material_density(material):
-    """Resolve filament density (g/cm^3), normalizing whitespace/hyphens and matching exact TPU Shore grades."""
-    norm = re.sub(r'[\s\-_]+', ' ', material.strip().lower()).strip()
-    if norm in DENSITY:
-        return DENSITY[norm]
-    compact = norm.replace(' ', '')
-    if compact in DENSITY:
-        return DENSITY[compact]
-    if 'tpu' in norm:
-        for key in ('tpu for ams', 'tpu ams', 'tpu 68d', 'tpu68d', 'tpu 95a hf', 'tpu 95a', 'tpu95a', 'tpu 90a', 'tpu90a', 'tpu 85a', 'tpu85a', 'tpu 75a', 'tpu75a'):
-            if key in norm or key.replace(' ', '') in compact:
-                return DENSITY[key]
-        return DENSITY['tpu']
-    first = norm.split()[0] if norm else ''
-    return DENSITY.get(first, DENSITY['pla'])
+    return FILAMENT.get(_filament(material))
 
 
-# What a 3MF project may say its filaments are, project_3mf(materials=[...]), by the filament types Bambu Studio has presets
-# for (BBL filament profiles, December 2026). The foaming ones are left out: they print lighter than their filament weighs.
-FILAMENT = {'pla': 1.24, 'petg': 1.27, 'abs': 1.04, 'asa': 1.07, 'tpu': 1.21, 'pc': 1.20, 'pa': 1.14, 'nylon': 1.14,
-            'abs-gf': 1.08, 'asa-cf': 1.02, 'bvoh': 1.13, 'eva': 0.94, 'hips': 1.06, 'pa-cf': 1.09, 'pa-gf': 1.14, 'pa6-cf': 1.10,
-            'pa6-gf': 1.14, 'paht-cf': 1.06, 'pctg': 1.29, 'pe': 0.95, 'pe-cf': 0.95, 'pet-cf': 1.29, 'petg-cf': 1.25, 'pha': 1.24, 'pla-cf': 1.22,
-            'pp': 0.93, 'pp-cf': 1.01, 'pp-gf': 1.05, 'ppa-cf': 1.17, 'ppa-gf': 1.17, 'pps': 1.36, 'pps-cf': 1.26, 'pva': 1.24,
-            'tpu-75a': 1.17, 'tpu-85a': 1.18, 'tpu-90a': 1.24, 'tpu-95a': 1.22, 'tpu-95a-hf': 1.22, 'tpu-ams': 1.26, 'tpu-68d': 1.26}
+def _measurements(p):
+    """Effective densities for the actual toolpath. Scoped to one inspection, indexed by exact material."""
+    values = p.get('material_densities', [])
+    if not isinstance(values, list) or len(values) > 64:
+        raise ValueError('material_densities takes up to 64 measurements')
+    out = {}
+    for row in values:
+        if not isinstance(row, dict) or set(row) != {'name', 'g_cm3', 'source'}:
+            raise ValueError('Each material density needs name, g_cm3 and source')
+        label, value, source = row['name'], row['g_cm3'], row['source']
+        if (not isinstance(label, str) or not 1 <= len(label.strip()) <= 64 or not _number(value) or not 0 < value <= 25
+                or not isinstance(source, str) or not 1 <= len(source.strip()) <= 256):
+            raise ValueError('Supply the exact material, a positive measured density in g/cm³ and the measurement source')
+        key = _identity(label)
+        if key in out:
+            raise ValueError('Conflicting material density declarations')
+        out[key] = {'name': label, 'g_cm3': float(value), 'source': source}
+    return out
+
+
+def _stock_key(label, measurements):
+    key = _identity(label)
+    return key if key in measurements else _filament(label)
+
+
+def _mass_basis(label, measurements):
+    key = _stock_key(label, measurements)
+    if key in measurements:
+        return {**measurements[key], 'basis': 'declared_effective'}
+    if key is None:
+        record = GRADES.get(_identity(label))
+        if record:
+            return {'name': record['grade'], 'basis': record['role'] + '_feedstock',
+                    'feedstock_g_cm3': record.get('reference', {}).get('density_g_cm3', record['profile_density_g_cm3']),
+                    'limits': 'Before expansion or removal. Supply an effective printed density for service loads.'}
+        return {'name': label, 'basis': 'unknown', 'scenario_g_cm3': _DENSITY_SCENARIO,
+                'reference_span_g_cm3': [_REFERENCE_DENSITIES[0], _REFERENCE_DENSITIES[-1]],
+                'limits': 'Illustrative dense reference stocks only. No bounds on this material.'}
+    record = GRADES.get(key, {})
+    requested = _grade_key(label)
+    ident = _identity(label)
+    # The fallback may reuse a grade's density. Do not upgrade a family name or third-party label to evidence of that SKU.
+    direct = (requested == key or PROFILE_IDS.get(requested) == key or
+              (key in GRADES and ident == key))
+    ref = record.get('reference', {}) if direct else {}
+    origin = FAMILIES['density'].get(key)
+    return {'name': record.get('grade', label) if direct else label,
+            **({'resolved_family': key.upper()} if not direct else {}),
+            **({'family_source': origin['url']} if origin else {}), 'g_cm3': FILAMENT[key],
+            'basis': 'sheet_solid' if 'density_g_cm3' in ref else 'family_estimate',
+            **({'url': ref['url'], 'sheet_sha256': ref['sha256']} if ref else {}),
+            **({'profile_g_cm3': record['profile_density_g_cm3']} if direct and record and record['profile_density_g_cm3'] != FILAMENT[key] else {})}
+
+
 MAX_MANIFEST_BYTES = 1024 * 1024
 MAX_PART_STL_BYTES = 64 * 1024 * 1024
 
@@ -142,22 +208,21 @@ BALANCE_MM = 0.05       # a piece's centre of mass is known when every way to la
 HOLDER = re.compile(r'\b(holders?|hooks?|hangers?|stands?|docks?|mounts?|racks?|shel(f|ves)|brackets?|cradles?|caddy|caddies|organi[sz]ers?|holsters?)\b', re.I)
 VEHICLE = re.compile(r'\b(cars?|trucks?|vans?|dash|dashboard|vents?|windshield|windscreen|vehicles?|bikes?|bicycles?|handlebars?|scooters?|motorcycles?|strollers?|boats?)\b', re.I)
 SCREEN = re.compile(r'\b(phones?|iphones?|smartphones?|tablets?|ipads?|screens?|displays?|monitors?|kindles?|e-?readers?)\b', re.I)
-# 3M VHB static shear holds 1000 g on 0.5 in^2 for 10,000 min at 22 C and 500 g at 93 C (about 30 and 15 kPa); 3M
-# publishes no sustained tension rating, so the same figure bounds sustained tension. 3M's VHB structural glazing
-# guide designs short-term loads (wind) to 85 kPa (12 psi). Check: a 50 mm disc under a 230 g phone 60 mm out reads
-# about 11 kPa sustained, and a 5 N press over its ball almost nothing, as the bought mounts that work would.
-TAPE_SUSTAINED_KPA = {'vehicle': 15.0, 'indoor': 30.0}
-TAPE_SHORT_KPA = 85.0
+# 3M VHB 5930, "Tape Usage", p. 4. The static rule sizes bonded area
+# per supported weight. A timed shear test is not a sustained peel rating.
+TAPE_SOURCE = 'https://multimedia.3m.com/mws/media/2366476O/3m-vhb-tape-5930.pdf#page=4'
+TAPE_AREA_MM2_KG = 5700.0
+TAPE_SHORT_KPA = 85.0   # dynamic screening factor only, not a product or joint capacity
 FRICTION = 0.4          # printed plastic, or its pads, resting on wood, laminate or painted metal
-TOUCH_MM = 0.5          # a held object within this of the part sits on it, and so do two printed pieces on each other (a sliding fit's clearance)
-PATCH_MM = 0.2          # part surface within this of a world body is in contact with it
+TOUCH_MM = 0.5          # placement allowance for sliding fits, separate from support geometry
+PATCH_MM = 0.2          # coarse proximity for mechanical mounts and joint candidates
 FACE_MM2 = 1.0          # and share at least this much face where one carries the other: an edge or a corner joins nothing
 LEVEL_MM = 0.01         # supports whose gaps to a load, once it has settled, agree within this all bear it
 BORE_MM = 0.1           # a bore round a body is at least this loose once printed, however tight it is drawn
 INSIDE_MM = TOUCH_MM     # a held body may sink this far into the part (its volume inside over half its surface there) and still sit on it, and a pressed-in piece into another
 INSIDE_MM3 = 1.0        # and an overlap below this is a boolean sliver where faces meet, not a body inside the part
 INSIDE_SHARE = 0.5      # more than this share of a held body inside the part is buried, however thin (a 0.3 mm photo in a slab)
-SAME_SHAPE = 0.02       # use()'s part matches build()'s within this fraction: volume, surface area and each principal moment
+SAME_SHAPE = 0.02       # coarse volume check and proximity of interfaces in fused prints
 EXACT_MM = 0.03         # a 3MF project's use() shows its printed pieces themselves: every edge within this of the piece's surface (a layer is 0.08 mm or more)
 EXACT_MM3 = 0.001       # and the volume within this and 1e-7 of it (the kernel repeats a volume to 1e-9; the least dot a nozzle prints is about 0.01 mm^3)
 GROUPS = 20_000         # at most this many sets of touching bodies weighed when telling which of them print as one piece
@@ -184,11 +249,18 @@ def read(script):
     found = [n for n in tree.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'PURPOSE' for t in n.targets)]
     if not found:
         return None, ('declare it as one plain top-level assignment, PURPOSE = {...}' if _binds_purpose(tree) else None)
-    if len(found) > 1:
-        return None, 'declare exactly one top-level PURPOSE'
+    rest = ast.Module(body=[n for n in tree.body if n is not found[0]], type_ignores=[])
+    if len(found) > 1 or len(found[0].targets) != 1 or _binds_purpose(rest):
+        return None, 'declare exactly one top-level PURPOSE and do not modify it'
     try:
+        for d in (n for n in ast.walk(found[0].value) if isinstance(n, ast.Dict)):
+            keys = [ast.literal_eval(k) for k in d.keys]
+            if not all(isinstance(k, str) for k in keys):
+                return None, 'use text keys in each PURPOSE dictionary'
+            if len(keys) != len(set(keys)):
+                return None, 'duplicate key in PURPOSE: ' + next(k for k in keys if keys.count(k) > 1)
         value = ast.literal_eval(found[0].value)
-    except ValueError:
+    except (TypeError, ValueError):
         return None, 'PURPOSE must be a literal dictionary (no names or calls)'
     return (value, None) if isinstance(value, dict) else (None, 'PURPOSE must be a dictionary')
 
@@ -201,6 +273,13 @@ def _binds_purpose(tree):
         n = nodes.pop()
         if (isinstance(n, ast.Name) and n.id == 'PURPOSE' and isinstance(n.ctx, ast.Store)) or (isinstance(n, ast.alias) and (n.asname or n.name) == 'PURPOSE'):
             return True
+        if isinstance(n, ast.Subscript) and isinstance(n.ctx, (ast.Store, ast.Del)) or (
+                isinstance(n, ast.Attribute) and n.attr in {'update', 'clear', 'pop', 'popitem', 'setdefault', 'append', 'extend', 'remove', 'insert'}):
+            root = n.value
+            while isinstance(root, ast.Subscript):
+                root = root.value
+            if isinstance(root, ast.Name) and root.id == 'PURPOSE':
+                return True
         if not isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
             nodes += ast.iter_child_nodes(n)
     return False
@@ -222,7 +301,7 @@ def _effective_purpose(p, parameters):
     """Resolve numeric references against the protected parameters, never the running script's namespace."""
     allowed = {
         'jolt_g', 'press_n', 'reach_mm', 'user', 'faces.within_deg',
-        'holds.mass_g', 'hardware.mass_g', 'mounts.tape_mm',
+        'holds.mass_g', 'holds.capture.travel_mm', 'holds.capture.allowance_mm', 'holds.capture.directions', 'hardware.mass_g', 'mounts.tape_mm', 'mounts.static_mu', 'material_densities.g_cm3',
         'joints.holds_nm', 'joints.at', 'joints.axis',
         'structural.print_to_use_deg', 'structural.infill_percent', 'structural.max_displacement_mm',
         'structural.temperature.service_c', 'structural.temperature.modulus_valid_c',
@@ -279,7 +358,28 @@ def _plain(name):
 
 def compile_purpose(p):
     """The requirements a purpose implies: [(name, problem or None)] plus the load settings to evaluate."""
-    text = str(p.get('for') or '')
+    # Reject misspelled loads instead of quietly reverting to a lighter default.
+    fields = {'for', 'modelled_on', 'material', 'material_densities', 'user', 'reach_mm', 'faces',
+              'jolt_g', 'press_n', 'holds', 'mounts', 'joints', 'hardware', 'motions', 'structural',
+              'connections', 'interlocks'}
+    unexpected = set(p) - fields
+    if unexpected:
+        raise ValueError(f'Unknown PURPOSE field {min(unexpected)}. Supported fields are {", ".join(sorted(fields))}.')
+    for field in ('for', 'modelled_on'):
+        if field in p and not isinstance(p[field], str):
+            raise ValueError(f'Give {field} as text.')
+    for field, allowed in (
+            ('holds', {'body', 'mass_g', 'capture'}), ('hardware', {'body', 'mass_g'}),
+            ('mounts', {'body', 'by', 'tape_mm', 'static_mu', 'friction_source', 'require_static'}),
+            ('joints', {'name', 'between', 'at', 'axis', 'holds_nm'})):
+        entries = p.get(field, [])
+        for entry in entries if isinstance(entries, list) else [entries]:
+            if not isinstance(entry, dict) or not entry:
+                raise ValueError(f'Give {field} as a list of nonempty dictionaries.')
+            unknown = set(entry) - allowed
+            if unknown:
+                raise ValueError(f'Unknown {field} field {min(unknown)}. Supported fields are {", ".join(sorted(allowed))}.')
+    text = p.get('for', '')
     bodies = [e.get('body') for key in ('holds', 'mounts') for e in (p.get(key) if isinstance(p.get(key), list) else [p.get(key)]) if isinstance(e, dict) and isinstance(e.get('body'), str)]
     words = ' '.join([text, str(p.get('modelled_on') or '')] + bodies).replace('_', ' ')   # what it is, read from everything that names it
     classes = [c for c, rx in (('holder', HOLDER), ('vehicle', VEHICLE), ('screen', SCREEN)) if rx.search(words)]
@@ -290,12 +390,24 @@ def compile_purpose(p):
     mounts = p.get('mounts') or []
     holds = holds if isinstance(holds, list) else [holds]
     mounts = mounts if isinstance(mounts, list) else [mounts]
-    good_hold = lambda h: isinstance(h, dict) and isinstance(h.get('body'), str) and _number(h.get('mass_g')) and h['mass_g'] > 0
+    good_hold = lambda h: isinstance(h, dict) and isinstance(h.get('body'), str) and h['body'].strip() and _number(h.get('mass_g')) and h['mass_g'] > 0
+    payload_names = [_plain(h['body']) for h in holds if good_hold(h)]
+    if len(set(payload_names)) != len(payload_names):
+        raise ValueError('List each payload in holds once, with a distinct body name after STEP replaces spaces with underscores.')
+    from retention import validate as validate_capture
+    for h in holds:
+        if good_hold(h) and 'capture' in h:
+            validate_capture(h['capture'])
     bad = [h for h in holds if not good_hold(h)]
     for h in bad:
         named = isinstance(h, dict) and isinstance(h.get('body'), str)
         req.append(('holds', f'The {h["body"]} in PURPOSE["holds"] needs its real mass: give "mass_g" in grams, more than 0' if named
                     else 'Write each PURPOSE["holds"] entry as {"body": name, "mass_g": grams}'))
+    from connections import connections
+    out['connections'] = connections(p)
+    if 'interlocks' in p:
+        from joint_evidence import declarations
+        out['interlocks'] = declarations(p)
     hardware = p.get('hardware') or []
     hardware = hardware if isinstance(hardware, list) else [hardware]
     good_part = lambda h: isinstance(h, dict) and isinstance(h.get('body'), str) and h['body'].strip() and _number(h.get('mass_g')) and h['mass_g'] > 0
@@ -304,6 +416,11 @@ def compile_purpose(p):
         req.append(('hardware', 'Write each PURPOSE["hardware"] entry, a bought pin, screw or plate, as {"body": name, "mass_g": grams, more than 0}'))
     if len(set(named)) < len(named):
         req.append(('hardware', 'List each name in PURPOSE["hardware"] once, with the mass of everything use() labels so'))
+    magnetic = [c for c in out['connections'] if c['by'] == 'magnet']
+    unlisted = {name for c in magnetic for pair in c['pairs'] for name in pair} - set(named)
+    if unlisted:
+        req.append(('hardware', 'List each magnet and mass in PURPOSE["hardware"] and show it in use(): '
+                    + ', '.join(sorted(unlisted))[:240]))
     joints = p.get('joints') or []
     joints = joints if isinstance(joints, list) else [joints]
     good_joint = lambda j: (isinstance(j, dict) and isinstance(j.get('name'), str) and j['name'].strip() and _sides(j) is not None
@@ -313,7 +430,10 @@ def compile_purpose(p):
         req.append(('joints', 'Write each PURPOSE["joints"] entry as {"name": its own name, "between": [one piece, the piece or pieces that meet it there]}, by their labels in use(), '
                     'with "holds_nm" (the torque it holds, N m, more than 0), "at" ([x, y, z] of its pivot) and "axis" ([x, y, z] a hinge turns about) where you know them'))
     taped = lambda m: 'tape_mm' not in m or m.get('by') == 'tape' and _number(m['tape_mm']) and 0 <= m['tape_mm'] <= TAPE_MM
-    good_mount = lambda m: isinstance(m, dict) and isinstance(m.get('body'), str) and m.get('by') in KINDS
+    good_mount = lambda m: isinstance(m, dict) and isinstance(m.get('body'), str) and m['body'].strip() and m.get('by') in KINDS
+    mount_names = [_plain(m['body']) for m in mounts if good_mount(m)]
+    if len(set(mount_names)) != len(mount_names):
+        raise ValueError('List each world body in mounts once. Repeated names can double-count contact area.')
     if any(good_mount(m) and not taped(m) for m in mounts):
         req.append(('mounts', f'"tape_mm" in PURPOSE["mounts"] is the thickness of a "by": "tape" mount\'s tape in mm, a number from 0 to {TAPE_MM:g}'))
     bad = [m for m in mounts if not good_mount(m)]
@@ -321,32 +441,74 @@ def compile_purpose(p):
         req.append(('mounts', 'each PURPOSE["mounts"] entry is {"body": name, "by": one of ' + ', '.join(KINDS) + '}'))
     if holds and any(good_mount(m) and m['by'] == 'other' for m in mounts):
         req.append(('mounts', 'A mount that carries a held body must say how it holds: in PURPOSE["mounts"] pick the nearest real kind: tape, rests, screw, clamp or hook (not "other")'))
-    if 'holder' in classes and not holds:
-        req.append(('holds', f'"{text[:60]}" holds something: list it in PURPOSE["holds"] with its mass and model it in use() as held:<name>'))
-    if (holds or joints or 'holder' in classes) and not mounts:
+    # A source product can suggest the architecture without adding a
+    # separate payload to the new assembly. Still check explicitly held
+    # bodies and designs whose own stated purpose is to carry a load.
+    holder = 'holder' in classes
+    if holder and not holds:
+        if p.get('holds') == [] and not HOLDER.search(text.replace('_', ' ')):
+            # Opt out only for an explicit self-contained assembly. The
+            # measured scene below still rejects any undeclared held body.
+            out['reference_holder'] = True
+            holder = False
+        else:
+            req.append(('holds', f'"{text[:60]}" holds something: list it in PURPOSE["holds"] with its mass and model it in use() as held:<name>'))
+    if (holds or joints or holder or magnetic) and not mounts:
         req.append(('mounts', 'what carries the load into the world is not named: list PURPOSE["mounts"] (the surface and how: ' + ', '.join(KINDS) + ') and model it in use() as world:<name>'))
     user = p.get('user')
-    good_point = isinstance(user, (list, tuple)) and len(user) == 3 and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in user)
+    good_point = _point(user)
+    if 'user' in p and not good_point:
+        raise ValueError('Give user as three finite coordinates in mm.')
+    if 'reach_mm' in p and (not _number(p['reach_mm']) or p['reach_mm'] <= 0):
+        raise ValueError('reach_mm must be a positive distance in mm.')
     faces = p.get('faces')
+    if 'faces' in p:
+        if not isinstance(faces, dict) or set(faces) - {'body', 'within_deg'}:
+            raise ValueError('Give faces as a dictionary with body and/or within_deg.')
+        if 'body' in faces and (not isinstance(faces['body'], str) or not faces['body'].strip()):
+            raise ValueError('Name a held body in faces.body.')
+        if 'within_deg' in faces and (not _number(faces['within_deg']) or not 0 < faces['within_deg'] <= 90):
+            raise ValueError('faces.within_deg must be greater than zero and at most 90 degrees.')
     if 'screen' in classes and holds and faces is None:
         named = [h.get('body') for h in holds if isinstance(h, dict) and isinstance(h.get('body'), str)]
         faces = {'body': next((n for n in named if SCREEN.search(n.replace('_', ' '))), named[0] if named else None)}
     if faces is not None or p.get('reach_mm') is not None:
+        if not holds:
+            req.append(('holds', 'A viewing direction or reach needs a held body to measure to. Name it in holds and show it in use().'))
         if not good_point:
             req.append(('user', 'a screen held for a person must face them: give PURPOSE["user"], their eye point [x, y, z] mm in the use() frame'))
-    jolt = p.get('jolt_g', 0)
-    jolt = float(jolt) if isinstance(jolt, (int, float)) and not isinstance(jolt, bool) and jolt >= 0 else 0.0
+    for field in ('jolt_g', 'press_n'):
+        if field in p and (not _number(p[field]) or p[field] < 0):
+            raise ValueError(f'{field} must be a nonnegative number. Omit it to use the default.')
+    jolt = float(p.get('jolt_g', 0))
+    if jolt and not mounts and not any(key == 'mounts' for key, _ in req):
+        req.append(('mounts', 'Show the support that reacts the requested jolt_g in PURPOSE["mounts"] and use().'))
     if 'vehicle' in classes:
         jolt = max(jolt, 1.5)
     press = p.get('press_n', 1.5 if holds else 0.0)   # a finger on a screen or on what it holds
-    press = float(press) if isinstance(press, (int, float)) and not isinstance(press, bool) and press >= 0 else 1.5
+    press = float(press)
+    if press and not holds:
+        req.append(('holds', 'press_n needs a held body to press. Name it in holds and show it in use(), or specify a structural load on the printed part.'))
     if holds:
         press = max(press, 1.5)                        # floors, like the jolt's: the designer may raise them, never lower
+    for mount in mounts:
+        if good_mount(mount) and 'require_static' in mount and (mount['by']!='rests' or type(mount['require_static']) is not bool):
+            raise ValueError('require_static is a boolean on a resting contact')
+        if not good_mount(mount) or not ('static_mu' in mount or 'friction_source' in mount):
+            continue
+        mu, source = mount.get('static_mu'), mount.get('friction_source')
+        if (mount['by'] != 'rests' or not _number(mu) or mu < 0 or not isinstance(source, str)
+                or not 1 <= len(source.strip()) <= 256):
+            raise ValueError('Only a resting contact takes static_mu and friction_source. Supply a nonnegative lower bound and the measured pair, direction and conditions.')
+    measurements = _measurements(p)
     raw_material = p.get('material')
+    if raw_material is not None and not isinstance(raw_material, str):
+        raise ValueError('Name the material as text')
     material_declared = isinstance(raw_material, str) and bool(raw_material.strip())
-    material = raw_material.strip().lower() if material_declared else 'pla'
+    material = raw_material.strip().lower() if material_declared else ''
+    basis = _mass_basis(material, measurements)
     within = (faces or {}).get('within_deg', 25) if isinstance(faces, dict) else 25
-    within = float(within) if isinstance(within, (int, float)) and not isinstance(within, bool) and 0 < within <= 90 else 25.0
+    within = float(within)
     if 'screen' in classes:
         within = min(within, 25.0)
     if 'motions' in p:
@@ -361,7 +523,8 @@ def compile_purpose(p):
                user=list(map(float, user)) if good_point else None, faces=faces if isinstance(faces, dict) else None,
                within_deg=within,
                reach_mm=p.get('reach_mm'), jolt_g=jolt, press_n=press,
-               density=_material_density(material), material=material, material_declared=material_declared, stated=_filament(p.get('material') or ''),
+               density=basis.get('g_cm3', basis.get('scenario_g_cm3')), material=material or 'unspecified', material_declared=material_declared, stated=_stock_key(raw_material or '', measurements),
+               measurements=measurements, mass_basis=basis,
                environment='vehicle' if 'vehicle' in classes else 'indoor')
     return out
 
@@ -371,6 +534,8 @@ class _Inspection:
     def __init__(self):
         self.shape = None
         self.boxes, self.solids, self.meshes = {}, {}, {}
+        self.use_mesh = None
+        self.payloads = {}
 
     def bounds(self, shape, optimal=True):
         key = id(shape), optimal
@@ -531,6 +696,15 @@ def _shadow(tri, reach):
     return None if not len(shapes) else shapes[0] if len(shapes) == 1 else shapely.union_all(shapes, grid_size=1e-5)
 
 
+def _coplanar(patch):
+    """Parallel normals alone say nothing about a step between contact patches."""
+    length = float(np.linalg.norm(patch['normal']))
+    if length < FLAT:
+        return False
+    heights = (patch['tri'] - patch['centroid']) @ (patch['normal'] / length)
+    return float(np.ptp(heights)) <= EXACT_MM
+
+
 def _plane(patch):
     n = patch['normal'] / np.linalg.norm(patch['normal'])
     e1 = np.cross(n, [0, 0, 1.0]) if abs(n[2]) < 0.9 else np.cross(n, [1.0, 0, 0])
@@ -599,174 +773,33 @@ def _solids(shape):
     return [s for s in solids if float(s.volume) > 0]
 
 
-def _sample_points(mesh, max_points=160):
-    pts = np.concatenate([mesh.vertices, mesh.triangles_center]) if len(mesh.faces) else mesh.vertices
-    if len(pts) > max_points:
-        pts = pts[np.linspace(0, len(pts) - 1, max_points, dtype=int)]
-    return pts
-
-
-def _solid_signature(solid):
-    """Rigid-motion invariants plus a right-handed principal-frame mesh for chirality checking."""
-    from build123d import CenterOf
-    import trimesh
-    vals, vecs = np.linalg.eigh(np.array(solid.matrix_of_inertia, float))
-    if np.linalg.det(vecs) < 0:
-        vecs[:, 2] = -vecs[:, 2]
-    com = np.array(list(solid.center(CenterOf.MASS)), float)
-    m = _mesh(solid, 0.2)
-    local_v = (m.vertices - com) @ vecs
-    local_mesh = trimesh.Trimesh(local_v, m.faces.copy(), process=False)
-    size = float(np.linalg.norm(m.extents)) if len(m.vertices) else 0.0
-    return {
-        'volume': float(solid.volume),
-        'area': float(solid.area),
-        'moments': [float(v) for v in vals],
-        'local_mesh': local_mesh,
-        'local_pts': _sample_points(local_mesh),
-        'size': size,
-    }
-
-
 def signature(shape):
-    """What a rigid move keeps: volume, surface area, principal moments, and per-solid signatures."""
-    moments = sorted(float(v) for v in np.linalg.eigvalsh(np.array(shape.matrix_of_inertia, float)))
-    return {'volume': float(shape.volume), 'area': float(shape.area), 'moments': moments,
-            'solids': [_solid_signature(s) for s in _solids(shape)]}
+    """Keep each solid for the same rigid-pose test used by 3MF projects."""
+    return {'volume': float(shape.volume), 'solids': [_exact(s) for s in _solids(shape)]}
 
 
-def _moments_close(a, b):
-    if abs(a['volume'] - b['volume']) > SAME_SHAPE * b['volume'] + 1.0:
-        return False
-    if abs(a['area'] - b['area']) > SAME_SHAPE * b['area'] + 1.0:
-        return False
-    floor = 1e-6 * max(b['moments'][-1], 1.0)
-    return all(abs(x - y) <= SAME_SHAPE * abs(y) + floor for x, y in zip(a['moments'], b['moments']))
+def _pose_error(built, used):
+    """Every displayed solid must match a distinct printed one, without mirroring.
 
-
-def _rot_axis(axis, angle):
-    """Proper 3x3 rotation matrix by angle radians about a unit axis."""
-    u = np.asarray(axis, float)
-    u = u / max(float(np.linalg.norm(u)), 1e-12)
-    c, s = math.cos(angle), math.sin(angle)
-    ux, uy, uz = u
-    K = np.array([[0.0, -uz, uy], [uz, 0.0, -ux], [-uy, ux, 0.0]])
-    return c * np.eye(3) + s * K + (1.0 - c) * np.outer(u, u)
-
-
-def _align_vectors(src, dst):
-    """A proper rotation R (det +1) mapping unit vector src onto unit vector dst."""
-    a = src / max(float(np.linalg.norm(src)), 1e-12)
-    b = dst / max(float(np.linalg.norm(dst)), 1e-12)
-    dot = float(np.clip(a @ b, -1.0, 1.0))
-    if dot > 1.0 - 1e-9:
-        return np.eye(3)
-    if dot < -1.0 + 1e-9:
-        perp = np.cross(a, [1.0, 0.0, 0.0] if abs(a[0]) < 0.9 else [0.0, 1.0, 0.0])
-        return _rot_axis(perp, math.pi)
-    v = np.cross(a, b)
-    return _rot_axis(v, math.acos(dot))
-
-
-def _rigid_fit_ok(a, b, mirror=False):
-    """Whether solid b aligns onto solid a under a proper rotation (mirror=False) or reflection (mirror=True)."""
-    from geometry import _Proximity
-    pts_a, pts_b = a['local_pts'], b['local_pts']
-    mesh_a, mesh_b = a['local_mesh'], b['local_mesh']
-    if not len(pts_a) or not len(pts_b):
-        return True
-    tol = max(0.5, 0.03 * max(a['size'], b['size'], 1.0))
-    sign = np.diag([-1.0, 1.0, 1.0]) if mirror else np.eye(3)
-    coarse_b = pts_b[::max(1, len(pts_b) // 48)]
-
-    near_a, near_b = _Proximity(mesh_a), _Proximity(mesh_b)
-
-    def full_err(R):
-        M = R @ sign
-        d1 = near_a.distances(pts_b @ M.T)
-        d2 = near_b.distances(pts_a @ M)
-        return max(float(d1.max()), float(d2.max()))
-
-    def coarse_err(R):
-        M = R @ sign
-        return near_a.maximum(coarse_b @ M.T)
-
-    m = a['moments']
-    gap = 0.05 * max(m[2], 1.0)
-    low_deg = (m[1] - m[0]) <= gap
-    high_deg = (m[2] - m[1]) <= gap
-
-    if not low_deg and not high_deg:
-        for d in ((1, 1, 1), (1, -1, -1), (-1, 1, -1), (-1, -1, 1)):
-            if full_err(np.diag(d)) <= tol:
-                return True
-        return False
-
-    if low_deg != high_deg:
-        # One unique principal axis k (2 if I0 ~= I1, 0 if I1 ~= I2); spin around it with both +/- flips of k.
-        k = 2 if low_deg else 0
-        axis = np.zeros(3); axis[k] = 1.0
-        flip_rot = np.diag([1.0, -1.0, -1.0]) if k == 2 else np.diag([-1.0, -1.0, 1.0])
-        scored = []
-        for base in (np.eye(3), flip_rot):
-            for deg in range(0, 360, 10):
-                R = _rot_axis(axis, math.radians(deg)) @ base
-                e = coarse_err(R)
-                if e <= 0.25 * tol and full_err(R) <= tol:
-                    return True
-                scored.append((e, base, deg))
-        scored.sort(key=lambda item: item[0])
-        for _, base, deg0 in scored[:3]:
-            for step in range(-6, 7):
-                R = _rot_axis(axis, math.radians(deg0 + step * 1.5)) @ base
-                if full_err(R) <= tol:
-                    return True
-        return False
-
-    # All three moments nearly equal: try octahedral rotations first, then align farthest surface vertex + spin.
-    for p in ((0, 1, 2), (1, 2, 0), (2, 0, 1), (0, 2, 1), (2, 1, 0), (1, 0, 2)):
-        P = np.zeros((3, 3))
-        for r, c in enumerate(p):
-            P[r, c] = 1.0
-        parity = int(round(np.linalg.det(P)))
-        for s0 in (1.0, -1.0):
-            for s1 in (1.0, -1.0):
-                s2 = parity * s0 * s1
-                R = np.diag([s0, s1, s2]) @ P
-                if full_err(R) <= tol:
-                    return True
-
-    va = mesh_a.vertices
-    vb = mesh_b.vertices @ sign.T
-    ra = np.linalg.norm(va, axis=1)
-    rb = np.linalg.norm(vb, axis=1)
-    if not len(ra) or float(rb.max()) <= 1e-6:
-        return True
-    u_b = vb[int(np.argmax(rb))]
-    u_b = u_b / float(np.linalg.norm(u_b))
-    cand_dirs = []
-    for idx in np.flatnonzero(ra >= 0.96 * float(ra.max())):
-        u = va[idx] / max(float(ra[idx]), 1e-12)
-        if all(float(u @ prev) < 0.995 for prev in cand_dirs):
-            cand_dirs.append(u)
-            if len(cand_dirs) >= 16:
-                break
-    scored = []
-    for u_a in cand_dirs:
-        R0 = _align_vectors(u_b, u_a)
-        for deg in range(0, 360, 15):
-            R = _rot_axis(u_a, math.radians(deg)) @ R0
-            e = coarse_err(R)
-            if e <= 0.25 * tol and full_err(R) <= tol:
-                return True
-            scored.append((e, u_a, R0, deg))
-    scored.sort(key=lambda item: item[0])
-    for _, u_a, R0, deg0 in scored[:3]:
-        for step in range(-6, 7):
-            R = _rot_axis(u_a, math.radians(deg0 + step * 2.0)) @ R0
-            if full_err(R) <= tol:
-                return True
-    return False
+    A tolerance proportional to the bounding box can hide entire holes
+    and small mounting features. Check the mass properties and sample
+    every edge in both directions under one rigid motion per solid.
+    """
+    n = len(built)
+    if len(used) != n:
+        return f'use() has {len(used)} solid(s) against {n} in build()'
+    # A row of identical clips usually keeps its order. Match those in
+    # linear time, retaining one-to-one matching for reordered assemblies.
+    if n > 1 and all(_same_solid(u, b) for u, b in zip(used, built)):
+        return None
+    proper = [[j for j, b in enumerate(built) if _same_solid(u, b)] for u in used]
+    if _bipartite_match(proper, n) == n:
+        return None
+    reflected = [row + [j for j, b in enumerate(built) if j not in row and _same_solid(u, b, mirror=True)]
+                 for row, u in zip(proper, used)]
+    if _bipartite_match(reflected, n) == n:
+        return 'the part in use() is a mirror image of the part build() exports, which no rigid move can produce'
+    return 'the solids in use() do not match the mass properties and surfaces of the printed solids under rigid motion'
 
 
 def _bipartite_match(adj, n_right):
@@ -848,7 +881,7 @@ def _sunk(a, b):
 
 def _lies(body, under, reach=TOUCH_MM):
     """Where one body lies on another; None where they share no more than an edge or a corner."""
-    p = _patch([body['mesh']], under['mesh'], reach, most=120)
+    p = _patch([body['mesh']], under['mesh'], reach)
     return p if p and p['area'] >= FACE_MM2 else None
 
 
@@ -875,16 +908,26 @@ def _gaps(body, under, square):
 def _settles(sites, com, lift=False):
     """How a body comes to rest among others, {number: _gaps()}: how far its weight falls until pushes square to their
     faces balance it, sinking and tilting as a rigid body does, and where it then meets each. None where none can. Along
-    a slope, friction helps where it is pushed, in all no more than its weight gives; no squeeze is assumed, so two walls
-    beside a body hold nothing up. With lift, as if none could hold it down."""
+    a slope, friction helps tangentially where it is pushed, in all no more than its weight gives; no squeeze is assumed,
+    so two walls beside a body hold nothing up. With lift, as if none could hold it down."""
     from scipy.optimize import linprog
     if not sum(len(gaps) for _, _, gaps in sites.values()):
         return None
     at, push, gaps = (np.concatenate(some) for some in zip(*sites.values()))
     owner = np.repeat(list(sites), [len(some[2]) for some in sites.values()])
-    # Every push by itself, then with friction toward each of eight sides.
-    ways = [np.zeros(3)] + [FRICTION * np.array([math.cos(k * math.pi / 4), math.sin(k * math.pi / 4), 0]) for k in range(8)]
-    force = np.concatenate([push + way for way in ways])
+    # Build two unit tangent vectors orthogonal to each contact normal so
+    # friction acts purely along the face (never altering normal force).
+    norms = np.linalg.norm(push, axis=1, keepdims=True)
+    u_push = push / np.maximum(norms, 1e-12)
+    ref = np.where(np.abs(u_push[:, 2:3]) < 0.9, np.array([[0.0, 0.0, 1.0]]), np.array([[1.0, 0.0, 0.0]]))
+    t1 = np.cross(u_push, ref)
+    t1 /= np.maximum(np.linalg.norm(t1, axis=1, keepdims=True), 1e-12)
+    t2 = np.cross(u_push, t1)
+    # Every push by itself, then with tangential friction toward each of eight sides.
+    force = np.concatenate([push] + [
+        push + FRICTION * norms * (math.cos(k * math.pi / 4) * t1 + math.sin(k * math.pi / 4) * t2)
+        for k in range(8)
+    ])
     most = [np.repeat([0.0] + [1.0] * 8, len(gaps))] + [np.tile(-push[:, 2] * (owner == i), 9) for i in (sites if lift else ())]
     # The pushes that balance the weight over the least gaps in all are those of the faces it reaches first (the dual of
     # letting it fall). What is left of the air at any other is its reduced cost.
@@ -892,7 +935,10 @@ def _settles(sites, com, lift=False):
                   A_eq=np.vstack([force.T, np.cross(np.tile(at - com, (9, 1)), force).T]), method='highs')
     if not fit.success:
         return None
-    met = fit.lower.marginals[:len(gaps)] <= LEVEL_MM
+    n_gaps = len(gaps)
+    min_rc = fit.lower.marginals.reshape(9, n_gaps).min(axis=0)
+    primal = fit.x.reshape(9, n_gaps).sum(axis=0)
+    met = (min_rc <= LEVEL_MM) | (primal > 1e-9)
     return float(fit.fun), {i: at[met & (owner == i), :2] for i in np.unique(owner[met]).tolist()}
 
 
@@ -902,7 +948,7 @@ def _grips(p):
     return p is not None and bool(((ways @ p['normals'].T) > 0.5).any(axis=1).all())
 
 
-def _hangs(pieces, held, standing, one=()):
+def _hangs(pieces, held, standing, one=(), links=()):
     """What carries what in use(), from the pieces standing on a mount outwards: the pieces and held bodies something
     real carries, the structures that share a load, and what is taken on trust. By number, held bodies after pieces;
     standing gives the directions in which each piece that stands on a mount meets it.
@@ -937,7 +983,11 @@ def _hangs(pieces, held, standing, one=()):
             bears[i, j] = None if p is None else 'rests' if p['areas'][p['normals'][:, 2] < -0.5].sum() >= FACE_MM2 else \
                 'grips' if _grips(p) and _grips(lies(j, i, PATCH_MM)) else None
         return bears[i, j]
-    joined = lambda i, j: (min(i, j), max(i, j)) in one or lies(max(i, j), min(i, j)) is not None
+    bonded = set(one) | {tuple(sorted((a,b))) for a,b,_ in links}
+    joined = lambda i, j: (min(i, j), max(i, j)) in bonded or lies(max(i, j), min(i, j)) is not None
+    for a,b,_ in links:
+        touching[a].add(b)
+        touching[b].add(a)
 
     unsupported, loose, levered = set(), set(), {}
 
@@ -947,8 +997,8 @@ def _hangs(pieces, held, standing, one=()):
         is. Where one closes round it (a bore), it bears on what reaches it, if that is under its centre of mass."""
         from shapely.geometry import MultiPoint, Point
         rests = sorted(i for i in able if how(i, j) == 'rests')
-        if len(rests) < 2:
-            return rests
+        if not rests:
+            return []
         com = bodies[j]['com']
 
         def holds(points):
@@ -980,7 +1030,7 @@ def _hangs(pieces, held, standing, one=()):
         would fall further without bear it. Where others would catch it as soon, within what counts as contact, nothing
         shows which has it; and where one has to hold it down, the others carry more than its weight."""
         if any(how(i, j) == 'grips' for i in able):
-            return []                               # what fits closely round it holds it
+            return []                               # allocate the load to this member, without establishing axial retention
         com, sites = bodies[j]['com'], {i: _gaps(bodies[j], bodies[i], 0.85) for i in sorted(able)}
         sites = {i: (at, push, np.maximum(gaps, BORE_MM)) for i, (at, push, gaps) in sites.items()}
         rest = _settles(sites, com)
@@ -1072,7 +1122,7 @@ def _hangs(pieces, held, standing, one=()):
             structures.append(sorted(some)); doubts.append(maybe)
     gripped = [(j, i) for (j, i), v in bears.items() if v == 'grips' and j >= n > i and i in carried - set(standing) and not any(how(k, i) == 'rests' or (k < n and joined(k, i)) for k in touching[i] & carried)]
     leans = [(j, min(touching[j] & carried)) for j in range(n, len(bodies)) if bought[j] and j in carried - set(standing) and not any(how(i, j) for i in touching[j] & carried)]
-    return {'touching': touching, 'carried': carried, 'structures': structures, 'doubts': doubts, 'unsupported': unsupported, 'loose': loose - unsupported, 'joints': joints, 'beside': beside, 'gripped': gripped, 'leans': leans}
+    return {'touching': touching, 'bearing': how, 'contact': lies, 'carried': carried, 'structures': structures, 'doubts': doubts, 'unsupported': unsupported, 'loose': loose - unsupported, 'joints': joints, 'beside': beside, 'gripped': gripped, 'leans': leans}
 
 
 def _exact(solid, bodies=()):
@@ -1375,60 +1425,234 @@ def _once(a, b, turn, off):
     return bool(mine) and within(cuts, mine) and not any(over(x, cuts, whole) for x in layers(cuts))
 
 
-def _filament(said):
-    """A filament's type as FILAMENT lists it, preserving exact graded TPU densities (e.g. TPU 90A -> tpu-90a at 1.24,
-    TPU 95A HF -> tpu-95a-hf at 1.22, TPU for AMS / 68D -> tpu-ams / tpu-68d at 1.26), or None if unknown."""
-    key = re.sub(r'[\s_-]+', '-', str(said).strip().lower()).strip('-')
-    if key == 'nylon':
-        return 'pa'
-    if key in FILAMENT:
+_COLOURS = frozenset(
+    'black blue brown clear cyan gold gray green grey ivory lime magenta natural '
+    'navy orange pink purple red silver tan teal turquoise violet white yellow'.split()
+)
+_SHADES = frozenset(
+    'apple army ash bright candy charcoal cold dark desert forest ice jade jet light '
+    'marine mint ocean pastel sky solid stone true warm'.split()
+)
+_FOAM_TOKENS = frozenset({'aero', 'lw', 'lightweight', 'foaming', 'foamed', 'air'})
+_SUPPORT_TOKENS = frozenset({'support', 'pva', 'bvoh', 'soluble', 'breakaway'})
+_HEAVY_FILLER_TOKENS = frozenset({
+    'metal', 'steel', 'stainless', 'bronze', 'copper', 'brass', 'iron', 'tungsten',
+    'ceramic', 'stone', 'marble', 'wood', 'cork', 'barium', 'lead', 'magnetic', 'conductive',
+})
+_ALL_POLYMERS = frozenset({
+    'pla', 'petg', 'pctg', 'abs', 'asa', 'tpu', 'pc', 'pa', 'pa6', 'pa11', 'pa12', 'pa46',
+    'pa66', 'pa610', 'pa612', 'paht', 'ppa', 'pp', 'pe', 'hdpe', 'ldpe', 'pet', 'pps',
+    'hips', 'eva', 'pha', 'pbt', 'peek', 'pekk', 'pei', 'ultem', 'ppsu', 'pvdf', 'pom',
+    'pvb', 'tpe', 'tpee', 'peba', 'pmma', 'psu',
+})
+
+
+def _is_colour_suffix(tokens):
+    if not tokens:
+        return False
+    last = tokens[-1]
+    if len(tokens) == 1 and (re.fullmatch(r'\d{5}', last) or re.fullmatch(r'#[0-9a-f]{6}(?:[0-9a-f]{2})?', last)):
+        return True
+    return last in _COLOURS and (len(tokens) == 1 or (len(tokens) == 2 and tokens[0] in _SHADES))
+
+
+def _strip_colour_suffix(said):
+    s = re.sub(r'[®™]', '', str(said).strip().lower())
+    s = re.sub(r'\s*\(', '(', s)
+    s = re.sub(r'[\s_/-]+', ' ', s).strip()
+    for _ in range(2):
+        m = re.search(r'\(([^()]+)\)$', s)
+        if m and _is_colour_suffix(m.group(1).strip().split()):
+            s = s[:m.start()].strip()
+            continue
+        words = s.split()
+        if len(words) >= 3 and _is_colour_suffix(words[-2:]):
+            s = ' '.join(words[:-2])
+            continue
+        if len(words) >= 2 and _is_colour_suffix(words[-1:]):
+            s = ' '.join(words[:-1])
+            continue
+        break
+    return _grade_key(s)
+
+
+def _exact_grade_key(key):
+    key = PROFILE_IDS.get(key, key)
+    key = ALIASES.get(key, key)
+    if key.startswith('bambu-lab-'):
+        key = 'bambu-' + key[10:]
+    if key == 'bambu-pla-tough-plus':
+        key = 'bambu-pla-tough+'
+    elif key == 'bambu-pla-silk-plus':
+        key = 'bambu-pla-silk+'
+    elif key in ('bambu-tpu-75a-2.85mm', 'bambu-tpu-75a-2.85-mm', 'bambu-tpu-75a(2.85-mm)'):
+        key = 'bambu-tpu-75a(2.85mm)'
+    key = ALIASES.get(key, key)
+    if key in GRADES or key in FILAMENT:
         return key
     compact = key.replace('-', '')
-    tpu_aliases = (
-        ('tpu-for-ams', 'tpu-ams'),
-        ('bambu-tpu-for-ams', 'tpu-ams'),
-        ('tpu-ams', 'tpu-ams'),
-        ('tpuams', 'tpu-ams'),
-        ('tpu-68d', 'tpu-68d'),
-        ('tpu68d', 'tpu-68d'),
-        ('bambu-tpu-68d', 'tpu-68d'),
-        ('tpu-95a-hf', 'tpu-95a-hf'),
-        ('tpu95ahf', 'tpu-95a-hf'),
-        ('bambu-tpu-95a-hf', 'tpu-95a-hf'),
-        ('tpu-95a', 'tpu-95a'),
-        ('tpu95a', 'tpu-95a'),
-        ('bambu-tpu-95a', 'tpu-95a'),
-        ('tpu-90a', 'tpu-90a'),
-        ('tpu90a', 'tpu-90a'),
-        ('bambu-tpu-90a', 'tpu-90a'),
-        ('tpu-85a', 'tpu-85a'),
-        ('tpu85a', 'tpu-85a'),
-        ('bambu-tpu-85a', 'tpu-85a'),
-        ('tpu-75a', 'tpu-75a'),
-        ('tpu75a', 'tpu-75a'),
-        ('bambu-tpu-75a', 'tpu-75a'),
-    )
-    for alias, canonical in tpu_aliases:
-        if key == alias or compact == alias.replace('-', ''):
-            return canonical
-    if re.fullmatch(r'(?:bambu-)?tpu-?\d\d[ad]', key):
-        return 'tpu'
-    return None
+    for alias in ('tpu-ams', 'tpu-95a-hf', 'tpu-95a', 'tpu-90a', 'tpu-85a', 'tpu-75a'):
+        if compact == alias.replace('-', ''):
+            return alias
+        if compact == 'bambu' + alias.replace('-', ''):
+            cand = 'bambu-' + alias
+            return ALIASES.get(cand, cand) if cand in GRADES or cand in ALIASES else alias
+    return 'tpu-75a' if compact == 'tpu75a(2.85mm)' else None
+
+
+def _identity(said):
+    raw_key = _grade_key(said)
+    exact = _exact_grade_key(raw_key)
+    if exact is not None:
+        return exact
+    stripped = _strip_colour_suffix(said)
+    if stripped != raw_key:
+        exact_stripped = _exact_grade_key(stripped)
+        if exact_stripped is not None and exact_stripped in GRADES:
+            return exact_stripped
+    return raw_key
+
+
+_TRAILING_VARIANTS = frozenset(
+    'pro plus rapid silk matte basic high speed hs hyper fast flow hf tough '
+    'transparent translucent clear galaxy sparkle glitter blend max lite flex '
+    'for ams 68d 75a 85a 90a 95a tpuams'.split()
+) | _COLOURS | _SHADES
+
+
+def _family_fallback(said):
+    """Resolve an ordinary maker/colour-qualified label to its unbranded polymer family in FILAMENT.
+    Never guesses a commercial SKU, never collapses blends/reinforcements/foams/heavy fillers to an
+    unfilled base polymer, never discards unrecognised trailing suffixes (e.g. PHA-B), and leaves
+    opaque product aliases unresolved so callers can supply an explicit measured density in
+    PURPOSE['material_densities'].
+    """
+    s = re.sub(r'[®™]', '', str(said).strip().lower())
+    s = re.sub(r'\((?:\d{5}|#[0-9a-f]{6}(?:[0-9a-f]{2})?)\)', ' ', s)
+    s = re.sub(r'\bcarbon[\s_-]+fib(?:er|re)\b', ' cf ', s)
+    s = re.sub(r'\bglass[\s_-]+fib(?:er|re)\b', ' gf ', s)
+    s = re.sub(r'\bpet[\s_-]+g\b', ' petg ', s)
+    s = re.sub(r'\blight[\s_-]+weight\b', ' lightweight ', s)
+    s = re.sub(r'\btpu[\s_-]+(?:for[\s_-]+)?ams\b', ' tpu tpuams ', s)
+    s = re.sub(r'\bnylon[\s_-]*(\d+)?\b', lambda m: 'pa' + (m.group(1) or ''), s)
+    s = re.sub(r'\bepla[\s_-]*lw\b', ' pla lw ', s)
+    s = re.sub(r'\bht[\s_-]*pla\b', ' pla ht ', s)
+    s = re.sub(r'\bpla[\s_-]*ht\b', ' pla ht ', s)
+    # Split attached reinforcement/hardness suffixes cleanly while preserving whole-word boundaries.
+    s = re.sub(r'\b([a-z0-9]+)\+(cf|gf)\b', r'\1 \2', s)
+    s = re.sub(r'\b([a-z]+)\+(?=\s|$)', r'\1', s)
+    tokens = [t for t in re.split(r'[^a-z0-9]+', s) if t]
+    if not tokens:
+        return None
+    tok_set = set(tokens)
+    if (tok_set & (_FOAM_TOKENS | _SUPPORT_TOKENS | _HEAVY_FILLER_TOKENS) or
+            any(tok.endswith('fill') and tok[:-4] in (_HEAVY_FILLER_TOKENS | {'bamboo'}) for tok in tokens)):
+        return None
+
+    polymers = set()
+    mods = set()
+    tpu_grade = None
+    last_poly_idx = -1
+    for i, tok in enumerate(tokens):
+        # Strip optional eSUN-style leading 'e' prefix on whole polymer tokens (e.g. ePLA, ePETG, eTPU).
+        base = tok[1:] if len(tok) >= 4 and tok.startswith('e') and tok[1:] in _ALL_POLYMERS else tok
+        if base == 'tpuams':
+            polymers.add('tpu')
+            tpu_grade = 'tpu-ams'
+            last_poly_idx = max(last_poly_idx, i)
+            continue
+        m_tpu = re.fullmatch(r'e?tpu(75|85|90|95)a?', tok)
+        if m_tpu:
+            polymers.add('tpu')
+            tpu_grade = f'tpu-{m_tpu.group(1)}a'
+            last_poly_idx = max(last_poly_idx, i)
+            continue
+        if re.fullmatch(r'tpu68d', tok):
+            polymers.add('tpu')
+            tpu_grade = 'tpu-ams'
+            last_poly_idx = max(last_poly_idx, i)
+            continue
+        m_mod = re.fullmatch(r'(cf|gf)(?:\d{1,2})?', tok)
+        if m_mod:
+            mods.add(m_mod.group(1))
+            continue
+        if tok in ('esd', 'ht'):
+            mods.add(tok)
+            continue
+        if tok in ('68d',):
+            tpu_grade = 'tpu-ams'
+            continue
+        if tok in ('75a', '85a', '90a', '95a'):
+            tpu_grade = f'tpu-{tok}'
+            continue
+        if base in _ALL_POLYMERS:
+            polymers.add(base)
+            last_poly_idx = max(last_poly_idx, i)
+
+    # Require a single unambiguous polymer family; never collapse multi-polymer blends (e.g. PC-ABS, PC-PBT).
+    if len(polymers) != 1 or last_poly_idx < 0:
+        return None
+    poly = next(iter(polymers))
+
+    # Reject unrecognised trailing suffixes (e.g. "PHA-B", "PLA-XYZ").
+    for tail_tok in tokens[last_poly_idx + 1:]:
+        if (tail_tok in _TRAILING_VARIANTS or
+                re.fullmatch(r'(?:cf|gf)(?:\d{1,2})?', tail_tok) or
+                tail_tok in ('esd', 'ht') or
+                re.fullmatch(r'\d{5}', tail_tok)):
+            continue
+        return None
+
+    if mods:
+        if len(mods) != 1:
+            return None
+        cand = f'{poly}-{next(iter(mods))}'
+        return cand if cand in FILAMENT else None
+
+    if poly == 'tpu':
+        if tpu_grade and tpu_grade in FILAMENT:
+            return tpu_grade
+        return 'tpu' if 'tpu' in FILAMENT else None
+
+    return poly if poly in FILAMENT else None
+
+
+def _filament(said):
+    key = _identity(said)
+    if key in FILAMENT:
+        return key
+    # Never fall back a known foam or support grade (e.g. PLA-AERO, PVA) to an unfilled base polymer.
+    if key in GRADES:
+        return None
+    return _family_fallback(said)
 
 
 def _material_matches(stated, project_keys):
     """Whether PURPOSE's stated filament matches any filament printed by the project (generic TPU matches graded TPUs;
     TPU for AMS and TPU 68D are equivalent 68D grades)."""
-    if stated in project_keys:
+    if stated and stated in project_keys:
+        return True
+    # An ungraded family can describe a branded project, never the other way round.
+    if stated not in GRADES and any(k in GRADES and GRADES[k]['role'] not in ('support', 'foam')
+                                     and _grade_key(GRADES[k]['polymer']) == stated for k in project_keys):
+        return True
+    if stated in ('tpu-ams', 'tpu-68d') and 'bambu-tpu-for-ams' in project_keys:
+        return True
+    if stated and stated.startswith('tpu-') and 'bambu-' + stated in project_keys:
+        return True
+    if stated == 'tpu-75a' and 'bambu-tpu-75a(2.85mm)' in project_keys:
+        return True
+    if stated and 'bambu-' + stated in project_keys and stated in FILAMENT:
         return True
     if stated == 'tpu':
-        return any(k == 'tpu' or (isinstance(k, str) and k.startswith('tpu-')) for k in project_keys)
+        return any(k == 'tpu' or (isinstance(k, str) and k.startswith('tpu-')) or
+                   GRADES.get(k, {}).get('role') == 'flexible' for k in project_keys)
     if stated in ('tpu-ams', 'tpu-68d'):
         return bool({'tpu-ams', 'tpu-68d'} & set(project_keys))
     return False
 
 
-def _materials(project):
+def _materials(project, measurements=None):
     """What a 3MF project prints in: {filament: (its material as the design says it, its type or None)} for the filaments
     its parts use, or None for an older project, which does not say. One that says it wrong has no material at all."""
     manifest = _read_project_manifest(project)
@@ -1437,7 +1661,7 @@ def _materials(project):
         return None
     used = sorted({p['filament'] for o in manifest['objects'] for p in o['parts']})
     fine = isinstance(said, list) and len(said) == used[-1] and all(isinstance(m, str) and m.strip() for m in said)
-    return {f: (said[f - 1].strip()[:64], _filament(said[f - 1])) if fine else (None, None) for f in used}
+    return {f: (said[f - 1].strip()[:64], _stock_key(said[f - 1], measurements or {})) if fine else (None, None) for f in used}
 
 
 def _reconcile_parts_with_model(manifest, parts_step, built, sources, run):
@@ -1448,8 +1672,19 @@ def _reconcile_parts_with_model(manifest, parts_step, built, sources, run):
         return None
     if len(built.children) != len(objects) or len(parts_step) != sum(len(o.get('parts', [])) for o in objects):
         return 'parts.step does not match the object and part counts in model.step'
+    multi_plate = len({o.get('plate', 1) for o in objects}) > 1
     for obj, obj_body in zip(objects, built.children):
         obj_name = obj.get('name') or 'object'
+        offset = obj.get('inspection_offset_mm')
+        if offset is not None:
+            if (not multi_plate
+                    or not isinstance(offset, list) or len(offset) != 3
+                    or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in offset)
+                    or offset[0] < 0 or offset[1] != 0 or offset[2] != 0):
+                return f'invalid inspection_offset_mm for {obj_name}'
+            if offset[0] > 0:
+                from build123d import Location
+                obj_body = obj_body.moved(Location((-float(offset[0]), 0.0, 0.0)))
         part_shapes = []
         for p in obj.get('parts', []):
             idx = p.get('stl')
@@ -1552,7 +1787,22 @@ def _verify_project_part_stls(base, parts_step=None, built=None, run=None):
         except Exception as e:
             return {}, f'{fname} ({label}) could not be read safely: {e}'
         hashes[fname] = hashlib.sha256(raw).hexdigest()
-        if parts_step is not None:
+        if parts_step is None:
+            # New and replacement mesh parts have no B-rep. A union with
+            # another colour can hide a reversed shell or a fold inside it.
+            # Check each printable part before combining them.
+            from geometry import manifold, mesh as read_mesh, mesh_regions, solid, surface_crossings
+            try:
+                part = read_mesh(io.BytesIO(raw))
+                if not solid(part) or manifold(part).status() != mf.Error.NoError:
+                    return {}, f'{fname} ({label}) needs a closed positive-volume manifold'
+                if mesh_regions(part)['invalid_shells'] != 0:
+                    return {}, f'{fname} ({label}) has invalid or unresolved shell nesting'
+                if surface_crossings(part) is not False:
+                    return {}, f'{fname} ({label}) has crossing triangles or exceeds the crossing check budget'
+            except Exception as e:
+                return {}, f'{fname} ({label}) mesh inspection failed: {type(e).__name__}: {e}'[:250]
+        else:
             if idx >= len(parts_step):
                 return {}, f'{fname} ({label}) has no matching B-rep in parts.step'
             try:
@@ -1606,7 +1856,7 @@ def _verify_project_part_stls(base, parts_step=None, built=None, run=None):
     return hashes, None
 
 
-def _pieces(step, project, materials=None):
+def _pieces(step, project, materials=None, measurements=None):
     """What a 3MF project prints: every separate solid of each object in build()'s STEP, with the names and the total
     volume of the parts it is made of (more than its own volume where they overlap), and what it weighs in its materials."""
     from build123d import import_step
@@ -1623,22 +1873,109 @@ def _pieces(step, project, materials=None):
         members = [(p['name'], s, p['filament']) for p in obj['parts'] for s in _solids(parts[p['stl']])]
         for solid in solids:
             mine = members if len(solids) == 1 else [m for m in members if _overlap(m[1], solid)[0] > 0.5 * m[1].volume]
-            pieces.append({**_exact(solid, [m[1] for m in mine]), 'object': obj['name'],
+            pieces.append({**_exact(solid, [m[1] for m in mine]), 'object': obj['name'], 'plate': obj['plate'],
                            'filaments': [m[2] for m in mine], 'parts': [m[:2] for m in mine], 'most': max(float(solid.volume), sum(float(m[1].volume) for m in mine))})
             if materials is not None:           # an older project does not say: PURPOSE's one material stands for all of it
-                pieces[-1]['stock'] = _stock(pieces[-1], mine, materials)
+                pieces[-1]['stock'] = _stock(pieces[-1], mine, materials, measurements)
     return pieces, parts
 
 
-def _stock(piece, parts, materials):
+def _multimaterial_pieces(project, materials, *, include_all=False):
+    """Lightweight piece descriptors for interlock checking / omitted-interlock advisory when use() is absent.
+
+    When include_all is False (omitted PURPOSE.interlocks), fast-paths via .project.json alone
+    (zero STEP/BRep work) for single-slot and equivalent plain rigid same-polymer multi-colour
+    projects (e.g. PLA Basic + PLA Matte, PETG + PETG HF). Only imports parts.step when at least
+    one object combines distinct retention groups (e.g. PETG + TPU, TPU 75A + TPU 90A, PLA + PLA-CF)
+    or unresolved multi-slot materials, and never runs mass/density checks or fails on unknown materials.
+    """
+    manifest = _read_project_manifest(project)
+    objects = manifest.get('objects')
+    if not isinstance(objects, list) or not objects:
+        return []
+
+    if include_all:
+        qualifying = list(objects)
+    else:
+        from joint_evidence import retention_group
+        qualifying = []
+        for obj in objects:
+            parts_meta = obj.get('parts') or []
+            slots = {p.get('filament') for p in parts_meta if p.get('filament') is not None}
+            if len(slots) < 2:
+                continue
+            if materials is not None:
+                raw_keys = [materials.get(s, (None, None))[1] for s in slots]
+                if all(k is not None for k in raw_keys):
+                    groups = {retention_group(k) or k for k in raw_keys}
+                    if len(groups) < 2:
+                        continue  # equivalent plain rigid polymer grades: skip with zero BRep work
+            qualifying.append(obj)
+
+    if not qualifying:
+        return []
+
+    parts_step_path = _safe_path(Path(str(project) + '.parts') / 'parts.step', Path(project).parent)
+    if not parts_step_path.exists():
+        return []
+    from build123d import import_step
+    parts_shapes = import_step(str(parts_step_path)).children
+
+    pieces = []
+    for obj in qualifying:
+        members = []
+        for p in obj.get('parts') or []:
+            idx = p.get('stl')
+            if type(idx) is not int or idx < 0 or idx >= len(parts_shapes):
+                continue
+            for s in _solids(parts_shapes[idx]):
+                members.append((p['name'], s, p.get('filament')))
+        if not members:
+            continue
+        piece = {
+            'object': obj.get('name') or 'printed_object',
+            'plate': obj.get('plate', 1),
+            'filaments': [m[2] for m in members],
+            'parts': [m[:2] for m in members],
+        }
+        if materials is not None:
+            slot_keys = {m[2]: materials.get(m[2], (None, None))[1] for m in members if m[2] is not None}
+            if slot_keys and all(k is not None for k in slot_keys.values()):
+                kinds = {}
+                names = {}
+                for name, s, fl in members:
+                    k = slot_keys.get(fl)
+                    if k is not None:
+                        kinds.setdefault(k, []).append(s)
+                        names.setdefault(_plain(name), set()).add(k)
+                piece['stock'] = {'kinds': kinds, 'names': names}
+        pieces.append(piece)
+    return pieces
+
+
+def _record_interlock_result(interlock, results, notes, evidence):
+    req_row = {key: interlock[key] for key in ('requirement', 'status', 'says', 'fix') if key in interlock}
+    unverified = (interlock.get('coverage') or {}).get('total_unverified', 0)
+    partial = bool(interlock.get('partial_directions'))
+    if interlock.get('status') in ('pass', 'not_checked') and (unverified > 0 or partial):
+        req_row['status'] = 'not_checked'
+        req_row['unverified_capacity'] = True
+    results.append(req_row)
+    notes.extend(interlock.get('limits') or [])
+    if evidence is not None:
+        evidence['interlocks'] = interlock
+
+
+def _stock(piece, parts, materials, measurements=None):
     """What a printed piece is made of, by the filament each of its parts prints in: its materials, where each of them is
     in it, its mass, and how far its centre of mass lies from the centre of its volume; or why it cannot be weighed."""
+    densities = {**FILAMENT, **{k: v['g_cm3'] for k, v in (measurements or {}).items()}}
     for _, _, filament in parts:
         said, key = materials[filament]
         if key is None:
             return {'wrong': (f'{piece["object"]} prints in filament {filament}, which is "{said}": the engine has no density for that' if said else
                               f'project_3mf(materials=...) does not name one material for each filament, so nothing says what {piece["object"]} is made of',
-                              f'Name every filament\'s material by its type in project_3mf(materials=[...]), filament 1 first, as one of {", ".join(sorted(k.upper() for k in FILAMENT if k != "nylon"))}')}
+                              f'Name every filament\'s material by its type in project_3mf(materials=[...]), filament 1 first, as one of {", ".join(sorted(k.upper() for k in FILAMENT if k != "nylon" and k not in GRADES))}, or supply its measured density in PURPOSE["material_densities"]')}
     where = {}
     for _, solid, filament in parts:
         where.setdefault(materials[filament], []).append(solid)
@@ -1648,15 +1985,15 @@ def _stock(piece, parts, materials):
     for name, _, filament in parts:             # what a part's name says of the body that bears it
         out['names'].setdefault(_plain(name), set()).add(materials[filament][1])
     if len(kinds) == 1:
-        return {**out, 'mass': piece['volume'] * FILAMENT[next(iter(kinds))] / 1000.0}
+        return {**out, 'mass': piece['volume'] * densities[next(iter(kinds))] / 1000.0}
     fused = {key: list(some[0].fuse(*some[1:]).solids()) if len(some) > 1 else some for key, some in kinds.items()}
     volumes = {key: sum(float(s.volume) for s in some) for key, some in fused.items()}
     shared = sum(volumes.values()) - piece['volume']
     if abs(shared) > INSIDE_MM3 + 1e-3 * piece['volume']:       # the kernel's volume of a curved piece is good to a few parts in 10,000
         return {'wrong': (f'the parts of {piece["object"]} in {said} fill {shared:.0f} mm^3 of it twice, and nothing says which of them prints there',
                           f'Cut the parts of {piece["object"]} out of each other in build(), so that each place in it is one material')}
-    mass = sum(FILAMENT[key] * v for key, v in volumes.items())
-    centre = sum(FILAMENT[key] * float(s.volume) * _centre(s) for key, some in fused.items() for s in some) / mass
+    mass = sum(densities[key] * v for key, v in volumes.items())
+    centre = sum(densities[key] * float(s.volume) * _centre(s) for key, some in fused.items() for s in some) / mass
     return {**out, 'volumes': volumes, 'mass': mass / 1000.0, 'off': centre - piece['com']}
 
 
@@ -1980,9 +2317,10 @@ class _Contact:
 
     def __init__(self, g, kind, load):
         self.centre, self.area, self.kind = g['centroid'], g['area'], kind
+        self.static_mu = g.get('static_mu', FRICTION)
         self.mass = sum(m for _, m, _ in load) / 1000.0                         # kg
         self.arm = sum(c * m for _, m, c in load) / sum(m for _, m, _ in load) - self.centre
-        self.flat = float(np.linalg.norm(g['normal'])) >= FLAT
+        self.flat = _coplanar(g)
         if not self.flat or kind not in ('tape', 'rests'):
             self.kind = 'other'
             return
@@ -1991,10 +2329,24 @@ class _Contact:
         self.n, self.reach, self.polar = n, float(np.sqrt(x * x + y * y).max()), max(ixx + iyy, 1e-9)
         self.hull = MultiPoint(list(zip(x.tolist(), y.tolist()))).convex_hull
         ring = np.array(self.hull.exterior.coords) if isinstance(self.hull, Polygon) else np.array(self.hull.coords)
+        if not isinstance(self.hull, Polygon):
+            self.kind, self.flat = 'other', False
+            return
         if kind == 'tape':
             # Linear stress over the pad, N / area + a x + b y, in balance with the moment, in kPa; positive in tension.
-            det = ixy * ixy - iyy * ixx
-            bend = np.linalg.solve([[ixy, iyy], [ixx, ixy]], [-e1, e2]) if abs(det) > 1e-9 else np.zeros((2, 3))
+            # A small but well-conditioned patch can have a determinant much less than 1e-9 mm^8.
+            # Never suppress bending when the patch is too singular for a stress calculation.
+            matrix = np.array([[ixy, iyy], [ixx, ixy]])
+            if np.linalg.cond(matrix) > 1e12:
+                self.kind, self.flat = 'other', False
+                return
+            bend = np.linalg.solve(matrix, [-e1, e2])
+            self.bend = bend
+            self.bonds = tuple(g['bonds'])
+            rel = g['tri'] - self.centre
+            tx, ty = rel @ e1, rel @ e2
+            self.tri_xy = np.stack([tx, ty], axis=-1)
+            self.tri_area = np.abs((tx[:, 1] - tx[:, 0]) * (ty[:, 2] - ty[:, 0]) - (tx[:, 2] - tx[:, 0]) * (ty[:, 1] - ty[:, 0])) / 2.0
             m = ring[:, :2] @ bend * 1000.0
             self.of_m = np.concatenate([m for _ in g['bonds']])
             self.of_f = np.concatenate([np.tile(-n / self.area * 1000.0, (len(m), 1)) - bond * np.cross(m, n) for bond in g['bonds']])
@@ -2026,11 +2378,61 @@ class _Contact:
         across = F - np.outer(F @ self.n, self.n) if F.ndim > 1 else F - (F @ self.n) * self.n
         return (np.linalg.norm(across, axis=-1) / self.area + abs(M @ self.n) * self.reach / self.polar) * 1000.0
 
+    def friction_demand(self, F, M):
+        """Necessary Coulomb bound for a planar contact, including a free twisting moment.
+
+        Let r be position and t tangential force per unit normal load, weighted by pressure.
+        Their means are the centre of pressure and Ft/N. The free moment/N is their cross
+        covariance, bounded by sqrt((R²-|mean r|²)(mu²-|mean t|²)) by Cauchy-Schwarz.
+        This is a lower bound, not proof that a friction distribution exists.
+        """
+        down = F @ self.n
+        x, y = -(M @ self.e2) / down, (M @ self.e1) / down
+        tx, ty = F @ self.e1, F @ self.e2
+        twist = np.abs(M @ self.n - (x * ty - y * tx))
+        twist = np.where(twist <= 1e-9 * (1 + self.reach * np.linalg.norm(F, axis=-1)), 0., twist)
+        # An edge or exterior pressure point already fails the tipping check.
+        spread = np.maximum(self.reach ** 2 - x*x - y*y, 1e-18)
+        return np.sqrt(tx*tx + ty*ty + twist*twist / spread) / down, twist
+
+    def peel_force_n(self, F, M):
+        """Exact integral of positive tensile/cleavage stress over the bonded triangles (N), worst over bond faces."""
+        a0 = -float(F @ self.n) / self.area
+        best = 0.0
+        n_x_f = np.cross(self.n, F)
+        for bond in self.bonds:
+            g_xy = self.bend @ (M - bond * n_x_f)
+            s = np.sort(a0 + self.tri_xy @ g_xy, axis=1)  # (T, 3): s0 <= s1 <= s2 in MPa (N/mm^2)
+            s0, s1, s2 = s[:, 0], s[:, 1], s[:, 2]
+            da = self.tri_area
+            pos = np.zeros_like(da)
+            all_pos = s0 >= 0.0
+            pos[all_pos] = da[all_pos] * (s0[all_pos] + s1[all_pos] + s2[all_pos]) / 3.0
+            one_pos = (s0 < 0.0) & (s1 <= 0.0) & (s2 > 0.0)
+            if one_pos.any():
+                d1 = np.maximum(s2[one_pos] - s0[one_pos], 1e-18)
+                d2 = np.maximum(s2[one_pos] - s1[one_pos], 1e-18)
+                pos[one_pos] = da[one_pos] * (s2[one_pos] ** 3) / (3.0 * d1 * d2)
+            two_pos = (s0 < 0.0) & (s1 > 0.0)
+            if two_pos.any():
+                d1 = np.maximum(s1[two_pos] - s0[two_pos], 1e-18)
+                d2 = np.maximum(s2[two_pos] - s0[two_pos], 1e-18)
+                neg = da[two_pos] * ((-s0[two_pos]) ** 3) / (3.0 * d1 * d2)
+                pos[two_pos] = da[two_pos] * (s0[two_pos] + s1[two_pos] + s2[two_pos]) / 3.0 + neg
+            best = max(best, float(pos.sum()))
+        return best
+
     def row(self, F, M):
         """What a load does to it, as reported."""
         out = {'force_n': round(float(np.linalg.norm(F)), 2), 'moment_nm': round(float(np.linalg.norm(M)) / 1000.0, 3)}
         if self.kind == 'tape':
-            out.update(peak_tension_kpa=round(float(max((self.of_f @ F + self.of_m @ M).max(), 0.0)), 1), shear_kpa=round(float(self.shear(F, M)), 1))
+            # Compare unrounded demands. Round only the human-readable summary.
+            shear_force = float(np.linalg.norm(F - (F @ self.n) * self.n))
+            peel_force = self.peel_force_n(F, M)
+            out.update(peak_tension_kpa=float(max((self.of_f @ F + self.of_m @ M).max(), 0.0)),
+                       shear_kpa=float(self.shear(F, M)),
+                       # Combine shear with the integrated tensile/cleavage force over any lifting zone.
+                       adhesive_force_n=float(math.hypot(shear_force, peel_force)))
         elif self.kind == 'rests':
             down = float(F @ self.n)                                            # the push on the surface: positive when resting
             if down <= 1e-9:
@@ -2038,11 +2440,64 @@ class _Contact:
             else:
                 from shapely.geometry import Point
                 lands = Point(-float(M @ self.e2) / down, float(M @ self.e1) / down)
-                inside = self.hull.buffer(1e-6).contains(lands)
+                inside = self.hull.contains(lands)
                 margin = self.hull.exterior.distance(lands) if hasattr(self.hull, 'exterior') else 0.0
-                out.update(tips=not inside, tip_margin_mm=round(float(margin if inside else -margin), 1),
-                           slides=bool(np.linalg.norm(F - down * self.n) > FRICTION * down + 1e-9))
+                mu, twist = self.friction_demand(F, M)
+                if twist > 0 and inside:
+                    out.update(twist_n_mm=float(twist), friction_bound_only=True)
+                elif not inside:
+                    mu = np.linalg.norm(F - down * self.n) / down
+                out.update(tips=not inside, tip_margin_mm=float(margin if inside else -margin),
+                           required_static_mu=float(mu), slides=bool(mu > self.static_mu + 1e-9))
         return out
+
+    def balance_limit(self, printed, fixed, jolt_g, presses):
+        """How much printed mass can be removed before tipping or lifting?
+        Scale printed masses together about their own fixed centres. Retain
+        all payloads, hardware and external forces. Each edge reserve and
+        the normal reaction are affine in the scale at a fixed acceleration.
+        The minimum over shocks and presses is concave, so a stable nominal
+        case has at most one lower boundary on the way down to zero.
+        """
+        if not printed or not fixed and not presses:
+            return None
+        # Last row checks lift-off. Others are restoring moments at the edges.
+        f = np.vstack([self.of_f, self.n])
+        m = np.vstack([self.of_m, np.zeros(3)])
+        down = np.array([0., 0., -G])
+
+        def response(items):
+            return sum(((f + np.cross(m, at - self.centre)) * (grams / 1000.)
+                        for _, grams, at in items), np.zeros_like(f))
+
+        body, carried = response(printed), response(fixed)
+        # A press is a separate case, never simultaneous with the shock.
+        edge_press = np.zeros(len(f))
+        for at, force in presses:
+            forces = np.atleast_2d(force)
+            moments = np.cross(at - self.centre, forces)
+            for k in range(0, len(forces), 256):
+                effects = forces[k:k+256] @ f.T + moments[k:k+256] @ m.T
+                edge_press = np.minimum(edge_press, effects.min(axis=0))
+
+        def stable(scale):
+            a = carried + scale * body
+            worst = np.minimum(edge_press, -jolt_g * G * np.linalg.norm(a, axis=1))
+            return bool(np.all(a @ down + worst > 0))
+
+        if not stable(1.) or stable(0.):
+            return None
+        lo, hi = 0., 1.
+        for _ in range(42):
+            mid = (lo + hi) / 2.
+            if stable(mid):
+                hi = mid
+            else:
+                lo = mid
+        if lo == 0.:
+            return None
+        mass = sum(grams for _, grams, _ in printed)
+        return {'modelled_printed_mass_g': float(mass), 'tip_or_lift_threshold_g': float(mass * hi)}
 
     def worst_shocks(self, j):
         """The directions from which a shock of j g is hardest on it: (what it does there, direction)."""
@@ -2080,7 +2535,7 @@ class _Contact:
             side = _unit(g - (g @ n) * n)
             side = e1 if side is None else side
             tips = _unit(t[k] * n - e[k])
-            return [('tips it most', side if tips is None else tips), ('slides it most', _unit(side - FRICTION * n))]
+            return [('tips it most', side if tips is None else tips), ('slides it most', _unit(side - self.static_mu * n))]
         return [('turns it most', way) for way in [_hardest_turn(self.arm, g)] if way is not None]
 
     def worst_presses(self, F, M, at, push):
@@ -2094,9 +2549,23 @@ class _Contact:
             if down.min() <= 1e-9:
                 return [('lifts it most', _first(-down))]
             margin = (self.of_f @ F.T + self.of_m @ M.T).min(axis=0) / down
-            grip = FRICTION * down - np.linalg.norm(F - np.outer(down, self.n), axis=1)
-            tips, slides = _first(-margin), _first(-grip)
-            return [('tips it most', tips)] + ([('slides it most', slides)] if grip[slides] < grip[tips] - 1e-9 else [])
+            demand, twist = self.friction_demand(F, M)
+            # Outside the footprint there is no pressure distribution. Report tipping first.
+            demand = np.where(margin > 0, demand, np.linalg.norm(F - np.outer(down, self.n), axis=1) / down)
+            tips, slides = _first(-margin), _first(demand)
+            self.press_mu = max(getattr(self, 'press_mu', 0.0), float(demand.max()))
+            if np.any((twist > 0) & (margin > 0)):
+                self.has_twist = True
+            # Lowest translational reserve (N) and highest coefficient needed
+            # for the complete wrench are distinct when the normal load varies.
+            reserve = self.static_mu * down - np.linalg.norm(F - np.outer(down, self.n), axis=1)
+            grip = _first(-reserve)
+            cases = [('tips it most', tips)]
+            if reserve[grip] < reserve[tips] - 1e-9:
+                cases.append(('slides it most', grip))
+            if demand[slides] > max(demand[k] for _, k in cases) + 1e-9:
+                cases.append(('needs the most friction', slides))
+            return cases
         return [('turns it most', _first(np.linalg.norm(M, axis=1)))]
 
 
@@ -2163,9 +2632,12 @@ def evaluate(use_step, compiled, built=None, pieces=None, evidence=None, run=Non
     in use() is held to built, the signature() of build()'s shape, or to pieces, what build()'s 3MF project prints."""
     from build123d import Compound, import_step, CenterOf
     results, loads, notes = [], [], []
+    if compiled.get('reference_holder'):
+        notes.append('The reference suggests a holder. No separate payload was specified. Add holds and its mass if the part carries one.')
     for name, problem in compiled['requirements']:
         results.append({'requirement': name, 'status': 'fail' if problem else 'pass', 'says': problem or 'stated', **({'fix': problem} if problem else {})})
-    needs = compiled.get('motions') or compiled['holds'] or compiled['hardware'] or compiled['mounts'] or compiled['joints'] or compiled['user'] is not None
+    needs_use_interlocks = any('printed_object' not in item for item in compiled.get('interlocks') or [])
+    needs = needs_use_interlocks or compiled.get('connections') or compiled.get('motions') or compiled['holds'] or compiled['hardware'] or compiled['mounts'] or compiled['joints'] or compiled['user'] is not None
     failed = Path(str(use_step)[:-len('.use.step')] + '.use.error')
     if failed.exists():
         results.append({'requirement': 'use', 'status': 'not_modelled', 'says': 'use() failed: ' + failed.read_text()[:300],
@@ -2180,8 +2652,26 @@ def evaluate(use_step, compiled, built=None, pieces=None, evidence=None, run=Non
     shape = run.shape = import_step(str(use_step))
     kids = list(shape.children) if isinstance(shape, Compound) else []
     role = lambda c: (c.label or '').split(':', 1)
-    held = {role(c)[1]: c for c in kids if role(c)[0] == 'held' and len(role(c)) == 2}
-    world = {role(c)[1]: c for c in kids if role(c)[0] == 'world' and len(role(c)) == 2}
+    # A dictionary comprehension would silently keep the last STEP body
+    # with the same label, dropping a mass or changing the support footprint.
+    roles_start = len(results)
+    held, world = {}, {}
+    for c in kids:
+        tag = role(c)
+        if len(tag) == 2 and tag[0] in ('held', 'world'):
+            target = held if tag[0] == 'held' else world
+            name = _plain(tag[1])
+            if not name or name in target:
+                results.append({'requirement': 'use', 'status': 'fail', 'says': f'Ambiguous {c.label} in use()',
+                                'fix': f'Give each {tag[0]} body a unique name. Use {c.label} only once.'})
+            target[name] = c
+    listed = {_plain(h['body']) for h in compiled['holds']}
+    for name in sorted(held.keys() - listed):
+        results.append({'requirement': 'holds', 'status': 'not_modelled',
+                        'says': f'The separate payload held:{name} needs a declared mass.',
+                        'fix': f'List held:{name} and its mass in PURPOSE["holds"].'})
+    if len(results) > roles_start:
+        return results, loads, notes
     shown = {'hardware': {}, 'screen': {}}      # every body use() labels so, by name: two screws may share one
     for c in kids:
         if role(c)[0] in shown and len(role(c)) == 2:
@@ -2207,6 +2697,7 @@ def evaluate(use_step, compiled, built=None, pieces=None, evidence=None, run=Non
             part_motion_names.append(called(shape, 1))
     fused_groups = []
     if part and pieces is not None:
+        displayed = list(part)
         printed_part, wrong = _as_printed(part, pieces, run)
         for q in printed_part:
             obj_name, idxs = q[0], q[3]
@@ -2228,6 +2719,22 @@ def evaluate(use_step, compiled, built=None, pieces=None, evidence=None, run=Non
         results.append({'requirement': 'use', 'status': 'not_modelled', 'says': 'use() returned no part bodies besides those it holds and meets',
                         'fix': 'Return the part itself in use() too, beside its held:, hardware:, screen: and world: bodies (label it anything else)'})
         return results, loads, notes
+    if compiled.get('interlocks'):
+        from joint_evidence import measure
+        try:
+            interlock = measure(compiled['interlocks'], part, pieces)
+            _record_interlock_result(interlock, results, notes, evidence)
+        except ValueError as err:
+            results.append({'requirement': 'interlocks', 'status': 'not_modelled', 'says': str(err)[:220],
+                            'fix': 'Match the named sides to the separately labelled use() bodies or the parts of one printed_object. ' + str(err)[:220]})
+    elif pieces:
+        from joint_evidence import unassessed_multimaterial_check
+        unassessed = unassessed_multimaterial_check(pieces)
+        if unassessed is not None:
+            results.append({key: unassessed[key] for key in ('requirement', 'status', 'says', 'fix') if key in unassessed})
+            notes.extend(unassessed['limits'])
+            if evidence is not None:
+                evidence['interlocks'] = unassessed
     stock, weighable = [None], True     # what each printed piece weighs, where the project names its materials
     if pieces is not None:
         part, stock = [q[:2] for q in printed_part], [q[2] for q in printed_part]
@@ -2248,46 +2755,23 @@ def evaluate(use_step, compiled, built=None, pieces=None, evidence=None, run=Non
         results.append({'requirement': 'use is the built part', 'status': 'fail', 'says': f'the part in use() is {vol:.0f} mm^3, the part build() exports {build_volume:.0f} mm^3',
                         'fix': f'Build the part in use() from build() (the same bodies, moved into the pose it is used in): its {vol:.0f} mm^3 is not the {build_volume:.0f} mm^3 build() exports, so nothing checked in use() is the part that prints'})
     elif build_volume:
-        # Match solids one by one so multi-solid parts (e.g. two wall brackets) may move independently into their used
-        # spacing, while still verifying every solid's volume, area, principal moments and chiral handedness (no mirror).
-        mine = signature(part_shape)
-        b_solids = built.get('solids')
-        u_solids = mine.get('solids')
-        if b_solids is not None and u_solids is not None:
-            if len(u_solids) != len(b_solids):
-                results.append({'requirement': 'use is the built part', 'status': 'fail',
-                                'says': f'the part in use() has {len(u_solids)} solid(s) against {len(b_solids)} in build()',
-                                'fix': f'Build the part in use() from build() (the same bodies, moved into the pose it is used in): its shape is not the shape build() exports ({len(u_solids)} solid(s) instead of {len(b_solids)}), so nothing checked in use() is the part that prints'})
-            else:
-                proper_adj, any_adj = [], []
-                for us in u_solids:
-                    p_edges, a_edges = [], []
-                    for j, bs in enumerate(b_solids):
-                        if not _moments_close(us, bs):
-                            continue
-                        if _rigid_fit_ok(bs, us, mirror=False):
-                            p_edges.append(j)
-                            a_edges.append(j)
-                        elif _rigid_fit_ok(bs, us, mirror=True):
-                            a_edges.append(j)
-                    proper_adj.append(p_edges)
-                    any_adj.append(a_edges)
-                if _bipartite_match(proper_adj, len(b_solids)) < len(b_solids):
-                    if _bipartite_match(any_adj, len(b_solids)) == len(b_solids):
-                        results.append({'requirement': 'use is the built part', 'status': 'fail',
-                                        'says': 'the part in use() is a mirror image of the part build() exports, which no rigid move can produce',
-                                        'fix': 'Build the part in use() from build() using only translations and rotations (do not mirror it): a mirrored chiral part is not the shape build() exports, so nothing checked in use() is the part that prints'})
-                    else:
-                        results.append({'requirement': 'use is the built part', 'status': 'fail',
-                                        'says': f'the part in use() has {vol:.0f} mm^3 like the part build() exports, but {mine["area"]:.0f} mm^2 of surface against {built["area"]:.0f} mm^2 and other moments of inertia',
-                                        'fix': f'Build the part in use() from build() (the same bodies, moved into the pose it is used in): its shape is not the shape build() exports ({mine["area"]:.0f} mm^2 of surface, not {built["area"]:.0f} mm^2, though both are {vol:.0f} mm^3), so nothing checked in use() is the part that prints'})
-        else:
-            off = lambda a, b: abs(a - b) > SAME_SHAPE * abs(b) + 1e-6 * max(built['moments'][-1], 1.0)
-            if abs(mine['area'] - built['area']) > SAME_SHAPE * built['area'] + 1.0 or any(off(a, b) for a, b in zip(mine['moments'], built['moments'])):
-                results.append({'requirement': 'use is the built part', 'status': 'fail',
-                                'says': f'the part in use() has {vol:.0f} mm^3 like the part build() exports, but {mine["area"]:.0f} mm^2 of surface against {built["area"]:.0f} mm^2 and other moments of inertia',
-                                'fix': f'Build the part in use() from build() (the same bodies, moved into the pose it is used in): its shape is not the shape build() exports ({mine["area"]:.0f} mm^2 of surface, not {built["area"]:.0f} mm^2, though both are {vol:.0f} mm^3), so nothing checked in use() is the part that prints'})
+        mismatch = _pose_error(built['solids'], signature(part_shape)['solids'])
+        if mismatch:
+            results.append({'requirement': 'use is the built part', 'status': 'fail', 'says': mismatch,
+                            'fix': 'Build the part in use() from build() using only translations and rotations '
+                                   '(do not mirror it): its shape is not the shape build() exports.'})
     as_built = all(r['requirement'] != 'use is the built part' for r in results)
+    # The surfaces the inspector just matched, in the frame in which they
+    # carry the payload. Never include the payload, fixtures, controls or
+    # hardware. A plate is free to arrange and turn the pieces separately.
+    if as_built and (built or pieces is not None) and held:
+        run.use_mesh = part_mesh
+        run.use_bodies = (displayed if printed_part else [], pieces, printed_part)
+        run.use_subjects = []
+        for solid in [c for c in kids if role(c)[0] == 'held' and len(role(c)) == 2][:128]:
+            name = role(solid)[1]
+            box = run.bounds(solid)
+            run.use_subjects.append(dict(name=name[:80], bounds_mm=[list(box.min), list(box.max)]))
     one = _one_print(bodies, built['shape']) if built else set()
     for i, j in [(i, j) for i in range(len(bodies)) for j in range(i + 1, len(bodies)) if (i, j) not in one] if as_built else ():
         sunk = _sunk(bodies[i], bodies[j])
@@ -2302,10 +2786,12 @@ def evaluate(use_step, compiled, built=None, pieces=None, evidence=None, run=Non
             results.append({'requirement': f'{what} size and mass', 'status': 'fail', 'says': f'{mass:g} g in {cm3:.1f} cm^3 of {label} is {found:.2f} g/cm^3',
                             'fix': f'Model the {name} at its real size and mass: {mass:g} g in the {cm3:.1f} cm^3 {label} is {found:.2f} g/cm^3, outside {density[0]} to {density[1]:g} g/cm^3 for real objects'})
 
-    def apart(what, label, body, on, other, mesh):
+    def apart(what, label, body, on, other, mesh, body_mesh=None):
         """That a body rests on what carries it and is not inside it."""
         try:
             inside, depth = _overlap(body, other, mesh)
+            if inside > INSIDE_MM3 and depth <= INSIDE_MM and body_mesh is not None:
+                depth = max(depth, _overlap(other, body, body_mesh)[1])
         except Exception as e:   # a measurement that failed proves nothing: it blocks ready
             results.append({'requirement': f'{what} is outside {on}', 'status': 'not_modelled', 'says': f'the overlap of {label} and {on} could not be measured ({type(e).__name__})',
                             'fix': f'Model {label} as one closed solid resting on {on} in use(); the engine could not measure whether it is inside {on}'})
@@ -2337,17 +2823,52 @@ def evaluate(use_step, compiled, built=None, pieces=None, evidence=None, run=Non
         if name not in compiled['bought']:
             results.append({'requirement': f'hardware {name}', 'status': 'fail', 'says': f'use() shows hardware:{name}, which PURPOSE["hardware"] does not list',
                             'fix': f'List hardware:{name} in PURPOSE["hardware"] as {{"body": "{name}", "mass_g": grams}}: its weight is not counted without it'})
+    def proximity(label, gap, target):
+        if gap > TOUCH_MM:
+            return {'says': f'{label} is {gap:.1f} mm from {target}: nothing carries it'}
+        if gap > LEVEL_MM:
+            return {'unverified_contact': True, 'gap_mm': gap,
+                    'says': f'{label} has a {gap:.3g} mm gap to {target}. This is within the {TOUCH_MM:g} mm placement tolerance. '
+                            'Check how it seats before relying on load transfer.'}
+        return {'says': f'{label} meets {target} within {LEVEL_MM:g} mm in the model.'}
+
+    # A sleeve may rest on a screw, but two loose components touching
+    # each other cannot support the group. Mounted assemblies are traced
+    # to their actual world contacts by _hangs below.
+    import connections as joints
+    part_gaps = [float(t['solid'].distance_to(part_shape)) for t in bought]
+    nearest = [None] * len(bought)
+    paths = [[] for _ in bought]
+    for i, j in itertools.combinations(range(len(bought)), 2):
+        distance = float(bought[i]['solid'].distance_to(bought[j]['solid']))
+        if distance <= TOUCH_MM and not compiled['mounts']:
+            paths[i].append(j)
+            paths[j].append(i)
+        for here, other in ((i, j), (j, i)):
+            if nearest[here] is None or nearest[here][0] > distance:
+                nearest[here] = (distance, bought[other]['label'])
+    attached = None
+    if bought and not compiled['mounts']:
+        attached = joints.contact_levels(paths, [i for i, gap in enumerate(part_gaps) if gap <= TOUCH_MM])
+        notes.append('hardware retention and load capacity without a modelled support. Only contact with the printed part was traced.')
     for k, t in enumerate(bought):
-        # It sits on the part, on other hardware (a sleeve on its screw) or on the surface the part is mounted on.
-        near = [(float(t['solid'].distance_to(part_shape)), 'the part')] + [(float(t['solid'].distance_to(q['solid'])), q['label']) for i, q in enumerate(bought) if i != k] + \
-            [(float(t['solid'].distance_to(world[w])), f'world:{w}') for m in compiled['mounts'] for w in {m['body'], _plain(m['body'])} if w in world]
-        gap, to = next((q for q in near if q[0] <= TOUCH_MM), min(near))
+        near = [(part_gaps[k], 'the part')]
+        if nearest[k] is not None:
+            near.append(nearest[k])
+        near.extend((float(t['solid'].distance_to(world[w])), f'world:{w}') for m in compiled['mounts']
+                    for w in {m['body'], _plain(m['body'])} if w in world)
+        gap, to = min(near, key=lambda q: q[0])
         ok = t['sits'] = gap <= TOUCH_MM
+        if ok and attached is not None and k not in attached:
+            results.append({'requirement': f'hardware {t["name"]}', 'status': 'fail',
+                            'says': f'{t["label"]} touches only disconnected hardware.',
+                            'fix': f'Connect {t["label"]} to the printed part directly or through attached hardware.'})
+            continue
         results.append({'requirement': f'hardware {t["name"]}', 'status': 'pass' if ok else 'fail',
-                        'says': f'{t["label"]} sits on {to} ({gap:.2f} mm)' if ok else f'{t["label"]} is {gap:.1f} mm from {to}: nothing carries it',
+                        **proximity(t['label'], gap, to),
                         **({} if ok else {'fix': f'Put {t["label"]} where it really sits in use(): it is {gap:.1f} mm from {to}, the nearest thing that could carry it'})})
         if near[0][0] <= 0:
-            apart(f'hardware {t["name"]}', t['label'], t['solid'], 'the part', part_shape, part_mesh)
+            apart(f'hardware {t["name"]}', t['label'], t['solid'], 'the part', part_shape, part_mesh, t['mesh'])
     things = []                         # the held bodies use() shows
     for h in compiled['holds']:
         body = held.get(h['body']) or held.get(h['body'].replace(' ', '_'))      # STEP writes a space so
@@ -2357,20 +2878,29 @@ def evaluate(use_step, compiled, built=None, pieces=None, evidence=None, run=Non
             continue
         gap = _gap(body, part_shape)
         on = min(((float(body.distance_to(q['solid'])), q['label']) for q in bought), default=(math.inf, ''))      # a magnet or a rubber pad in the part may hold it
-        ok = min(gap, on[0]) <= TOUCH_MM
+        closest, target = min((gap, 'the part'), on)
+        ok = closest <= TOUCH_MM
         results.append({'requirement': f'holds {h["body"]}', 'status': 'pass' if ok else 'fail',
-                        'contact_body': h['body'], 'says': f'held:{h["body"]} sits on the part ({gap:.2f} mm)' if gap <= TOUCH_MM else f'held:{h["body"]} sits on {on[1]} ({on[0]:.2f} mm)' if ok else f'held:{h["body"]} is {gap:.1f} mm from the part: nothing carries it',
-                        **({} if ok else {'fix': f'Put held:{h["body"]} where it really rests on the part in use() (it is {gap:.1f} mm away), or make the part reach it'})})
+                        'contact_body': h['body'], **proximity(f'held:{h["body"]}', closest, target),
+                        **({} if ok else {'fix': f'Put held:{h["body"]} where it really rests on {target} in use() '
+                                               f'(it is {closest:.1f} mm away), or make the part reach it.'})})
         # distance_to() is 0 for a body inside the part too: a phone sunk into its cradle's back touches nothing it rests on.
-        if gap <= TOUCH_MM:
-            apart(f'held {h["body"]}', f'held:{h["body"]}', body, 'the part', part_shape, part_mesh)
-        for q in bought:
-            if float(body.distance_to(q['solid'])) <= 0:
-                apart(f'held {h["body"]}', f'held:{h["body"]}', body, q['label'], q['solid'], q['mesh'])
-        sized(f'held {h["body"]}', f'held:{h["body"]}', h['body'], h['mass_g'], float(body.volume) / 1000.0, HELD_DENSITY)
         ways, unsure, com = _held_face(body, part_com)
         thing = {**_body(h['body'], body), 'label': f'held:{h["body"]}', 'kind': 'held', 'mass': float(h['mass_g']), 'com': com, 'at': com, 'ways': ways, 'unsure': unsure, 'screen': None}
+        if gap <= TOUCH_MM:
+            apart(f'held {h["body"]}', f'held:{h["body"]}', body, 'the part', part_shape, part_mesh, thing['mesh'])
+        for q in bought:
+            if float(body.distance_to(q['solid'])) <= 0:
+                apart(f'held {h["body"]}', f'held:{h["body"]}', body, q['label'], q['solid'], q['mesh'], thing['mesh'])
+        sized(f'held {h["body"]}', f'held:{h["body"]}', h['body'], h['mass_g'], float(body.volume) / 1000.0, HELD_DENSITY)
+        run.payloads[h['body']] = thing
         run.remember(thing)
+        if 'capture' in h:
+            from retention import inspect as inspect_capture
+            results.append(inspect_capture(thing, bodies, h['capture']))
+            notes.append(f'capture {h["body"]}: straight translations only, fixed printed solids. Check separate installation, rotations, release, clip strength, compliance, joint security and wear.')
+        else:
+            notes.append(f'holds {h["body"]}: proximity and load sharing only. Neither support nor a surrounding wall demonstrates pull-out resistance.')
         plates = shown['screen'].pop(_plain(h['body']), [])
         if plates:
             plates = [s for c in plates for s in run.children(c)]
@@ -2388,23 +2918,84 @@ def evaluate(use_step, compiled, built=None, pieces=None, evidence=None, run=Non
     for name in shown['screen']:
         results.append({'requirement': f'screen of {name}', 'status': 'fail', 'says': f'use() shows screen:{name}, but no held:{name} that PURPOSE["holds"] lists',
                         'fix': f'Name the screen after the held body it is on: screen:{name} needs held:{name} in use() and {name} in PURPOSE["holds"]'})
+    # Held bodies may touch each other, as may hardware (a bolt and
+    # washer). They cannot occupy the same volume and both add weight.
+    for group in (things, bought):
+        for a, b in itertools.combinations(group, 2):
+            overlap = _sunk(a, b)
+            if overlap:
+                pair = f'{a["label"]} and {b["label"]}'
+                results.append({'requirement': 'assembly overlap', 'status': 'fail',
+                                'says': f'{pair} share {overlap[0]:.3g} mm^3 in use().',
+                                'fix': f'Move {pair} apart. Count each physical volume and mass once.'})
     held_things = list(things)
-    surfaces = {name: _mesh(world[name], 0.1) for m in compiled['mounts'] for name in {m['body'], m['body'].replace(' ', '_')} if name in world}
+    # Curved mates tessellate at different angles. Keep both chord errors
+    # small relative to the footprint tolerance, or a matched pair can
+    # appear to touch only where the coarse triangles happen to cross.
+    planes = {name for m in compiled['mounts'] if m['by'] in ('rests', 'tape')
+              for name in (m['body'], _plain(m['body']))}
+    chord = LEVEL_MM / 4
+    surfaces = {name: _mesh(world[name], chord if name in planes else 0.1) for m in compiled['mounts']
+                for name in {m['body'], _plain(m['body'])} if name in world}
+    # Check that printed parts, held objects, and non-fastener hardware do not penetrate world solids.
+    fastener_worlds = {name for m in compiled['mounts'] if m['by'] in ('screw', 'bolt', 'anchor', 'nail', 'pin')
+                       for name in (m['body'], _plain(m['body']))}
+    world_meshes = dict(surfaces)
+    for w_name, w_solid in world.items():
+        w_box = run.bounds(w_solid, optimal=False)
+        w_lo = np.array(tuple(w_box.min), float)
+        w_hi = np.array(tuple(w_box.max), float)
+        check_list = [(b['name'], b['name'], b['solid'], b['mesh']) for b in bodies] + [
+            (f'held {h["name"]}', h['label'], h['solid'], h['mesh']) for h in held_things
+        ] + ([(f'hardware {t["name"]}', t['label'], t['solid'], t['mesh']) for t in bought]
+             if w_name not in fastener_worlds else [])
+        for what, label, b_solid, b_mesh in check_list:
+            if ((b_mesh.bounds[0] <= w_hi + 1e-3) & (b_mesh.bounds[1] >= w_lo - 1e-3)).all():
+                if float(b_solid.distance_to(w_solid)) <= 0.0:
+                    w_mesh = world_meshes.get(w_name)
+                    if w_mesh is None:
+                        w_mesh = world_meshes[w_name] = _mesh(w_solid, 0.1)
+                    apart(what, label, b_solid, f'world:{w_name}', w_solid, w_mesh, b_mesh)
     n, things = len(bodies), things + bought                        # by number: pieces, what they hold, hardware
-    stands = [b['mesh'] if k < n or b['kind'] == 'hardware' else None for k, b in enumerate(bodies + things)]       # what may stand on a mount
+    # Reuse each body's ordinary mesh unless its curved faces could
+    # account for the gap to a resting or taped surface.
+    def support_mesh(body):
+        mesh = body['mesh']
+        deviation = mesh.metadata['off']
+        if deviation > chord:
+            for mount in compiled['mounts']:
+                if mount['by'] not in ('rests', 'tape'):
+                    continue
+                face = surfaces.get(mount['body'], surfaces.get(_plain(mount['body'])))
+                if face is None:
+                    continue
+                reach = deviation + LEVEL_MM + (mount.get('tape_mm') or 0.0)
+                if (mesh.bounds[0] <= face.bounds[1] + reach).all() and (face.bounds[0] <= mesh.bounds[1] + reach).all():
+                    return _mesh(body['solid'], chord)
+        return mesh
+
+    stands = [support_mesh(b) if k < n or b['kind'] == 'hardware' else None for k, b in enumerate(bodies + things)]
 
     def meets(meshes, mnt, taken=()):
         """Where bodies meet a mount's surface: on it, or a tape's thickness off it. bonds are the two faces of the tape."""
         surface, tape = surfaces.get(mnt['body'], surfaces.get(_plain(mnt['body']))), float(mnt.get('tape_mm') or 0.0)
-        for gap in (0.0, tape) if tape > PATCH_MM else (0.0,):
-            p = surface is not None and meshes and _patch(meshes, surface, taken=taken, gap=gap)
+        # A short foot, a recess, or an overhanging base near the
+        # table cannot widen the actual support polygon. Use the same
+        # levelling tolerance as for a payload on separate ledges.
+        reach = LEVEL_MM if mnt['by'] in ('rests', 'tape') else PATCH_MM
+        if surface is None or not meshes:
+            return None
+        for gap in (0.0, tape) if tape > reach else (0.0,):
+            p = _patch(meshes, surface, reach=reach, taken=taken, gap=gap)
             if p:
                 return {**p, 'bonds': (0.0, -tape if gap else tape) if tape else (0.0,)}
         return None
     stood = {k: [p['normal'] / max(p['flat'], 1e-9) for mnt in compiled['mounts'] if (p := meets([mesh], mnt))]
              for k, mesh in enumerate(stands) if mesh is not None}
     standing = {k: ways for k, ways in stood.items() if ways}
-    hangs = _hangs(bodies, things, standing, one) if standing else None
+    links, errors = joints.validate(bodies, compiled.get('connections', []), one, hardware=bought)
+    results.extend(errors)
+    hangs = _hangs(bodies, things, standing, one, links) if standing else None
     structures, doubts = (hangs['structures'], hangs['doubts']) if standing else ([list(range(len(bodies)))], [[]])
     patches = []                        # (mount, patch, structure)
     for mnt in compiled['mounts']:
@@ -2426,11 +3017,7 @@ def evaluate(use_step, compiled, built=None, pieces=None, evidence=None, run=Non
         area = sum(p['area'] for _, p in met)
         results.append({'requirement': f'mounts {mnt["body"]}', 'status': 'pass', 'says': f'{area:.0f} mm^2 of the part touches world:{mnt["body"]} ({mnt["by"]})'})
         if mnt['by'] in ('tape', 'rests'):
-            level = [p for _, p in met if p['flat'] >= FLAT]
-            if len(level) < len(met) and mnt['by'] == 'tape':     # tape fails closed: a curved or folded contact has no stress the engine can compute
-                results.append({'requirement': f'tape on {mnt["body"]}', 'status': 'not_modelled', 'says': f'the taped contact on world:{mnt["body"]} is not one flat patch',
-                                'fix': f'Model the taped contact as one flat patch per mount, on a flat world body: the part meets world:{mnt["body"]} on surfaces that are not one plane, so the tape cannot be checked'})
-                continue
+            level = [p for _, p in met if _coplanar(p)]
             if level:
                 q = min((_surface(surface, p) for p in level), key=lambda q: q['area'])
                 if q['area'] < WORLD_AREA * area or q['depth'] < WORLD_DEPTH_MM:
@@ -2510,8 +3097,18 @@ def evaluate(use_step, compiled, built=None, pieces=None, evidence=None, run=Non
                                 **({} if ok else {'fix': f'Bring the {name} within reach: it is {dist:.0f} mm from the user (allowed {compiled["reach_mm"]})'})})
     # A load is worth no more than the weight in it: a piece of no known material, or one of two alike, stops them all.
     unknown = list(dict.fromkeys(q['wrong'] for q in stock if q and 'wrong' in q))
+    if compiled['density'] is None and not any(stock):
+        unknown.append((f'No usable density for {compiled["material"]}', 'Supply a matching grade or a sourced effective material_densities entry'))
     if compiled['mounts']:
         results += [{'requirement': 'materials', 'status': 'not_modelled', 'says': says, 'fix': f'{fix}: {says}, so the loads cannot be computed'} for says, fix in unknown]
+    if not compiled['mounts'] and links and as_built:
+        # Handheld assemblies can have an ordinary declared mechanical
+        # connection. Preserve its limits even without reaction forces.
+        mechanical = [link for link in links if link[2]['by'] != 'magnet']
+        if mechanical:
+            records = joints.inspect(mechanical, bodies, things, None, compiled, {}, None, results, notes, pieces)
+            if evidence is not None:
+                evidence['connections'] = records
     if not patches or not compiled['mounts'] or unknown or not weighable:
         return results, loads, notes
     if stock[0]:
@@ -2530,25 +3127,45 @@ def evaluate(use_step, compiled, built=None, pieces=None, evidence=None, run=Non
         return {'tri': np.concatenate([p['tri'] for _, p in items]), 'area': area,
                 'centroid': sum(p['centroid'] * p['area'] for _, p in items) / area,
                 'normal': sum(p['normal'] * p['area'] for _, p in items) / area,
+                # Conservative for a shared plane. No preload is inferred on any internal contact.
+                'static_mu': min(m.get('static_mu', FRICTION) for m, _ in items),
                 'bonds': sorted({b for _, p in items for b in p['bonds']})}
 
-    def reactions(g, kind, masses, pressed):
+    def reactions(g, kind, masses, pressed, printed_count):
         """What every case does to one group of contacts, carried by that group alone."""
         c = _Contact(g, kind, masses)
+        presses = []
         out = [{'case': label, **c.row(*c.weigh(a))} for label, a in jolts]
         for what, way in c.worst_shocks(jolt_g) if jolt_g > 0 else ():
             out.append({'case': f'gravity + {jolt_g:g} g from the direction that {what}', 'direction': (way.round(3) + 0.0).tolist(), **c.row(*c.weigh(down + jolt_g * G * way))})
         for t in pressed if push > 0 else ():
             F, M = c.weigh(down)
             case, ways = f'gravity + {push:g} N pressing {t["name"]}', -t['ways']   # square to its side, so in line with its centre
+            presses.append((t['at'], ways * push))
             if len(ways) == 1:
                 out.append({'case': case, **c.row(*c.press(F, M, t['at'], ways[0] * push))})
             for what, k in c.worst_presses(F, M, t['at'], ways * push) if len(ways) > 1 else ():
                 out.append({'case': f'{case}{SIDE} {what}', 'direction': (ways[k].round(3) + 0.0).tolist(), **c.row(*c.press(F, M, t['at'], ways[k] * push))})
             if t['screen']:
                 at, ways = t['screen']['at'], -t['screen']['ways'] * push
+                presses.append((at, ways))
                 for what, k in c.worst_presses(F, M, at, ways):
                     out.append({'case': f'gravity + {push:g} N on the screen of {t["name"]}, at the point that {what}', 'at_mm': (at[k].round(1) + 0.0).tolist(), **c.row(*c.press(F, M, at[k], ways[k]))})
+        if c.kind == 'rests':
+            limit = c.balance_limit(masses[:printed_count], masses[printed_count:], jolt_g, presses)
+            if limit:
+                out[0].update(limit)
+        if c.kind == 'rests' and jolt_g > 0:
+            # Maximise tangential/normal, which differs from minimising the margin for a guessed mu.
+            # The spherical shock envelope subtends asin(jolt_g) around gravity.
+            cos_a = float(down @ c.n) / G
+            if cos_a > jolt_g:
+                worst = math.acos(min(1., cos_a)) + math.asin(jolt_g)
+                out[0]['jolt_required_static_mu'] = math.tan(worst)
+        if getattr(c, 'press_mu', 0.0):
+            out[0]['press_required_static_mu'] = c.press_mu
+        if getattr(c, 'has_twist', False):
+            out[0]['press_twist_unverified'] = True
         return out, c.flat
 
     def weights(some):
@@ -2565,7 +3182,10 @@ def evaluate(use_step, compiled, built=None, pieces=None, evidence=None, run=Non
         steady, brief = [], []
         for some, elsewhere in loadings:
             pressed = [things[k - n] for k in some if k >= n and things[k - n]['kind'] == 'held']
-            got, flat = reactions(g, kind, weights(some), pressed)
+            # weights() lists printed bodies first (one combined entry for a
+            # single material), then one entry per held or hardware body.
+            masses = weights(some)
+            got, flat = reactions(g, kind, masses, pressed, len(masses) - sum(k >= n for k in some))
             if elsewhere:
                 for row in got:
                     row['case'] += f' with {elsewhere} held elsewhere'
@@ -2600,37 +3220,118 @@ def evaluate(use_step, compiled, built=None, pieces=None, evidence=None, run=Non
         alone = len(by) > 1             # other kinds share the load in reality; each kind checked here carries all of it
         tape = by.get('tape', [])
         if tape:
-            sets = [tape] if float(np.linalg.norm(group(tape)['normal'])) >= FLAT else [[t] for t in tape]   # mounts in different planes: each alone
+            sets = [tape] if _coplanar(group(tape)) else [[t] for t in tape]   # mounts in different planes: each alone
             for items in sets:
                 names = ', '.join(m['body'] for m, _ in items)
-                steady, brief, _ = rows(group(items), 'tape', loadings)
+                steady, brief, flat = rows(group(items), 'tape', loadings)
                 carry(steady + brief if len(sets) == 1 else [dict(r, mount=names) for r in steady + brief])
+                # The applied resultant is still defined at the patch centroid even
+                # when no single-plane stress can be inferred from it.
+                if not flat:
+                    results.append({'requirement': f'tape on {names}{of}', 'status': 'not_modelled',
+                                    'says': 'The patch has no well-resolved bending section in one plane.',
+                                    'fix': f'Model the taped contact as one flat patch per mount, on a flat world body. The contact on {names} is curved, stepped or too narrow for the planar calculation.'})
+                    continue
                 area = sum(p['area'] for _, p in items)
                 stress = lambda r: max(r['peak_tension_kpa'], r['shear_kpa'])
-                sustained, short = max(steady, key=stress), max(brief, key=stress, default=None)
-                whole = ' (the whole load on the tape: the other mounts are not counted)' if alone or len(sets) > 1 else ''
-                for row, limit, word in ((sustained, TAPE_SUSTAINED_KPA[compiled['environment']], 'sustained'), (short, TAPE_SHORT_KPA, 'short-term')):
-                    if row is None:
+                # A heavier case governs area even if a lighter case puts
+                # more moment on an edge. Keep the latter visible as well.
+                area_needed = max(r['adhesive_force_n'] for r in steady) / G * TAPE_AREA_MM2_KG
+                whole = ' (whole load on tape, other mounts excluded)' if alone or len(sets) > 1 else ''
+                notes.append(f'Adhesive capacity on {names} is unverified. Check peel, creep, surface preparation, '
+                             'bonded area, temperature and the actual tape. Geometry assumes full contact.')
+                for cases, word in ((steady, 'sustained'), (brief, 'short-term')):
+                    if not cases:
                         continue
-                    ok = stress(row) <= limit
+                    row = max(cases, key=stress)
+                    if word == 'sustained':
+                        ok = area + 1e-8 >= area_needed and stress(row) <= TAPE_SHORT_KPA
+                        reference = f'static reference area {math.ceil(area_needed)} mm^2 at 57 cm^2/kg'
+                        criteria = {'reference_area_mm2': area_needed}
+                        fix = (f'Spread the tape over at least {math.ceil(area_needed)} mm^2 or shorten the lever. Sustained stress reaches {stress(row):.5g} kPa (exceeding the {TAPE_SHORT_KPA:g} kPa dynamic ceiling)'
+                               if stress(row) > TAPE_SHORT_KPA else
+                               f'Spread the tape over at least {math.ceil(area_needed)} mm^2 by the reference area rule (including cleavage/peel), reduce the mass or use a mechanical support. A shorter lever also reduces peel')
+                    else:
+                        ok = stress(row) <= TAPE_SHORT_KPA
+                        reference = f'dynamic screening factor {TAPE_SHORT_KPA:g} kPa'
+                        criteria = {'dynamic_factor_kpa': TAPE_SHORT_KPA}
+                        fix = f'Spread the tape or bring the load closer to it. {row["case"]} reaches {stress(row):.5g} kPa'
                     results.append({'requirement': f'tape on {names}, {word}{of}', 'status': 'pass' if ok else 'fail',
-                                    'says': f'{row["case"]}: peak tension {row["peak_tension_kpa"]} kPa, shear {row["shear_kpa"]} kPa over {area:.0f} mm^2 (allowed {limit:g} kPa {word}; 3M VHB){whole}',
-                                    **({} if ok else {'fix': f'Spread the tape or bring the load closer to it: {row["case"]} puts {stress(row)} kPa on the tape (allowed {limit:g} kPa {word}). A broader or taller pad, a shorter stand-off or a lighter part lowers it{aside([row["case"]])}'})})
+                                    'unverified_capacity': True, 'source': TAPE_SOURCE, 'area_mm2': area, **criteria,
+                                    'says': f'{row["case"]}: peak tension {row["peak_tension_kpa"]:.1f} kPa, shear {row["shear_kpa"]:.1f} kPa over {area:.0f} mm^2 '
+                                            f'(3M VHB 5930 {reference}). Bond and peel capacity unverified.{whole}',
+                                    **({} if ok else {'fix': fix + aside([row["case"]])})})
         if 'rests' in by and not alone:
             names = ', '.join(m['body'] for m, _ in by['rests'])
             steady, brief, flat = rows(group(by['rests']), 'rests', loadings)
             got = steady + brief
             carry(got)
             if flat:
-                bad = [f'{row["case"]}: ' + ' and '.join(w for w, flag in (('lifts off', row.get('lifts')), ('tips over', row.get('tips')), ('slides', row.get('slides'))) if flag)
+                bad = [f'{row["case"]}: ' + ' and '.join(w for w, flag in (('lifts off', row.get('lifts')), ('reaches or crosses a tipping edge', row.get('tips')), ('exceeds the static friction used in this check', row.get('slides'))) if flag)
                        for row in got if row.get('lifts') or row.get('tips') or row.get('slides')][:12]
                 least = min((row.get('tip_margin_mm', 0) for row in got), default=0)
-                results.append({'requirement': f'rests on {names}{of}', 'status': 'fail' if bad else 'pass',
-                                'says': '; '.join(bad) if bad else f'stays put in every case, the load at least {least} mm inside its footprint',
-                                **({'fix': 'Widen or lengthen the base under the load, move the load over it, or add weight: ' + '; '.join(bad) + aside(bad)} if bad else {})})
+                # A small nominal reserve is easy to lose to print variation. Keep its
+                # signed value in loads and avoid reporting a positive margin as zero.
+                shown = 'under 0.1' if 0 < least < 0.1 else f'{least:.1f}'
+                demand = max((max(row.get('required_static_mu', 0), row.get('jolt_required_static_mu', 0), row.get('press_required_static_mu',0)) for row in got), default=0.)
+                assumed = any('static_mu' not in m for m, _ in by['rests'])
+                twist = any(row.get('friction_bound_only') or row.get('press_twist_unverified') for row in got)
+                # At equality the load is at incipient slip. A measured lower
+                # bound supports a positive reserve only strictly above demand.
+                supplied = min(m.get('static_mu', FRICTION) for m, _ in by['rests'])
+                at_limit = demand > 1e-9 and abs(demand - supplied) <= 1e-9
+                unknown_grip = ((assumed and demand > 1e-9 or (twist or at_limit) and not bad)
+                                and not any(row.get('tips') or row.get('lifts') for row in got))
+                if unknown_grip:
+                    # Separate geometric equilibrium from slip. An ordinary stand can be designed with a
+                    # conditional friction demand. A declared anti-slip requirement needs pair evidence.
+                    needs = at_limit or demand > FRICTION + 1e-9 or any(m.get('require_static') or 'static_mu' in m for m, _ in by['rests'])
+                    qualifier = ' Off-centre twist needs a friction couple. This is a lower bound only.' if twist else ''
+                    fix = ('Model a positive stop against rotation or centre the push to eliminate twist' if twist else
+                           'Supply static_mu and friction_source for the resting pair at the applied pressure or model a stop')
+                    if at_limit:
+                        qualifier += ' No positive friction margin at this coefficient.'
+                        fix = 'Increase grip, reduce the side load or add a positive stop. Recheck with a positive friction margin'
+                    notes.append(f'first slip on {names} is unverified. Required static coefficient ≥ {demand:.5g} at the applied load.' + qualifier)
+                    results.append({'requirement': f'rests on {names}{of}', 'status': 'not_modelled' if needs else 'pass',
+                                    'sliding_status': 'not_modelled',
+                                    'required_static_mu': demand,
+                                    'says': f'Tip margin {shown} mm. Slip unverified. Required static friction ≥ {demand:.5g}.' + qualifier,
+                                    **({'fix': fix} if needs else {})})
+                else:
+                    results.append({'requirement': f'rests on {names}{of}', 'status': 'fail' if bad else 'pass',
+                                    'required_static_mu': demand,
+                                    'says': '; '.join(bad) if bad else f'Equilibrium in the modelled cases. Minimum footprint margin {shown} mm.',
+                                    **({'fix': 'Widen or lengthen the base under the load, move the load over it, or add weight: ' + '; '.join(bad) + aside(bad)} if bad else {})})
+                thresholds = [r for r in steady if 'tip_or_lift_threshold_g' in r]
+                if thresholds and not any(row.get('tips') or row.get('lifts') for row in got):
+                    critical = max(thresholds, key=lambda r: r['tip_or_lift_threshold_g'])
+                    limit, mass = critical['tip_or_lift_threshold_g'], critical['modelled_printed_mass_g']
+                    results[-1].update(tip_or_lift_threshold_g=limit, modelled_printed_mass_g=mass)
+                    results[-1]['says'] += (f' Reducing the modelled {mass:.5g} g of printed material to about {limit:.5g} g '
+                                           'reaches tipping or lift-off, assuming the same mass distribution. Verify the sliced mass and balance.')
             else:
-                notes.append(f'whether the part tips on {names}: it rests on surfaces that are not one plane')
+                results.append({'requirement': f'rests on {names}{of}', 'status': 'not_modelled',
+                                'says': 'These contacts do not define one bearing plane.',
+                                'fix': 'Use coplanar feet or resolve the reactions and slip on separate levels.'})
         elif 'rests' in by:
+            if 'tape' not in by:
+                names = ', '.join(m['body'] for m, _ in by['rests'])
+                steady, brief, flat = rows(group(by['rests']), 'rests', loadings)
+                got = steady + brief
+                carry(got)
+                other_kinds = ', '.join(k for k in by if k != 'rests')
+                if flat:
+                    bad = [f'{row["case"]}: ' + ' and '.join(w for w, flag in (('lifts off', row.get('lifts')), ('reaches or crosses a tipping edge', row.get('tips')), ('exceeds the static friction used in this check', row.get('slides'))) if flag)
+                           for row in got if row.get('lifts') or row.get('tips') or row.get('slides')][:12]
+                    if bad:
+                        results.append({'requirement': f'rests on {names}{of}', 'status': 'not_modelled',
+                                        'says': f'Resting on {names} alone does not hold ({"; ".join(bad)}), and load sharing with {other_kinds} is unverified.',
+                                        'fix': f'Make the resting contact on {names} self-supporting or verify the {other_kinds} mount capacity separately.'})
+                else:
+                    results.append({'requirement': f'rests on {names}{of}', 'status': 'not_modelled',
+                                    'says': f'Resting contacts on {names} do not define one bearing plane, and load sharing with {other_kinds} is unverified.',
+                                    'fix': f'Use coplanar feet on {names} or verify the {other_kinds} mount capacity separately.'})
             notes.append('whether the part tips or slides where it rests: it also has other kinds of mount, which share the load')
         for kind in [k for k in by if k not in ('tape', 'rests')]:
             names = ', '.join(m['body'] for m, _ in by[kind])
@@ -2650,6 +3351,121 @@ def evaluate(use_step, compiled, built=None, pieces=None, evidence=None, run=Non
     called = lambda some: ', '.join(dict.fromkeys(every[k].get('label', every[k]['name']) for k in sorted(some)))[:200]
     numbered = lambda name: {k for k in range(n) if _plain(name) in (_plain(labels[k]), _plain(bodies[k]['name']))} or \
         {k for k in range(n, len(every)) if every[k]['kind'] == 'hardware' and _plain(name) in (_plain(every[k]['name']), _plain(every[k]['label']))}
+    if as_built and (standing or links):
+        pivots = [[set().union(*(numbered(x) for x in side)) for side in _sides(j)] for j in compiled['joints']]
+        paths = None
+        if (standing or links) and n > 1 and hangs:
+            from interlocks import MAX_TOTAL_BOOLEAN_OPS, _Budget
+            probes, slides, unchecked = _Budget(MAX_TOTAL_BOOLEAN_OPS), {}, {}
+
+            def bearing(i, j):
+                relation = hangs['bearing'](i, j)
+                if i >= n or j >= n or j not in hangs['carried']:
+                    return relation
+                if (i, j) not in slides:
+                    try:
+                        slide, channel = joints.descent(hangs['contact'](j, i, PATCH_MM))
+                        if not channel:
+                            # Slightly eccentric inserts may only show one side
+                            # at PATCH_MM, well inside the allowed bearing play.
+                            slide, channel = joints.descent(hangs['contact'](j, i))
+                        slides[i, j] = slide, channel
+                    except (ArithmeticError, ValueError, RuntimeError, np.linalg.LinAlgError):
+                        slides[i, j] = None, None
+                slide, channel = slides[i, j]
+                if channel is None:
+                    return 'grips' if relation else None
+                # A sloping bore can look like a floor. Even a shallow
+                # dovetail may be enclosed across its actual slide axis.
+                return 'grips' if channel and (relation != 'rests' or slide is not None) else relation
+
+            def bears_on_stop(i, j):
+                if (i, j) not in slides:
+                    return False
+                slide, channel = slides[i, j]
+                if channel is None:
+                    stop = {'bearing': bodies[i]['name'], 'member': bodies[j]['name'], 'directions': [],
+                            'status': 'not_checked', 'capacity_verified': False, 'reason': 'contact_solver_error'}
+                else:
+                    stop = joints.stopped_guide(bodies[i], bodies[j], slide, TOUCH_MM, probes)
+                # A slightly pitched sleeve may have a bearing floor and
+                # still slide along it. Keep this conditional so neither
+                # a magnet nor a downstream part gets a fictitious stop.
+                demand = stop.get('required_static_mu')
+                if (demand is not None and demand <= FRICTION and
+                        hangs['bearing'](i, j) == 'rests'):
+                    stop.update(status='not_checked', reason='friction_required')
+                    notes.append(f"{stop['member']} has a downhill path on {stop['bearing']}. Check sliding. "
+                                 f"An equivalent flat incline needs static friction ≥ {demand:.4g} under gravity. "
+                                 f"The screening assumption of {FRICTION:g} is unmeasured for this pair.")
+                if stop['status'] == 'not_checked':
+                    unchecked[j] = stop
+                    return None
+                if stop['status'] != 'pass':
+                    return False
+                if evidence is not None:
+                    evidence.setdefault('gravity_stops', []).append(stop)
+                notes.append(f"{stop['member']} meets a stop in {stop['bearing']} under gravity. "
+                             "Pull-out force, flex and rotation remain unverified.")
+                return True
+
+            _, reachable, paths, pending = joints.bearing_paths(
+                n, standing, hangs['touching'], one, bearing, links, every, pivots, stop=bears_on_stop)
+            # A contact patch can carry a normal reaction without proving
+            # that a loose piece resists sliding or tipping. Only flag an
+            # isolated part resting on that one printed support.
+            from shapely.geometry import MultiPoint, Point
+            fastened = {k for a, b, _ in links for k in (a, b)}
+            fastened.update(k for ab in one for k in ab)
+            for j in sorted((reachable & set(range(n))) - set(standing) - fastened):
+                seats = hangs['touching'][j] & reachable & set(range(n))
+                if len(seats) != 1:
+                    continue
+                i = next(iter(seats))
+                if (i, j) not in slides or bearing(i, j) != 'rests':
+                    continue
+                slide, channel = slides[i, j]
+                if slide is not None and not channel:
+                    notes.append(f"{bodies[j]['name']} has a downhill path on {bodies[i]['name']}. "
+                                 "Check sliding against measured friction or add a stop.")
+                patch = hangs['contact'](j, i)
+                under = patch['tri'][patch['normals'][:, 2] < -0.5][:, :, :2].reshape(-1, 2)
+                carried_on_j = [k for k in sorted(hangs['touching'][j]) if k >= n and not hangs['bearing'](k, j)]
+                groups_to_check = [[j]] + ([[j] + carried_on_j] if carried_on_j else [])
+                if len(under):
+                    hull_u = MultiPoint(under).convex_hull
+                    for grp in groups_to_check:
+                        items_w = weights(grp)
+                        total_m = sum(m for _, m, _ in items_w)
+                        if total_m <= 0:
+                            continue
+                        centre = sum(c * m for _, m, c in items_w) / total_m
+                        if hull_u.distance(Point(*centre[:2])) > TOUCH_MM:
+                            who = bodies[j]['name'] if len(grp) == 1 else f"{bodies[j]['name']} with its load"
+                            notes.append(f"The centre of mass of {who} projects beyond its support on "
+                                         f"{bodies[i]['name']}. Check tipping and any counteracting restraint.")
+                            break
+            missing = set(range(n)) & hangs['carried'] - reachable
+            unknown = missing.intersection(pending)
+            if standing and unknown:
+                if evidence is not None:
+                    evidence.setdefault('gravity_stops', []).extend(unchecked[j] for j in sorted(unknown.intersection(unchecked)))
+                reasons = {unchecked[j]['reason'] for j in unknown.intersection(unchecked)}
+                next_step = ("Measure the interference fit and pull force." if 'initial_overlap' in reasons else
+                             "Measure first slip at the working load or add a stop." if 'friction_required' in reasons else
+                             "Check the seat and withdrawal path for the affected pieces.")
+                note = f"Gravity support for {called(unknown)} remains unverified. {next_step}"
+                notes.append(note)
+                results.append({'requirement': 'gravity stop', 'status': 'not_checked', 'says': note})
+                missing -= unknown
+            if standing and missing:
+                results.append({'requirement': 'part connections', 'status': 'fail',
+                                'says': f'No load path holds {called(missing)} against gravity. Face contact alone transmits no tension.',
+                                'fix': f'Show what retains {called(missing)}. Model its bearing or add PURPOSE.connections between the printed pieces with a real joint such as a magnetic catch, screw, snap or adhesive. A torque rating cannot establish pull resistance.'})
+        if links:
+            records = joints.inspect(links, bodies, things, weights, compiled, standing, paths, results, notes, pieces)
+            if evidence is not None:
+                evidence['connections'] = records
     for joint in compiled['joints'] if as_built else ():
         what, sides = f'joint {joint["name"]}', _sides(joint)
         def wrong(says, fix, status='fail'):
@@ -2742,6 +3558,20 @@ def inspect_purpose(request, built=None, run=None):
         return {'declared': False, 'requirements': [{'requirement': 'purpose', 'status': 'not_modelled', 'says': error or 'no PURPOSE', 'fix': why}],
                 'loads': [], 'not_checked': [], 'blocked': [why + '.'], 'ready': False}
     evidence = {}
+    raw_declared_magnets = []
+    if isinstance(p, dict) and isinstance(p.get('connections'), list):
+        raw_labels = set()
+        raw_has_mag = False
+        for c in p['connections']:
+            if isinstance(c, dict) and c.get('by') == 'magnet':
+                raw_has_mag = True
+                if isinstance(c.get('pairs'), list):
+                    for pair in c['pairs']:
+                        if isinstance(pair, (list, tuple)):
+                            for lbl in pair:
+                                if isinstance(lbl, str) and lbl.strip():
+                                    raw_labels.add(lbl.strip())
+        raw_declared_magnets = sorted(raw_labels) if raw_labels else (['__undeclared_magnet__'] if raw_has_mag else [])
     try:
         params = json.loads(Path(request['parameters']).read_text()) if request.get('parameters') else {}
         p, bound = _effective_purpose(p, params)
@@ -2752,21 +3582,56 @@ def inspect_purpose(request, built=None, run=None):
         evidence['declaration_sha256'] = hashlib.sha256(declared).hexdigest()
         evidence['payloads'] = [{'body': h['body'], 'mass_g': h['mass_g']} for h in compiled['holds']]
         evidence['mount_types'] = sorted({m['by'] for m in compiled['mounts']})
-        evidence['assembly'] = bool(project or compiled['hardware'] or compiled['mounts'] or compiled['holds'] or compiled.get('motions'))
+        evidence['assembly'] = bool(project or compiled['hardware'] or compiled['mounts'] or compiled['holds'] or compiled.get('motions') or compiled.get('connections') or compiled.get('interlocks'))
+        declared_magnets = sorted({lbl for c in compiled.get('connections', []) if c.get('by') == 'magnet' for pair in c.get('pairs', []) for lbl in pair})
+        if declared_magnets:
+            evidence['declared_magnets'] = declared_magnets
     except (TypeError, OSError, AttributeError, ValueError, OverflowError, RecursionError) as e:
         why = 'Correct the purpose declaration: ' + str(e)[:300]
-        return {'declared': True, 'requirements': [{'requirement': 'purpose', 'status': 'not_modelled', 'says': why, 'fix': why}],
+        return {'declared': True, **({'declared_magnets': raw_declared_magnets} if raw_declared_magnets else {}),
+                'requirements': [{'requirement': 'purpose', 'status': 'not_modelled', 'says': why, 'fix': why}],
                 'loads': [], 'not_checked': [], 'blocked': [why], 'ready': False}
     run = run or _Inspection()
     materials, parts_step = None, None
     try:
         use_step = Path(str(base) + '.use.step')
-        materials = _materials(base) if project else None
+        materials = _materials(base, compiled['measurements']) if project else None
+        if materials:
+            evidence['mass_basis'] = [_mass_basis(m or '', compiled['measurements']) for m, _ in materials.values()]
+        else:
+            basis = compiled['mass_basis']
+            evidence['mass_basis'] = [basis if compiled['material_declared'] else {**basis, 'basis': 'undeclared_scenario'}]
+        bound = {k for _, k in materials.values()} if materials else {compiled['stated']}
+        if compiled['measurements'].keys() - bound:
+            raise ValueError('Density entry did not match any actual printed grade. Use one exact profile ID or stock name per override.')
+        evidence['rest_friction'] = [
+            {'body': m['body'], 'static_mu': m.get('static_mu', FRICTION), 'source': m.get('friction_source', 'assumed')}
+            for m in compiled['mounts'] if m['by'] == 'rests']
         if project and use_step.exists():
-            printed, parts_step = _pieces(built, base, materials)
+            printed, parts_step = _pieces(built, base, materials, compiled['measurements'])
         else:
             printed = None
         results, loads, notes = evaluate(use_step, compiled, None if project or built is None else {**signature(built), 'shape': built}, printed, evidence, run)
+        if project and not use_step.exists() and not Path(str(base) + '.use.error').exists() and 'interlocks' not in evidence:
+            decls = compiled.get('interlocks') or []
+            if decls and all('printed_object' in item for item in decls):
+                light_pieces = _multimaterial_pieces(base, materials, include_all=True)
+                from joint_evidence import measure
+                try:
+                    interlock = measure(decls, [], light_pieces)
+                    _record_interlock_result(interlock, results, notes, evidence)
+                except ValueError as err:
+                    results.append({'requirement': 'interlocks', 'status': 'not_modelled', 'says': str(err)[:220],
+                                    'fix': 'Match the named sides to the parts of one printed_object. ' + str(err)[:220]})
+            elif not decls:
+                light_pieces = _multimaterial_pieces(base, materials)
+                if light_pieces:
+                    from joint_evidence import unassessed_multimaterial_check
+                    unassessed = unassessed_multimaterial_check(light_pieces)
+                    if unassessed is not None:
+                        results.append({key: unassessed[key] for key in ('requirement', 'status', 'says', 'fix') if key in unassessed})
+                        notes.extend(unassessed['limits'])
+                        evidence['interlocks'] = unassessed
     except Exception as e:   # a measurement that failed proves nothing: reported, and it blocks ready
         loads, notes = [], []
         results = [{'requirement': n, 'status': 'fail' if pr else 'pass', 'says': pr or 'stated'} for n, pr in compiled['requirements']]
@@ -2785,10 +3650,32 @@ def inspect_purpose(request, built=None, run=None):
             evidence['_part_stls_verified'] = True
             evidence['_part_stl_sha256'] = stl_hashes
             evidence['part_stl_sha256'] = stl_hashes
+    if compiled['material_declared'] and not compiled['stated']:
+        notes.append(f'Printed density of {compiled["material"]}. Use a matching grade or a measured material_densities entry for quantitative loads')
     if loads:
+        if not materials and not compiled['stated']:
+            notes.append(f"Stock mass is unresolved. Loads use an illustrative dense-stock scenario of {_DENSITY_SCENARIO:g} g/cm³")
+            if compiled['material_declared']:
+                results.append({'requirement': 'loaded mass', 'status': 'not_modelled',
+                                'says': 'Loads use a reference scenario only',
+                                'fix': 'Supply density for this grade or the measured apparent density of a matching build'})
+        if any(row.get('basis') != 'declared_effective' for row in evidence['mass_basis']):
+            notes.append('as-printed mass and voids. These loads assume solid volume wherever an effective density is missing')
+            for r in results:
+                if 'tip_or_lift_threshold_g' in r:
+                    r['unverified_mass'] = True
+        if any('tip_or_lift_threshold_g' in row for row in loads):
+            notes.append('balance with a changed mass distribution. The threshold scales only printed masses together, keeping '
+                         'their centres, hardware and payload fixed. It excludes slip and is not an infill percentage.')
+        if any(row['source'] == 'assumed' for row in evidence['rest_friction']):
+            notes.append(f'static friction of the resting surfaces. The load screen uses an assumed coefficient of {FRICTION} where unmeasured')
         evidence['load_pose'] = 'use() as assembled, before any motion'
     if materials:
         said = ', '.join(dict.fromkeys(m for m, _ in materials.values() if m))
+        # PURPOSE may ask for one constituent (e.g. a TPU pad on a PC body). Preserve every other stock.
+        if compiled['stated']:
+            evidence['constituents'] = [{'name': m, 'matches_declared': _material_matches(compiled['stated'], {k})}
+                                        for m, k in materials.values()]
         if compiled['stated'] and said and not _material_matches(compiled['stated'], {key for _, key in materials.values()}):
             results.append({'requirement': 'material', 'status': 'fail', 'says': f'PURPOSE says {p["material"]}, but the project prints in {said}',
                             'fix': f'Make PURPOSE["material"] and project_3mf(materials=[...]) agree, or leave the first out: PURPOSE says {p["material"]}, but the project prints in {said}'})
@@ -2797,8 +3684,17 @@ def inspect_purpose(request, built=None, run=None):
         from structural_binding import inspect_structural
         row, evidence['structural'] = inspect_structural(p['structural'], base, built, project, p.get('material'), compiled['holds'], run)
         results.append(row)
+    # Strip numerical noise only after every load decision has been made.
+    for row in loads:
+        # Equal shapes can differ in the last bits after rotation or fusion.
+        # Significant digits preserve the sign even arbitrarily near an edge.
+        if 'tip_margin_mm' in row:
+            row['tip_margin_mm'] = float(format(row['tip_margin_mm'], '.10g'))
+        for key in ('peak_tension_kpa', 'shear_kpa', 'adhesive_force_n'):
+            if key in row:
+                row[key] = round(row[key], 9)
     # Each entry is an instruction the designer can act on, as a sentence: cad_run's next quotes the first ones.
-    blocked = [(lambda t: t if t.endswith('.') else t + '.')(r.get('fix') or f'{r["requirement"]}: {r["says"]}') for r in results if r['status'] != 'pass']
+    blocked = [(lambda t: t if t.endswith('.') else t + '.')(r.get('fix') or f'{r["requirement"]}: {r["says"]}') for r in results if r['status'] not in ('pass', 'not_checked')]
     return {**evidence, 'declared': True, 'for': str(p.get('for') or ''), 'modelled_on': str(p.get('modelled_on') or ''),
             'classes': compiled['classes'], 'user': compiled['user'], 'material': compiled['material'], 'material_declared': compiled['material_declared'], 'jolt_g': compiled['jolt_g'], 'press_n': compiled['press_n'],
             'within_deg': compiled['within_deg'], **({'pieces': compiled['pieces']} if 'pieces' in compiled else {}),

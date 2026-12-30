@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import json
+import hashlib
 import math
 import numpy as np
 import trimesh
@@ -308,9 +309,382 @@ def solid(m):
     return all(closed(m)) and float(m.volume) > 0
 
 
+def _winding_number(vertices, faces, point):
+    """Exact generalized winding number of a closed triangle shell at `point` (Van Oosterom & Strackee 1983).
+    +1 inside an outward-wound shell, -1 inside an inward-wound cavity shell, 0 outside."""
+    a = vertices[faces[:, 0]] - point
+    b = vertices[faces[:, 1]] - point
+    c = vertices[faces[:, 2]] - point
+    la = np.linalg.norm(a, axis=1)
+    lb = np.linalg.norm(b, axis=1)
+    lc = np.linalg.norm(c, axis=1)
+    num = np.einsum('ij,ij->i', a, np.cross(b, c))
+    den = (la * lb * lc
+           + np.einsum('ij,ij->i', a, b) * lc
+           + np.einsum('ij,ij->i', b, c) * la
+           + np.einsum('ij,ij->i', c, a) * lb)
+    return float(np.sum(2.0 * np.arctan2(num, den)) / (4.0 * math.pi))
+
+
+_MAX_WINDING_FACE_EVALS = 2_000_000
+
+
+def _shell_volume(vertices, faces):
+    """Signed volume of a closed triangle shell (positive = outward, negative = inward cavity)."""
+    # Translate the closed shell before summing signed tetrahedra. For
+    # large survey coordinates the origin terms otherwise almost cancel.
+    tri = vertices[faces] - vertices[faces[0, 0]]
+    return float(np.einsum('ij,ij->i', tri[:, 0], np.cross(tri[:, 1], tri[:, 2])).sum() / 6.0)
+
+
+def _shell_probes(vertices, faces, *, single=False):
+    """Representative sample points on a shell: largest-triangle centroid, plus up to 6 AABB-extremal vertices."""
+    tri = vertices[faces]
+    areas2 = np.linalg.norm(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1)
+    centroid = tri[int(np.argmax(areas2))].mean(axis=0)
+    if single:
+        return np.asarray([centroid], dtype=float)
+    uniq_idx = np.unique(faces)
+    pts = vertices[uniq_idx]
+    ext = [centroid]
+    for axis in range(3):
+        ext.append(pts[int(np.argmin(pts[:, axis]))])
+        ext.append(pts[int(np.argmax(pts[:, axis]))])
+    return np.unique(np.asarray(ext, dtype=float), axis=0)
+
+
+def _crossing_faces(a, b, na, nb, eps):
+    """A positive-length intersection through the interiors of two faces.
+    Adjacent triangles, grazing edges and coplanar patches do not qualify.
+    Both triangles must straddle the other's plane. Then their sections
+    on the planes' common line must overlap in its dominant coordinate.
+    """
+    da = np.einsum('ijk,ik->ij', a - b[:, :1], nb)
+    db = np.einsum('ijk,ik->ij', b - a[:, :1], na)
+    ids = np.flatnonzero((da.min(1) < -eps) & (da.max(1) > eps) &
+                         (db.min(1) < -eps) & (db.max(1) > eps))
+    if not len(ids):
+        return False
+    axis = np.abs(np.cross(na[ids], nb[ids])).argmax(1)
+
+    def section(tri, dist):
+        d = dist[ids]
+        # Treat an on-plane vertex as nonnegative so each triangle has
+        # exactly two sign changes, even when the line meets a vertex.
+        row, i = np.nonzero((d < 0) != (np.roll(d, -1, axis=1) < 0))
+        j = (i + 1) % 3
+        t = d[row, i] / (d[row, i] - d[row, j])
+        x, y = tri[ids[row], i, axis[row]], tri[ids[row], j, axis[row]]
+        cuts = (x + (y - x) * t).reshape(-1, 2)
+        return cuts.min(1), cuts.max(1)
+
+    lo, hi = section(a, da)
+    start, end = section(b, db)
+    return bool(np.any(np.minimum(hi, end) - np.maximum(lo, start) > eps))
+
+
+def surface_crossings(m, max_pairs=10_000_000):
+    """Screen raw meshes for folds through another face, even in one closed
+    shell. Balanced edge counts and positive signed volume cannot detect this.
+    None means the broad-phase budget was exhausted, never a clear result.
+    """
+    faces = np.asarray(m.triangles)
+    lo, hi = faces.min(1), faces.max(1)
+    tree, normals = m.triangles_tree, np.asarray(m.face_normals)
+    eps = 1e-9 + 64 * np.finfo(float).eps * np.max(np.abs(m.bounds))
+    # Even an adversarial mesh of coincident boxes must not make a query
+    # allocate more than about a million candidate indices at a time.
+    batch = min(2048, max(1, 1_000_000 // len(faces)))
+    for start in range(0, len(faces), batch):
+        end = min(start + batch, len(faces))
+        others, counts = tree.intersection_v(lo[start:end], hi[start:end])
+        if len(others) > max_pairs:
+            return None
+        max_pairs -= len(others)
+        here = np.repeat(np.arange(start, end), counts.astype(np.int64))
+        keep = here < others
+        here, others = here[keep], others[keep]
+        for k in range(0, len(here), 8192):
+            i, j = here[k:k+8192], others[k:k+8192]
+            if _crossing_faces(faces[i], faces[j], normals[i], normals[j], eps):
+                return True
+    return False
+
+
+def _shell_crossing(verts, origin, a, b):
+    """Closed shells must be disjoint or nested. A partial volume intersection
+    catches crossing bars even when none of the winding probes is inside.
+    Orient cavities outward only for this comparison. A full enclosure is
+    left to signed winding, so an island inside a hollow body remains valid.
+    """
+    def enclosed(shell):
+        if 'enclosed' not in shell:
+            faces = shell['faces']
+            indices, mapped = np.unique(faces.reshape(-1), return_inverse=True)
+            local = mapped.reshape(-1, 3)
+            if shell['volume'] < 0:
+                local = local[:, ::-1]
+            volume = mf.Manifold(mf.Mesh64(verts[indices] - origin, np.ascontiguousarray(local, dtype=np.uint64)))
+            if volume.status() != mf.Error.NoError or volume.is_empty():
+                raise ValueError('shell_boolean_failed')
+            shell['enclosed'] = volume
+        return shell['enclosed']
+
+    left, right = enclosed(a), enclosed(b)
+    cut = left ^ right
+    shared, smaller = float(cut.volume()), min(float(left.volume()), float(right.volume()))
+    if (cut.status() != mf.Error.NoError or not math.isfinite(shared) or not math.isfinite(smaller)
+            or smaller <= 0 or shared < -1e-9 or shared > smaller + max(1e-9, smaller * 1e-10)):
+        raise ValueError('shell_boolean_failed')
+    # Ignore numerical residue at a tangency or a complete enclosure.
+    return shared > 1e-9 and smaller - shared > max(1e-9, smaller * 1e-10)
+
+
+def mesh_regions(m, *, watertight=None, consistent=None, touching=None, max_winding_face_evals=_MAX_WINDING_FACE_EVALS):
+    """Classify connected surface shells into material bodies vs enclosed internal cavities using
+    verified watertight winding and 3D solid-angle containment parity.
+
+    - Preserves `mesh_components` as the true surface shell count.
+    - Fast-paths single-shell meshes and disjoint multi-body plates via vectorized AABB culling.
+    - Bounds aggregate solid-angle face evaluations (`max_winding_face_evals`) so pathological
+      high-triangle porous meshes skip classification quickly as unknown (`complexity_cap_exceeded`)
+      without blocking or timing out.
+    - A valid outer material shell has positive signed volume and net enclosing depth == 0
+      (including a detached body floating inside an enclosed void where outer +1 and cavity -1 cancel).
+    - A valid internal cavity boundary has negative signed volume and net enclosing depth == 1.
+    - Erroneously nested positive solids (depth != 0), inverted free-space shells (vol < 0, depth != 1),
+      degenerate shells, or probes disagreeing on containment set `mesh_solids = None,
+      internal_cavities = None` with `invalid_shells > 0` and `mesh_regions_reason = 'invalid_shell_nesting'`.
+    - Non-watertight or inconsistently wound meshes leave `mesh_solids`, `internal_cavities`, and
+      `invalid_shells` as `None` with an explicit `mesh_regions_reason`.
+    - Compare overlapping shell pairs by enclosed volume too. Neither this nor winding
+      proves the absence of self-intersection within a single connected surface.
+    """
+    if watertight is None or consistent is None:
+        watertight, consistent = closed(m)
+    if touching is None and watertight and not m.is_watertight:
+        touching = int(_surfaces(m, _edges(m)[1]).max()) + 1
+
+    if touching:
+        labels = _surfaces(m, _edges(m)[1])
+        shell_count = int(labels.max()) + 1 if len(labels) else 0
+    else:
+        labels = trimesh.graph.connected_component_labels(m.face_adjacency, node_count=len(m.faces))
+        shell_count = int(labels.max()) + 1 if len(labels) else 0
+
+    if shell_count == 0:
+        return {
+            'mesh_components': 0,
+            'mesh_solids': None,
+            'internal_cavities': None,
+            'invalid_shells': None,
+            'mesh_regions_reason': 'empty_mesh',
+        }
+    if not watertight or not consistent:
+        return {
+            'mesh_components': shell_count,
+            'mesh_solids': None,
+            'internal_cavities': None,
+            'invalid_shells': None,
+            'mesh_regions_reason': 'non_watertight' if not watertight else 'inconsistent_winding',
+        }
+
+    # O(1) fast path for ordinary single-shell watertight meshes (zero submesh or winding work).
+    if shell_count == 1:
+        vol = float(m.volume)
+        if vol > 1e-9:
+            return {
+                'mesh_components': 1,
+                'mesh_solids': 1,
+                'internal_cavities': 0,
+                'invalid_shells': 0,
+                'mesh_regions_reason': None,
+            }
+        return {
+            'mesh_components': 1,
+            'mesh_solids': None,
+            'internal_cavities': None,
+            'invalid_shells': 1,
+            'mesh_regions_reason': 'invalid_shell_nesting',
+        }
+
+    verts = np.asarray(m.vertices, dtype=float)
+    all_faces = np.asarray(m.faces, dtype=np.int64)
+    # Single O(F) grouping pass instead of N scans of `labels`.
+    order = np.argsort(labels, kind='mergesort')
+    counts = np.bincount(labels, minlength=shell_count)
+    offsets = np.cumsum(counts)
+    starts = np.empty(shell_count, dtype=np.int64)
+    starts[0] = 0
+    starts[1:] = offsets[:-1]
+
+    verify_sub = bool(touching)  # when m.is_watertight & consistent, every adjacency component is already closed
+    shells = []
+    los = np.empty((shell_count, 3), dtype=float)
+    his = np.empty((shell_count, 3), dtype=float)
+
+    for k in range(shell_count):
+        sub_faces = all_faces[order[starts[k]:offsets[k]]]
+        if verify_sub:
+            sub_wt, sub_wc = closed(trimesh.Trimesh(verts, sub_faces, process=False))
+            is_closed = sub_wt and sub_wc
+        else:
+            is_closed = True
+        vol = _shell_volume(verts, sub_faces) if is_closed else 0.0
+        pts = verts[np.unique(sub_faces)]
+        lo, hi = pts.min(axis=0), pts.max(axis=0)
+        los[k] = lo
+        his[k] = hi
+        shells.append({
+            'faces': sub_faces,
+            'closed': is_closed,
+            'volume': vol,
+            'probes': None,  # lazily computed only if AABB overlaps another shell
+        })
+
+    mesh_solids = 0
+    internal_cavities = 0
+    invalid_shells = 0
+    face_evals = 0
+    boolean_faces, boolean_pairs, crossed = 0, 0, set()
+    origin = (los.min(axis=0) + his.max(axis=0)) / 2
+    # Avoid a quadratic scan for a plate containing thousands of islands.
+    tree = trimesh.util.bounds_tree(np.hstack([los, his])) if shell_count > 512 else None
+
+    def unknown(reason):
+        return {'mesh_components': shell_count, 'mesh_solids': None, 'internal_cavities': None,
+                'invalid_shells': None, 'mesh_regions_reason': reason}
+
+    for k, sk in enumerate(shells):
+        if not sk['closed'] or abs(sk['volume']) <= 1e-9:
+            invalid_shells += 1
+            continue
+        # Vectorized AABB overlap cull against all other shells (zero winding calls for disjoint plates).
+        if tree is None:
+            overlap = ((los[k] <= his + 1e-6) & (his[k] >= los - 1e-6)).all(axis=1)
+            overlap[k] = False
+            cand_ids = np.flatnonzero(overlap)
+        else:
+            cand_ids = [j for j in tree.intersection(np.r_[los[k] - 1e-6, his[k] + 1e-6]) if j != k]
+        if not len(cand_ids):
+            if sk['volume'] > 1e-9:
+                mesh_solids += 1
+            else:
+                invalid_shells += 1
+            continue
+
+        for j in cand_ids:
+            if j <= k or not shells[j]['closed'] or abs(shells[j]['volume']) <= 1e-9:
+                continue
+            if np.any(los[k] >= his[j]) or np.any(his[k] <= los[j]):
+                continue
+            boolean_faces += len(sk['faces']) + len(shells[j]['faces'])
+            boolean_pairs += 1
+            if boolean_faces > 2_000_000 or boolean_pairs > 4096:
+                return unknown('complexity_cap_exceeded')
+            try:
+                if _shell_crossing(verts, origin, sk, shells[j]):
+                    crossed.update((k, int(j)))
+            except (ValueError, RuntimeError):
+                return unknown('shell_boolean_failed')
+        if k in crossed:
+            invalid_shells += 1
+            continue
+        if sk['probes'] is None:
+            sk['probes'] = _shell_probes(verts, sk['faces'])
+        probes = sk['probes']
+        wn_sum = 0.0
+        bad = False
+        for j in cand_ids:
+            sj = shells[int(j)]
+            if not sj['closed']:
+                continue
+            jlo, jhi = los[int(j)], his[int(j)]
+            in_box = ((probes >= jlo - 1e-6) & (probes <= jhi + 1e-6)).all(axis=1)
+            if not in_box.any():
+                continue
+            # Use a single centroid probe when testing a small negative cavity against a large outer shell,
+            # keeping extremal probes for positive-vs-positive overlap checks; always enforce aggregate cap.
+            use_probes = probes[in_box][:1] if (sk['volume'] < 0 and len(sj['faces']) > 4096) else probes[in_box]
+            need_evals = len(use_probes) * len(sj['faces'])
+            if face_evals + need_evals > max_winding_face_evals:
+                return unknown('complexity_cap_exceeded')
+            face_evals += need_evals
+            wns = []
+            for p in use_probes:
+                w = _winding_number(verts, sj['faces'], p)
+                if abs(w - round(w)) > 0.15:
+                    bad = True
+                    break
+                wns.append(int(round(w)))
+            if bad:
+                break
+            if not in_box.all():
+                wns.append(0)
+            if len(set(wns)) > 1:
+                bad = True
+                break
+            wn_sum += wns[0]
+
+        if bad:
+            invalid_shells += 1
+            continue
+        depth = int(round(wn_sum))
+        if sk['volume'] > 1e-9 and depth == 0:
+            mesh_solids += 1
+        elif sk['volume'] < -1e-9 and depth == 1:
+            internal_cavities += 1
+        else:
+            invalid_shells += 1
+
+    if invalid_shells > 0:
+        return {
+            'mesh_components': shell_count,
+            'mesh_solids': None,
+            'internal_cavities': None,
+            'invalid_shells': invalid_shells,
+            'mesh_regions_reason': 'invalid_shell_nesting',
+        }
+    return {
+        'mesh_components': shell_count,
+        'mesh_solids': mesh_solids,
+        'internal_cavities': internal_cavities,
+        'invalid_shells': 0,
+        'mesh_regions_reason': None,
+    }
+
+
+def _step_surfaces_agree(mesh, step):
+    """Compare both exports in their shared frame. A bounding box and equal
+    volume cannot catch a misplaced bore. Check vertices AND face interiors:
+    rim vertices of a missing through hole may all sit on the solid faces.
+
+    As with the project part checks this is a finite geometric screen. Chord
+    error and different triangulations preclude comparing vertex lists.
+    """
+    from purpose import _mesh
+    reference = _mesh(step, .01, .1)
+    def sample(points):
+        if len(points) <= 8192:
+            return points
+        return points[np.linspace(0, len(points) - 1, 8192, dtype=int)]
+    for source, target in ((mesh, reference), (reference, mesh)):
+        other = _Proximity(target)
+        if (other.outside(sample(source.vertices), .15).any()
+                or other.outside(sample(source.triangles_center), .30).any()):
+            return False
+    return True
+
+
 def inspect(request):
+    import os
     base = Path(request['output']) / request['name']
     m = mesh(str(base) + '.stl')
+    # Strip collapsed degenerate STL triangles consistently before manifold/region checks
+    # (matching closed(m) so float32 rounding slivers do not trigger false manifold failures).
+    flat = (m.faces == np.roll(m.faces, 1, axis=1)).any(axis=1)
+    if flat.any() and (~flat).any():
+        m = trimesh.Trimesh(m.vertices, m.faces[~flat], process=False)
     step = None
     if request.get('mode', 'solid') == 'solid':
         from build123d import import_step
@@ -324,18 +698,59 @@ def inspect(request):
     encloses = watertight and consistent and float(m.volume) > 0
     # A sound body that touches itself has edges trimesh's own piece counts stop at.
     touching = int(_surfaces(m, _edges(m)[1]).max()) + 1 if watertight and not m.is_watertight else None
+    try:
+        regions = mesh_regions(m, watertight=watertight, consistent=consistent, touching=touching)
+    except Exception:
+        regions = {
+            'mesh_components': touching or len(trimesh.graph.connected_components(m.face_adjacency, nodes=np.arange(len(m.faces)))),
+            'mesh_solids': None,
+            'internal_cavities': None,
+            'invalid_shells': None,
+            'mesh_regions_reason': 'classification_error',
+        }
+    # If STEP and confident mesh body counts disagree (e.g. a ball touching a cavity floor merges
+    # surface shells in the STL), report the mesh material count as inconclusive while preserving STEP solid_count.
+    if step_solids is not None and regions['mesh_solids'] is not None and regions['mesh_solids'] != len(step_solids):
+        regions = {
+            **regions,
+            'mesh_solids': None,
+            'internal_cavities': None,
+            'mesh_regions_reason': (
+                f'step_mesh_count_mismatch: STEP has {len(step_solids)} solid(s) vs '
+                f'{regions["mesh_solids"]} mesh material region(s) (e.g. touching shells or tangent cavity contact)'
+            ),
+        }
     checks = {'watertight': watertight, 'winding_consistent': consistent, 'positive_volume': encloses,
               'manifold': mm.status() == mf.Error.NoError, 'step_valid': bool(step.is_valid) if step is not None else None,
               # A solid design whose STEP holds only shells (seen after rounding a sketch by offsetting it out and
               # back) is not the B-rep it claims to be, however good its mesh looks.
               'step_solids': bool(len(step_solids) >= 1) if step is not None else None,
               'stl_step_bounds_agree': bool(np.max(np.abs(m.bounds - np.array(step_bounds))) <= 0.2) if step_bounds is not None else None}
+    step_details = {}
+    if step is not None:
+        with open(str(base) + '.step', 'rb') as f:
+            step_details['step_sha256'] = hashlib.file_digest(f, "sha256").hexdigest()
+        step_volume = float(step.volume)
+        checks['stl_step_volume_agree'] = bool(step_volume > 0 and abs(float(m.volume) - step_volume) <= max(.2, .005 * step_volume))
+        try:
+            checks['stl_step_surfaces_agree'] = bool(step_solids and _step_surfaces_agree(m, step))
+        except Exception as e:
+            checks['stl_step_surfaces_agree'] = False
+            step_details['step_comparison_error'] = f'{type(e).__name__}: {e}'[:240]
+    # A raw STL has no separate CAD bodies to explain overlapping shells.
+    # Require coherent material and voids where classification is decisive.
+    # STEP assemblies intentionally keep separate components for the slicer.
+    crossings = None
+    if step is None and not os.path.lexists(str(base) + '.project.json'):
+        checks['shell_nesting'] = regions['invalid_shells'] == 0
+        if checks['shell_nesting'] and encloses:
+            crossings = surface_crossings(m)
+            checks['no_surface_crossings'] = crossings is False
     try:
         assembly = bodies(step, request, step_solids=step_solids) if step is not None else None
     except Exception as e:   # a failed measurement must not cost the person the export; it is reported, not passed
         assembly = {'error': f'{type(e).__name__}: {e}'[:300]}
     # What the part is for, evaluated on the design as it is used (purpose.py): ready, and why not.
-    import os
     from purpose import _Inspection, _verify_project_part_stls, inspect_purpose
     run = _Inspection()
     try:
@@ -343,7 +758,7 @@ def inspect(request):
     except Exception as e:
         why = f'the purpose could not be evaluated: {type(e).__name__}: {e}'[:300]
         purpose = {'declared': None, 'requirements': [], 'loads': [], 'not_checked': [], 'blocked': [why], 'ready': False}
-    part_stl_hashes, part_stls_verified = None, None
+    part_stl_hashes, part_stls_verified, stl_err = None, None, None
     if isinstance(purpose, dict) and ('_part_stl_sha256' in purpose or '_part_stls_verified' in purpose):
         part_stl_hashes = purpose.pop('_part_stl_sha256', None)
         part_stls_verified = purpose.pop('_part_stls_verified', None)
@@ -351,8 +766,39 @@ def inspect(request):
         try:
             hashes, stl_err = _verify_project_part_stls(base, None, built=step)
             part_stl_hashes, part_stls_verified = (hashes, True) if not stl_err else (None, False)
-        except Exception:
+        except Exception as e:
             part_stl_hashes, part_stls_verified = None, False
+            stl_err = f'{type(e).__name__}: {e}'[:240]
+    if part_stls_verified is not None:
+        checks['printable_part_meshes'] = part_stls_verified
+    assembly_preview = {}
+    if purpose and purpose.get('ready') and run.use_mesh is not None and all(v for v in checks.values() if v is not None):
+        # Display-only STL. Publish the digest only after an exclusive write.
+        # A design script cannot nominate a file as the inspected assembly.
+        try:
+            visual = run.use_mesh
+            try:
+                from assembly import from_inspection
+                groups = from_inspection(run)
+            except Exception:
+                groups = None  # colour boundaries are optional
+            if groups:
+                visual = trimesh.util.concatenate([mesh for mesh, _ in groups])
+            if 0 < len(visual.faces) <= 1_250_000 and np.isfinite(visual.vertices).all():
+                blob = visual.export(file_type='stl')
+                with Path(str(base) + '.use.stl').open('xb') as output:
+                    output.write(blob)
+                assembly_preview['use_stl_sha256'] = hashlib.sha256(blob).hexdigest()
+                assembly_preview['use_subjects'] = run.use_subjects
+                if groups and all(slot>0 for _,slot in groups):
+                    assembly_preview['use_groups'] = [{'filament':slot, 'triangles':len(mesh.faces)} for mesh,slot in groups]
+        except Exception as e:
+            purpose['not_checked'].append(f'could not export the assembled preview: {type(e).__name__}')
+    if 'use_stl_sha256' in assembly_preview and 'use_groups' not in assembly_preview:
+        assembly_preview['use_colour_unavailable'] = 'Unknown or ambiguous material placement.'
+    elif 'use_stl_sha256' not in assembly_preview and request.get('role') != 'check':
+        assembly_preview['use_unavailable'] = ('No checked held body in this use pose.' if run.use_mesh is None else
+                                                'Assembly is not ready or exceeds the preview budget.')
     renders = render(m, base.parent / (base.name + '.renders'))
     if purpose is not None and Path(str(base) + '.use.step').exists():
         try:
@@ -366,14 +812,43 @@ def inspect(request):
     except Exception as e:
         mfg = {'checked': False, 'complete': False, 'reason': f'{type(e).__name__}: {e}'[:200], 'regions': [], 'issues': [], 'seconds': 0.0}
     found = evidence(assembly, motions=bool(purpose and purpose.get('motions')), stiffness=bool(purpose and (purpose.get('structural') or {}).get('status') == 'ok'), manufacturability=mfg)
+    if step is not None:
+        if checks['stl_step_volume_agree'] and checks['stl_step_surfaces_agree']:
+            found['checked'].append('STL and STEP volume and bidirectional surface samples in the exported frame')
+        else:
+            found['problems'].append('The STL and STEP could not be matched by volume and surface samples. Re-export both from the same solids and inspect the interfaces.')
+        found['not_checked'].append('exact STL to STEP equivalence between samples. Up to 8192 vertices and 8192 triangle centres per side, with 0.15 and 0.30 mm tolerances, respectively.')
+    if regions.get('mesh_regions_reason'):
+        found['not_checked'].append('material regions and cavities: ' + regions['mesh_regions_reason'])
+    if part_stls_verified is False:
+        found['problems'].append('Printable part verification failed. ' + (stl_err or 'See the printable part meshes requirement.'))
+    if 'no_surface_crossings' in checks:
+        if crossings is None:
+            found['problems'].append('The mesh crossing check exceeded its budget. Simplify the mesh before checking again.')
+        elif crossings:
+            found['problems'].append('Mesh triangles cross through one another. Repair the fold before checking again.')
+        else:
+            found['checked'].append('proper crossings through triangle interiors')
+        found['not_checked'].append('coplanar folds, tangencies and other degenerate surface contacts')
+    if checks.get('shell_nesting') is False:
+        found['problems'].append('Could not establish separate material and cavity shells. Check for overlapping pieces, '
+                                 'reversed surfaces or a mesh too complex to classify.')
+    if purpose and purpose.get('declared') and purpose.get('requirements'):
+        found['checked'].append('what PURPOSE says it is for, evaluated only to the extent shown in purpose.requirements. Review failed, unmodelled and unchecked items individually.')
+    elif request.get('role') != 'check':
+        found['not_checked'].append('in-use requirements: no evaluated PURPOSE. Geometry alone does not establish function.')
     if purpose is not None:
-        found['checked'].append('what PURPOSE says it is for, compiled into requirements and evaluated on use(): the held objects, the mounts, the loads at each mount and whether it faces its user (purpose; anything not passing is in purpose.blocked)')
         found['not_checked'] += purpose['not_checked']
+    material_volume = encloses and checks.get('shell_nesting', True) and checks.get('no_surface_crossings', True)
     return {'valid': all(v for v in checks.values() if v is not None), 'units': 'mm', 'bounds_mm': bounds,
-            'size_mm': m.extents.tolist(), 'volume_mm3': float(m.volume) if encloses else None,
-            'step_volume_mm3': float(step.volume) if step is not None else None, 'solid_count': len(step_solids) if step is not None else touching or len(m.split(only_watertight=True)),
-            'mesh_components': touching or len(trimesh.graph.connected_components(m.face_adjacency, nodes=np.arange(len(m.faces)))), 'checks': checks,
-            **found, 'manufacturability': mfg, 'renders': renders,
+            'size_mm': m.extents.tolist(), 'volume_mm3': float(m.volume) if material_volume else None,
+            'step_volume_mm3': float(step.volume) if step is not None else None,
+            'solid_count': len(step_solids) if step is not None else (regions['mesh_solids'] if regions['mesh_solids'] is not None else (touching or len(m.split(only_watertight=True)))),
+            'mesh_components': regions['mesh_components'],
+            'mesh_solids': regions['mesh_solids'],
+            'internal_cavities': regions['internal_cavities'],
+            **({'mesh_regions_reason': regions['mesh_regions_reason']} if regions.get('mesh_regions_reason') else {}), 'checks': checks,
+            **found, **step_details, **assembly_preview, 'manufacturability': mfg, 'renders': renders,
             **({'_part_stl_sha256': part_stl_hashes} if part_stl_hashes is not None else {}),
             **({'_part_stls_verified': part_stls_verified} if part_stls_verified is not None else {}),
             # ready needs sound geometry too; problems (body gaps) stay advisory, as they were
@@ -433,6 +908,7 @@ def use_view(step, folder, eye=None, run=None):
 # its bodies are shown assembled (not printed in place) with P["print_in_place"] = False.
 PIP_CLEARANCE_MM = 0.3
 BED_TOLERANCE_MM = 0.05
+SUPPORT_WINDOW_MM = 0.5  # candidate underlying material, independent of requested part separation
 SCREEN_ANGLE = 0.1      # tessellation angular deflection (radians) for the gap screen
 EXACT_CAP = 32          # exact B-rep distance calls per result
 
@@ -466,7 +942,11 @@ def bodies(step, request, budget_s=20.0, step_solids=None):
     children = list(step.children) if isinstance(step, Compound) else []
     # STEP import names an unlabelled shape after its type ("SOLID", "COMPOUND"): only the script's own labels declare
     labelled = lambda c: bool(c.label) and c.label != type(c).__name__.upper() and c.label.upper() not in ('SOLID', 'COMPOUND', 'COMPSOLID', 'SHELL')
+    label_problems = []
     if children and all(labelled(c) for c in children):
+        labels = [c.label.strip() for c in children]
+        if not all(labels) or len(set(labels)) != len(labels):
+            label_problems.append('Give each declared body a distinct non-blank label. Repeated labels make contact and clearance reports ambiguous.')
         solids = []
         for child in children:
             pieces = child.solids()
@@ -479,11 +959,10 @@ def bodies(step, request, budget_s=20.0, step_solids=None):
     boxes = [s.bounding_box() for s in solids]
     r3 = lambda v: [round(v[0], 3), round(v[1], 3), round(v[2], 3)]
     mid = lambda pa, pb: r3(((pa.X + pb.X) / 2, (pa.Y + pb.Y) / 2, (pa.Z + pb.Z) / 2))
-    # The screen's error on a curved face is its chord sag, at most R a^2 / 8 per surface for angular deflection a; R is
-    # bounded by half the pair's larger box diagonal. Every pair the screen reads within the clearance + 0.2 mm + that
-    # sag is measured exactly on the B-rep.
+    # Heuristic margin for tessellation sag. A local radius of curvature can
+    # exceed the part diagonal. Mesh screening is not an exact distance proof.
     sag = lambda i: (boxes[i].diagonal / 2) * SCREEN_ANGLE ** 2 / 8
-    window = lambda i, j: clearance + 0.2 + sag(i) + sag(j)
+    window = lambda i, j: max(clearance + 0.2, SUPPORT_WINDOW_MM) + sag(i) + sag(j)
     def solid_manifold(s):
         v, f = s.tessellate(0.01, SCREEN_ANGLE)
         t = trimesh.Trimesh(np.array([[p.X, p.Y, p.Z] for p in v], dtype=float), np.array(f, dtype=np.int64), process=True)
@@ -527,56 +1006,76 @@ def bodies(step, request, budget_s=20.0, step_solids=None):
                 else:   # past the exact cap or the time budget: the screened gap, marked as such
                     screened_only += 1
                     at = r3([(max(getattr(a.min, c), getattr(b.min, c)) + min(getattr(a.max, c), getattr(b.max, c))) / 2 for c in 'XYZ'])
-                rows.append({'a': names[i], 'b': names[j], 'gap_mm': round(d, 4), 'at': at, 'exact': exact})
+                rows.append({'a': names[i], 'b': names[j], 'gap_mm': d, 'at': at, 'exact': exact})
                 near_pairs.append((i, j, d))
             except Exception as e:   # one pair that cannot be measured does not cost the others
                 errors.append(f'{names[i]} / {names[j]}: {type(e).__name__}: {e}'[:200])
                 unmeasured.append((names[i], names[j], 'error'))
-    fused = [r for r in rows if r['gap_mm'] <= 1e-6]
-    under = [r for r in rows if 1e-6 < r['gap_mm'] < clearance - 1e-9]
-    # a screened-only row read at or past the clearance is still within the screen's error of it: not cleared
-    unsure = [r for r in rows if not r['exact'] and r['gap_mm'] >= clearance - 1e-9]
+    # Never turn a mesh estimate into a confirmed contact or a pass. Even
+    # a zero screen result may come from a failed tessellation, not a clash.
+    fused = [r for r in rows if r['exact'] and r['gap_mm'] <= 1e-6]
+    under = [r for r in rows if r['exact'] and 1e-6 < r['gap_mm'] < clearance - 1e-9]
+    unsure = [r for r in rows if not r['exact']]
     closest = min(rows, key=lambda r: r['gap_mm']) if rows else None
-    # The print plate is Z = 0 of the exported frame. A solid below it is cut off by the plate; one above it prints on
-    # air unless it rests on a solid that reaches the plate: material directly under its first layer, within the pair's
-    # window (print-in-place stacks).
+    # Classify on the actual distance. Rounding to four decimal places
+    # beforehand turned 0.29996 mm into a pass at a requested 0.3 mm.
+    for row in rows:
+        row['gap_mm'] = round(row['gap_mm'], 9)
+    # Trace candidate support up from Z = 0. Processing in height order
+    # makes the union independent of body order, including stacked parts.
     below = [{'solid': names[k], 'lowest_z_mm': round(boxes[k].min.Z, 3)} for k in range(len(solids)) if boxes[k].min.Z < -BED_TOLERANCE_MM]
     grounded = {k for k in range(len(solids)) if abs(boxes[k].min.Z) <= BED_TOLERANCE_MM}
-    rests, support_unknown, supports = {}, set(), {}
-    def held_up(up, low):
-        # Support is material of low directly under up's first layer: the footprint of up's lowest 0.2 mm overlaps
-        # the footprint of low within the pair's window below it. A neighbour beside the solid is not under it
-        # (Codex review, 2026-11-11: a box 10 mm up, 0.4 mm beside a taller grounded box, read as resting on it).
-        if (up, low) not in supports:
-            z, w = boxes[up].min.Z, window(up, low)
-            if meshes[up] is None or meshes[low] is None or meshes[up].status() != mf.Error.NoError or meshes[low].status() != mf.Error.NoError:
-                supports[(up, low)] = None
-            else:
-                lo = [min(boxes[up].min.X, boxes[low].min.X) - 1, min(boxes[up].min.Y, boxes[low].min.Y) - 1]
-                size = [max(boxes[up].max.X, boxes[low].max.X) + 1 - lo[0], max(boxes[up].max.Y, boxes[low].max.Y) + 1 - lo[1]]
-                band = lambda m, z0, z1: (m ^ mf.Manifold.cube((size[0], size[1], z1 - z0)).translate((lo[0], lo[1], z0))).project()
-                supports[(up, low)] = (band(meshes[up], z, z + 0.2) ^ band(meshes[low], z - w, z + BED_TOLERANCE_MM)).area() > 1e-3
-        return supports[(up, low)]
-    changed = True
-    while changed:
-        changed = False
-        for i, j, d in near_pairs:
-            for up, low in ((i, j), (j, i)):
-                if up not in grounded and low in grounded and boxes[low].min.Z < boxes[up].min.Z - BED_TOLERANCE_MM:
-                    try:
-                        held = held_up(up, low)
-                    except Exception as e:
-                        held = None
-                        errors.append(f'support of {names[up]} on {names[low]}: {type(e).__name__}: {e}'[:200])
-                    if held is None: support_unknown.add(up)
-                    elif held: grounded.add(up); rests[up] = (low, d); changed = True
+    rests, support_unknown = {}, set()
+    lower = [[] for _ in solids]
+    for i, j, gap in near_pairs:
+        for up, low in ((i, j), (j, i)):
+            if boxes[low].min.Z < boxes[up].min.Z - 1e-6 or (low in grounded and up not in grounded):
+                lower[up].append((low, gap))
+    for up in sorted(range(len(solids)), key=lambda k: boxes[k].min.Z):
+        box = boxes[up]
+        z = box.min.Z
+        if z <= BED_TOLERANCE_MM: continue
+        # Clip all the sections to one window, in the same XY frame.
+        def band(mesh, z0, z1):
+            if mesh is None or mesh.status() != mf.Error.NoError:
+                raise ValueError("open tessellation")
+            window = mf.Manifold.cube((box.size.X + 2, box.size.Y + 2, z1 - z0)).translate((box.min.X - 1, box.min.Y - 1, z0))
+            return (mesh ^ window).project()
+        footprint, covered, candidates = None, None, []
+        for low, gap in lower[up]:
+            if low not in grounded: continue
+            try:
+                if footprint is None: footprint = band(meshes[up], z, z + .2)
+                if footprint.area() <= 0: raise ValueError("empty footprint")
+                below_band = band(meshes[low], z - SUPPORT_WINDOW_MM, z + BED_TOLERANCE_MM)
+                overlap = footprint ^ below_band
+                area = overlap.area()
+                if area > 1e-3:
+                    covered = overlap if covered is None else covered + overlap
+                    candidates.append((area, low, gap))
+            except Exception as e:
+                support_unknown.add(up)
+                errors.append(f'support of {names[up]} on {names[low]}: {type(e).__name__}: {e}'[:200])
+        if candidates:
+            grounded.add(up)
+            candidates.sort(key=lambda item: (-item[0], names[item[1]]))
+            rests[up] = (candidates, min(1., covered.area()/footprint.area()))
     above = []
     for k in range(len(solids)):
         z = boxes[k].min.Z
         if z <= BED_TOLERANCE_MM: continue
         row = {'solid': names[k], 'starts_mm_above_bed': round(z, 3), 'at': r3(((boxes[k].min.X + boxes[k].max.X) / 2, (boxes[k].min.Y + boxes[k].max.Y) / 2, z))}
-        if k in rests: row.update(rests_on=names[rests[k][0]], gap_below_mm=round(rests[k][1], 4))
-        elif k in support_unknown: row['support_not_measured'] = True
+        row['bounds_xy_mm'] = [boxes[k].min.X, boxes[k].min.Y, boxes[k].max.X, boxes[k].max.Y]
+        if k in rests:
+            candidates, fraction = rests[k]
+            _, low, gap = candidates[0]
+            row.update(rests_on=names[low], projection_fraction=fraction, support_verified=False,
+                       support_candidates=[names[i] for _, i, _ in candidates],
+                       support_search_mm=SUPPORT_WINDOW_MM, minimum_pair_gap_mm=round(gap, 9))
+            # The closest point can be on the side. It does not then measure the vertical gap.
+            if abs(z - boxes[low].max.Z - gap) < 1e-6:
+                row['gap_below_mm'] = round(gap, 9)
+        if k in support_unknown: row['support_not_measured'] = True
         above.append(row)
     floating = [r for r in above if 'rests_on' not in r]
     severed = [d for d in declared if d['solids'] != 1]
@@ -584,13 +1083,13 @@ def bodies(step, request, budget_s=20.0, step_solids=None):
         out = [say(x) for x in items[:8]]
         if len(items) > 8: out.append(f'... and {len(items) - 8} more {kind} (see bodies)')
         return out
-    weld = 'they weld when printed' if in_place else 'a fit, not checked against print-in-place (P["print_in_place"] is False)'
-    problems = (capped(fused, lambda r: f'{r["a"]} and {r["b"]} touch or overlap at {r["at"]}: they print as one piece', 'touching or overlapping pairs') +
-                (capped(under, lambda r: f'{r["a"]} and {r["b"]} are {r["gap_mm"]} mm apart at {r["at"]}{"" if r["exact"] else " (screened, not measured exactly)"}, under the {clearance} mm print-in-place clearance: {weld}; if these bodies are shown assembled rather than printed in place, set P["print_in_place"] = False', 'pairs under the clearance') if in_place else []) +
-                capped(unsure, lambda r: f'{r["a"]} and {r["b"]} screen at {r["gap_mm"]} mm, within the screen error of the {clearance} mm clearance, and were not measured exactly (exact cap or time budget)', 'unconfirmed pairs') +
+    contact = 'may print as one piece' if in_place else 'check that contact is intentional in the assembled pose'
+    problems = label_problems + (capped(fused, lambda r: f'{r["a"]} and {r["b"]} touch or overlap at {r["at"]}: {contact}', 'touching or overlapping pairs') +
+                (capped(under, lambda r: f'{r["a"]} and {r["b"]} are {r["gap_mm"]} mm apart at {r["at"]}, under the {clearance} mm print-in-place clearance. Check the intended separation and actual toolpaths.', 'pairs under the clearance') if in_place else []) +
+                capped(unsure, lambda r: f'{r["a"]} and {r["b"]} were only screened ({r["gap_mm"]} mm estimate) and not measured exactly (exact cap or time budget). Contact and separation remain unresolved', 'unconfirmed pairs') +
                 [f'body "{d["body"]}" is {d["solids"]} separate solids: something cuts it apart' if d['solids'] > 1 else f'body "{d["body"]}" has no solid' for d in severed] +
                 capped(below, lambda r: f'{r["solid"]} reaches {r["lowest_z_mm"]} mm, below the print plate (Z = 0): the plate cuts it off', 'solids below the plate') +
-                capped(floating, lambda r: f'{r["solid"]} starts {r["starts_mm_above_bed"]} mm above the print plate (Z = 0) and whether a solid under it reaches the plate could not be measured (a tessellation that does not close)' if r.get('support_not_measured') else f'{r["solid"]} starts {r["starts_mm_above_bed"]} mm above the print plate (Z = 0) with no solid under it that reaches the plate: its first layer is printed on air', 'floating solids'))
+                capped(floating, lambda r: f'{r["solid"]} starts {r["starts_mm_above_bed"]} mm above the print plate (Z = 0) and whether a solid under it reaches the plate could not be measured (a tessellation that does not close)' if r.get('support_not_measured') else f'{r["solid"]} starts {r["starts_mm_above_bed"]} mm above the print plate (Z = 0) with no nearby underlying solid traced to the plate. Check whether its first layer would be printed on air', 'floating solids'))
     if unmeasured:
         problems.append(f'{len(unmeasured)} near pair(s) were not measured ({", ".join(sorted({u[2] for u in unmeasured}))}); see bodies.pairs_not_measured')
     return {'solids': len(solids), 'clearance_mm': clearance, 'clearance_source': source, 'print_in_place': in_place,
@@ -603,7 +1102,7 @@ def bodies(step, request, budget_s=20.0, step_solids=None):
 
 def evidence(assembly, motions=False, stiffness=False, manufacturability=None):
     """What this result does and does not establish, so valid geometry is never read as a working part."""
-    checked = ['the exported mesh is closed, manifold and consistently wound, and the STEP agrees with it (valid, checks)',
+    checked = ['mesh closure, winding, signed volume and manifold status. For solids, STEP validity and agreement of overall bounds (see checks)',
                'bounds, size, volumes and solid count of the exported files']
     mfg_issues = list(manufacturability.get('issues') or []) if isinstance(manufacturability, dict) else []
     mfg_checked = isinstance(manufacturability, dict) and manufacturability.get('checked') is True
@@ -611,7 +1110,7 @@ def evidence(assembly, motions=False, stiffness=False, manufacturability=None):
     not_checked = ['fit to the real object or a mating part (use cad_check_fit per state)',
                    'strength, fatigue and dynamic behaviour' if stiffness else 'strength, stiffness or how it holds under load',
                    'motion between sampled poses, snap and flex behaviour' if motions else 'motion, articulated poses and snap or flex behaviour',
-                   'printing: exact toolpaths and support placement are verified by slice_stl; bed adhesion is not checked (horizontal unsupported roofs and open-mouth bridges were screened geometrically in manufacturability)' if mfg_checked else 'printing: supports, bridges and bed adhesion are the slicer\'s answer']
+                   'printing: inspect the actual toolpaths and supports after slicing. Bed adhesion is unverified (horizontal unsupported roofs and open-mouth bridges were screened geometrically in manufacturability)' if mfg_checked else 'printing: inspect the slice for supports and bridges. Bed adhesion is unverified']
     if mfg_checked:
         checked.append('broad horizontal unsupported roofs, cantilevers and open-mouth bridges above the plate (manufacturability; failures are in problems)')
         if not mfg_complete:
@@ -626,7 +1125,9 @@ def evidence(assembly, motions=False, stiffness=False, manufacturability=None):
     if 'error' in assembly:
         not_checked.append('gaps between separate bodies: the measurement failed (' + assembly['error'] + ')')
         return {'bodies': assembly, 'checked': checked, 'not_checked': not_checked, 'problems': ['bodies could not be measured: ' + assembly['error']] + mfg_issues}
-    checked.append('whether each solid stands on the print plate (Z = 0 of the exported frame) or rests on a solid that does, and whether any reaches below it (bodies; failures are in problems)')
+    checked.append('position of each solid relative to the print plate (Z = 0 of the exported frame) and nearby projected material below its first 0.2 mm (bodies)')
+    if any('rests_on' in row for row in assembly.get('above_bed', [])):
+        not_checked.append(f'actual first-layer support for elevated bodies. rests_on means material projects beneath some of the footprint within {SUPPORT_WINDOW_MM:g} mm. Inspect the slice for gaps, overhang and bridging.')
     if assembly['solids'] > 1:
         pairs = f'the closest approach of each near pair of the {assembly["solids"]} solids'
         rule = (f'against a {assembly["clearance_mm"]} mm print-in-place clearance ({assembly["clearance_source"]})' if assembly['print_in_place']
@@ -935,16 +1436,37 @@ def fit(request):
         raise ValueError('Transform requires finite three-number vectors.')
     matrix = trimesh.transformations.euler_matrix(*np.radians(rotation), axes='sxyz'); matrix[:3, 3] = translation
     b.apply_transform(matrix)
-    ma, mb = manifold(a), manifold(b)
-    if not solid(a) or not solid(b) or ma.status() != mf.Error.NoError or mb.status() != mf.Error.NoError:
-        raise ValueError('Fit checks require positively wound watertight manifold STL meshes; repair open scans explicitly before checking.')
+    # Keep the transformed coordinates at double precision. Recasting to
+    # STL float32 here can turn a real interference into coincident faces.
+    # Recenter both together to preserve the relative placement.
+    origin = a.bounds.mean(axis=0)
+    for item in (a, b):
+        item.apply_translation(-origin)
+
+    def fit_solid(item):
+        result = mf.Manifold(mf.Mesh64(np.asarray(item.vertices, dtype=np.float64), np.asarray(item.faces, dtype=np.uint64)))
+        if not solid(item) or result.status() != mf.Error.NoError or result.is_empty():
+            raise ValueError('Fit checks require positively wound watertight manifold STL meshes; repair open scans explicitly before checking.')
+        regions = mesh_regions(item, watertight=True, consistent=True)
+        if regions['invalid_shells'] != 0:
+            raise ValueError('Cannot establish solid and cavity shell nesting for fit: ' + str(regions['mesh_regions_reason']))
+        crossings = surface_crossings(item)
+        if crossings is None:
+            raise ValueError('Fit surface crossing check exceeds its pair budget. Simplify the mesh before checking.')
+        if crossings:
+            raise ValueError('Fit requires non-crossing surfaces. Repair folds before checking.')
+        return result
+
+    ma, mb = fit_solid(a), fit_solid(b)
     overlap = ma ^ mb
     if overlap.status() != mf.Error.NoError: raise ValueError('Mesh interference Boolean failed.')
     volume = float(overlap.volume())
-    gap = 0.0 if volume > 1e-8 else minimum_gap(a, b)
+    if not math.isfinite(volume) or volume < 0:
+        raise ValueError('Mesh intersection has no reliable finite volume.')
+    gap = 0.0 if volume > 0 else minimum_gap(a, b)
     clearance = request.get('clearance_mm', 0)
     return {'units': 'mm', 'interference_volume_mm3': volume, 'minimum_gap_mm': gap,
-            'clearance_mm': clearance, 'clear': volume <= 1e-8 and gap + 1e-8 >= clearance,
+            'clearance_mm': clearance, 'clear': volume == 0 and gap + 1e-10 >= clearance,
             'transform': {'translation_mm': translation.tolist(), 'rotation_deg': rotation.tolist()},
-            'method': 'Manifold3D float32 interference; float64 triangle surface distance (vertex/face and edge/edge)',
+            'method': 'Manifold3D float64 interference and triangle surface distance (vertex/face and edge/edge). One rigid pose. No tolerance, deformation or insertion-path allowance.',
             'reference_rescaled': False}

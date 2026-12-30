@@ -1,13 +1,22 @@
+import type { RegionalSetting } from "../slicer/section-settings.js";
 import { createHash } from 'node:crypto';
+import { filamentDiameter, is285Filament, studioVolume, supportedNozzle, type FilamentNozzle } from '../h3c-nozzles.js';
 import { readBoundedPrintFile, loadSafe3mfArchive } from './archive.js';
 import { projectFilaments, type ProjectFilament } from "../ams-mapping.js";
-import { MACHINE_LIMITS, isDualNozzleModel, normalizeMaterial, normalizeModel, validateStartupPurgeTemperature, validateTemperature } from './limits.js';
+import { MACHINE_LIMITS, fileModelFitsPrinter, isDualNozzleModel, normalizeMaterial, normalizeModel, validateStartupPurgeTemperature, validateTemperature } from './limits.js';
+import { inspectedRegions } from '../slicer/section-settings.js';
 import { analyzeSlicedGcode, type ManufacturingReport } from '../slicer/manufacturing-check.js';
 
+import { readAssembly } from '../slicer/insert-receipt.js';
+import type { InsertPlan } from '../slicer/insert-check.js';
+
 export interface PrintFileInspection {
+  insert_plan?: InsertPlan;
   model: string;
   nozzleDiameters: number[];
   materials: string[];
+  /** Full H3C material declarations from the selected plate, before temperature-family normalization. */
+  filamentTypes?: string[];
   usedFilamentPositions: number[];
   plateInternalPath?: string;
   sha256: string;
@@ -20,6 +29,12 @@ export interface PrintFileInspection {
   nozzleFlows?: string[];
   /** Physical nozzle index for each declared filament, composed from the selected plate headers. */
   filamentNozzleIndices?: number[];
+  /** H3C plate-local hotend groups, independent of its single extruder and physical rack addresses. */
+  filamentNozzleGroups?: number[];
+  /** H3C hotends in project filament order, independent of the primary machine preset. */
+  filamentNozzles?: FilamentNozzle[];
+  /** Verified AMS selections in this H3C project, starting with its initial tool. */
+  rackAutoFeedPositions?: number[];
   /** Every project filament as project_settings.config declares it, for PrintParams.ams_mapping_info. */
   projectFilaments?: ProjectFilament[];
   /** Exact-artifact post-slice toolpath verification report for the selected plate. */
@@ -64,12 +79,255 @@ function consistent<T>(values: unknown[], convert: (v: unknown)=>T|undefined, fi
   if (converted.some(value=>JSON.stringify(value)!==JSON.stringify(converted[0]))) return fail(`contradictory ${field} metadata`);
   return converted[0]!;
 }
+// Studio uses the Standard filament variant for Hybrid (volume 2).
+const filamentFlows:Record<string,string>={'0':'Standard','1':'High Flow','2':'Standard','3':'TPU High Flow','4':'TPU285','5':'E3D High Flow'};
+
+/** Parse `<plate>` corroboration for one 1-based plate from `Metadata/slice_info.config`. */
+function parseSliceInfoPlate(xml: string | undefined, plateNumber: number): {
+  meta: Map<string, string>;
+  filaments: Map<number, { groupId: number; nozzle: FilamentNozzle; type?: string }>;
+  nozzles: Map<number, FilamentNozzle>;
+} | undefined {
+  if (!xml) return undefined;
+  const attrs = (tag: string) => {
+    const out: Record<string, string> = {};
+    for (const m of tag.matchAll(/\b([A-Za-z0-9_:-]+)\s*=\s*"([^"]*)"/g)) out[m[1]!] = m[2]!;
+    return out;
+  };
+  const normalize = (v: string) => v.toLowerCase().replace(/[ _-]+/g, '_');
+  const plates: { meta: Map<string, string>; body: string }[] = [];
+  for (const pm of xml.matchAll(/<plate\b[^>]*>([\s\S]*?)<\/plate>/g)) {
+    const meta = new Map<string, string>();
+    for (const mm of pm[1]!.matchAll(/<metadata\b([^>]*?)\/?>/g)) {
+      const a = attrs(mm[1]!);
+      if (a.key !== undefined && a.value !== undefined) meta.set(a.key, a.value);
+    }
+    if (meta.get('index') === String(plateNumber)) plates.push({ meta, body: pm[1]! });
+  }
+  if (plates.length !== 1) return undefined;
+  const { meta, body } = plates[0]!;
+  const nozzles = new Map<number, FilamentNozzle>();
+  for (const nm of body.matchAll(/<nozzle\b([^>]*?)\/?>/g)) {
+    const a = attrs(nm[1]!);
+    if (!a.id || !/^[0-8]$/.test(a.id) || a.extruder_id !== '1' || !a.nozzle_diameter || !NUMBER.test(a.nozzle_diameter) || !a.volume_type) return undefined;
+    const id = Number(a.id);
+    const nozzle = supportedNozzle(Number(a.nozzle_diameter), normalize(a.volume_type));
+    if (!nozzle || nozzles.has(id)) return undefined;
+    nozzles.set(id, nozzle);
+  }
+  const filaments = new Map<number, { groupId: number; nozzle: FilamentNozzle; type?: string }>();
+  for (const fm of body.matchAll(/<filament\b([^>]*?)\/?>/g)) {
+    const a = attrs(fm[1]!);
+    if (!a.id || !/^[1-9]\d*$/.test(a.id) || !a.group_id || !/^[0-8]$/.test(a.group_id) ||
+        !a.nozzle_diameter || !NUMBER.test(a.nozzle_diameter) || !a.volume_type) return undefined;
+    const index = Number(a.id) - 1;
+    const nozzle = supportedNozzle(Number(a.nozzle_diameter), normalize(a.volume_type));
+    if (!nozzle || filaments.has(index)) return undefined;
+    filaments.set(index, { groupId: Number(a.group_id), nozzle, ...(a.type ? { type: a.type } : {}) });
+  }
+  return { meta, filaments, nozzles };
+}
+
+/** Studio writes a dense virtual rack for Nozzle Manual jobs, and a physical
+ * slot table for Auto For Flush jobs (where plate-local `filament_nozzle_map`
+ * and `filament_volume_map` select each filament's head and `slice_info.config`
+ * independently corroborates the plate's `<filament>` and `<nozzle>` bindings).
+ * A filament's group indexes the rack, never the physical AMS dock. */
+function inspectRack(
+  project: Metadata,
+  headers: Metadata[],
+  groups: number[],
+  primary: number,
+  flow: string,
+  materials: string[],
+  plate: Metadata,
+  plateIndex: number,
+  sliceInfoXml?: string,
+  corroboratedOut?: Set<number>,
+): FilamentNozzle[] | undefined {
+  const all = [project, ...headers];
+  const values = (key:string) => metadataValues(all,[key]);
+  const manual = values('filament_map_mode').some(v => v === 'Nozzle Manual');
+  const mode = values('multi_nozzle_diameter_mode');
+  const diameters = values('extruder_nozzle_diameter').map(list);
+  const flows = values('extruder_nozzle_volume_type').map(list);
+  const counts = values('extruder_nozzle_count');
+  const normalize = (v:string) => v.toLowerCase().replace(/[ _-]+/g,'_');
+  const field = (key:string, size:number) => {
+    const selected = metadataValues(headers,[key]);
+    if (!selected.length || !Array.isArray(project[key])) return fail(`missing H3C ${key} table`);
+    return consistent([project[key], ...selected], v => {
+      const items = list(v);
+      return items.length === size && items.every(Boolean) ? items : undefined;
+    }, 'H3C '+key);
+  };
+  if (!manual) {
+    if (flow === 'tpu285' && !supportedNozzle(primary, flow)) fail('H3C TPU285 has an unsupported nozzle diameter');
+    const uniform = flow !== 'hybrid' &&
+      !mode.some(v => String(v) !== '0') && !counts.some(v => String(v) !== '9') &&
+      !diameters.some(ds => ds.length !== 9 || ds.some(d => !NUMBER.test(d) || Number(d) !== primary)) &&
+      !flows.some(fs => fs.length !== 9 || fs.some(f => normalize(f) !== flow)) &&
+      !values('filament_diameter_map').some(v => list(v).some(d => d && (!NUMBER.test(d) || Number(d) !== primary)));
+    if (uniform) return;
+
+    // Auto For Flush preserves slot numbers when a head is missing, including
+    // on racks where every installed head is Standard (MultiNozzleUtils.cpp:38-95).
+    const n = groups.length;
+    const plateUsed = Array.isArray(plate.filament_ids) && plate.filament_ids.length
+      ? plate.filament_ids.filter((id): id is number => typeof id === 'number' && Number.isInteger(id))
+      : groups.map((_, i) => i);
+    if (!plateUsed.length || n > 64 || new Set(plateUsed.map(i => groups[i])).size > 9) {
+      fail('incomplete H3C hotend group layout');
+    }
+    const plateUsedSet = new Set(plateUsed);
+    const primaryNozzle = supportedNozzle(primary, flow);
+    const volumeCode = flow === 'hybrid' ? '2' : primaryNozzle && String(studioVolume(primaryNozzle));
+    if (flow !== 'tpu285' && flow !== 'hybrid') {
+      const selected285 = metadataValues(headers, ['filament_diameter']).some(v => list(v).some((d, i) => {
+        const parsed = filamentDiameter(d);
+        return plateUsedSet.has(i) && parsed !== undefined && is285Filament(parsed);
+      }));
+      if (selected285) fail(`H3C 2.85 mm TPU requires a TPU285 or corroborated Hybrid hotend, not a ${flow} nozzle`);
+    }
+    const autoFlush = volumeCode !== undefined &&
+      project.filament_map_mode === 'Auto For Flush' &&
+      metadataValues(headers, ['filament_map_mode']).length > 0 &&
+      values('filament_map_mode').every(v => v === 'Auto For Flush') &&
+      mode.length > 0 && mode.every(v => String(v) === '0');
+    if (!autoFlush) fail('H3C nonuniform nozzle diameters and flow types require a verified per-filament map');
+    const count = field('extruder_nozzle_count', 1)[0];
+    if (!/^[1-9]$/.test(count)) fail('H3C nonuniform nozzle diameters and flow types require a verified per-filament map');
+    const slotCount = Number(count);
+    const slots = field('extruder_nozzle_slot', slotCount);
+    if (slots.some(s => !/^[0-8]$/.test(s)) || new Set(slots).size !== slotCount) {
+      fail('unsupported H3C hotend group layout');
+    }
+    const ds = field('extruder_nozzle_diameter', slotCount);
+    const fs = field('extruder_nozzle_volume_type', slotCount);
+    const rack = new Map<number, FilamentNozzle>();
+    let fallbackNozzle: FilamentNozzle | undefined;
+    for (let i = 0; i < slotCount; i++) {
+      const nozzle = NUMBER.test(ds[i]!) && supportedNozzle(Number(ds[i]), normalize(fs[i]!));
+      if (!nozzle) return fail('unsupported H3C diameter or flow in rack table');
+      if (flow !== 'hybrid' && nozzle.flow !== flow) {
+        fail('H3C installed nozzle flow contradicts the declared rack flow');
+      }
+      const slot = Number(slots[i]);
+      rack.set(slot, nozzle);
+      fallbackNozzle ??= nozzle;
+    }
+    const selectedVolumes = metadataValues(headers, ['filament_volume_map']);
+    if (!selectedVolumes.length) fail('missing H3C filament_volume_map table');
+    const volumes = consistent(selectedVolumes, v => {
+      const items = list(v);
+      return items.length === n && items.every(Boolean) ? items : undefined;
+    }, 'H3C filament_volume_map');
+    if (project.filament_diameter_map !== undefined) {
+      const projectDiameters = list(project.filament_diameter_map);
+      if (!Array.isArray(project.filament_diameter_map) || projectDiameters.length !== n ||
+          plateUsed.some(i => !NUMBER.test(projectDiameters[i] ?? '') || Number(projectDiameters[i]) !== primary)) {
+        fail('missing or contradictory H3C filament diameter map');
+      }
+    }
+    const selectedDiameters = metadataValues(headers, ['filament_diameter_map']);
+    if (selectedDiameters.some(v => {
+      const entries = list(v);
+      return entries.length !== n || !(plateUsed.every(i => NUMBER.test(entries[i] ?? '') && Number(entries[i]) === primary) || entries.every(d => !d));
+    })) {
+      fail('missing or contradictory H3C filament diameter map');
+    }
+    const resolved = groups.map((group, i) => {
+      const nozzle = rack.get(group);
+      if (plateUsedSet.has(i)) {
+        if (!nozzle || nozzle.diameter !== primary || volumes[i] !== String(studioVolume(nozzle))) {
+          return fail(`H3C filament ${i+1} diameter or flow contradicts its hotend group`);
+        }
+        return nozzle;
+      }
+      // Unused project filaments keep project defaults in Studio (ToolOrdering.cpp:3709);
+      // keep the array complete for downstream indexing while enforcing corroboration on used slots.
+      return nozzle ?? fallbackNozzle!;
+    });
+
+    // Independently corroborate selected plate hotend/filament bindings in Metadata/slice_info.config.
+    const plateInfo = parseSliceInfoPlate(sliceInfoXml, plateIndex + 1);
+    if (!plateInfo || plateInfo.meta.get('nozzle_volume_type') !== volumeCode ||
+        plateInfo.meta.get('multi_nozzle_diameter_mode') !== '0') {
+      return fail('H3C Auto For Flush routing requires corroborated slice_info.config plate metadata');
+    }
+    const infoDiameters = list(plateInfo.meta.get('nozzle_diameters'));
+    if (!infoDiameters.length || infoDiameters.some(d => !NUMBER.test(d) || Number(d) !== primary)) {
+      fail('H3C slice_info.config nozzle diameters contradict the selected plate');
+    }
+    for (const [nozzleId, nozzle] of plateInfo.nozzles) {
+      const expected = rack.get(nozzleId);
+      if (!expected || expected.diameter !== nozzle.diameter || expected.flow !== nozzle.flow) {
+        fail('H3C slice_info.config nozzle table contradicts the selected rack');
+      }
+    }
+    for (const [idx, entry] of plateInfo.filaments) {
+      if (idx < 0 || idx >= n || entry.groupId !== groups[idx] ||
+          entry.nozzle.diameter !== resolved[idx]!.diameter || entry.nozzle.flow !== resolved[idx]!.flow ||
+          (entry.type && normalizeMaterial(entry.type) !== materials[idx])) {
+        fail(`H3C slice_info.config filament ${idx+1} contradicts the selected hotend group`);
+      }
+      if (plateInfo.nozzles.has(entry.groupId)) corroboratedOut?.add(idx);
+    }
+    for (const idx of plateUsed) {
+      const fil = plateInfo.filaments.get(idx);
+      const group = groups[idx];
+      const noz = group !== undefined ? plateInfo.nozzles.get(group) : undefined;
+      if (!fil || !noz || fil.groupId !== group ||
+          noz.diameter !== resolved[idx]!.diameter || noz.flow !== resolved[idx]!.flow) {
+        fail(`H3C slice_info.config missing corroborated hotend binding for filament ${idx+1}`);
+      }
+    }
+    return resolved;
+  }
+  const count = field('extruder_nozzle_count',1)[0];
+  if (!/^[1-9]$/.test(count) || values('filament_map_mode').some(v => v !== 'Nozzle Manual') ||
+      !metadataValues(headers,['filament_map_mode']).length || project.filament_map_mode !== 'Nozzle Manual' ||
+      values('extruder_nozzle_slot').some(v => list(v).some(Boolean)))
+    return fail('unsupported H3C hotend group layout');
+  const ds = field('extruder_nozzle_diameter',Number(count));
+  const fs = field('extruder_nozzle_volume_type',Number(count));
+  const rack = ds.map((d,i) => {
+    const nozzle = NUMBER.test(d) && supportedNozzle(Number(d),normalize(fs[i]));
+    if (!nozzle) return fail('unsupported H3C diameter or flow in rack table');
+    return nozzle;
+  });
+  const different = new Set(ds.map(Number)).size > 1;
+  if (flow !== rack[0].flow) fail('H3C primary flow contradicts the selected rack');
+  if (different ? (project.multi_nozzle_diameter_mode !== '1' || !metadataValues(headers,['multi_nozzle_diameter_mode']).length ||
+      mode.some(v => v !== '1')) : mode.some(v => v !== '0') || rack[0].diameter !== primary)
+    return fail('H3C multi-nozzle diameter mode contradicts the selected rack');
+  const n = groups.length;
+  if (n > 9 || new Set(groups).size !== rack.length) fail('incomplete H3C hotend group layout');
+  const ids = field('filament_nozzle_map',n);
+  const volumes = field('filament_volume_map',n);
+  // A single-diameter plate can leave every selected diameter blank.
+  const selected = metadataValues(headers,['filament_diameter_map']);
+  const projectDiameters = list(project.filament_diameter_map);
+  if (!Array.isArray(project.filament_diameter_map) || projectDiameters.length !== n ||
+      (different && !selected.length) || selected.some(v => {
+        const entries = list(v);
+        return entries.length !== n || !(entries.every((d,i) => d === projectDiameters[i]) || (!different && entries.every(d => !d)));
+      })) fail('missing or contradictory H3C filament diameter map');
+  return groups.map((group,i) => {
+    const nozzle = rack[group];
+    if (!nozzle || ids[i] !== String(group) || !NUMBER.test(projectDiameters[i]) || Number(projectDiameters[i]) !== nozzle.diameter ||
+        volumes[i] !== String(studioVolume(nozzle)))
+      return fail(`H3C filament ${i+1} diameter or flow contradicts its hotend group`);
+    return nozzle;
+  });
+}
+
 /** Bambu Studio keeps filament options per variant in the project, but writes
  * one selected row per filament in the plate header (Print::full_print_config).
  * Match the declared 1-based self index and variant, never truncate the table
  * or borrow the slicer's row-zero fallback for a missing selection.
  */
-function firstLayerTemperatures(project:Metadata, headers:Metadata[], count:number):number[] {
+function firstLayerTemperatures(project:Metadata, headers:Metadata[], count:number, model:string, usedIndices?:Set<number>):number[] {
   const key='nozzle_temperature_initial_layer';
   const field='first-layer nozzle temperature';
   const temperatures=(value:unknown):number[]|undefined=>{
@@ -87,7 +345,8 @@ function firstLayerTemperatures(project:Metadata, headers:Metadata[], count:numb
   const table=temperatures(project[key]);
   const variants=list(project.filament_extruder_variant);
   const ids=list(project.filament_self_index);
-  const validVariant=(value:string)=>/^(Direct Drive|Bowden) (Standard|High Flow|Hybrid|TPU High Flow|E3D High Flow)$/.test(value);
+  const validVariant=(value:string)=>/^(Direct Drive|Bowden) (Standard|High Flow|Hybrid|TPU High Flow|E3D High Flow)$/.test(value)
+    || (model==='h3c' && value==='Direct Drive TPU285');
   if(!table || variants.length!==table.length || ids.length!==table.length ||
      variants.some(v=>!validVariant(v)) || ids.some(id=>!/^[1-9]\d*$/.test(id) || Number(id)>count))
     return fail(`unknown or malformed ${field} variant table`);
@@ -105,10 +364,9 @@ function firstLayerTemperatures(project:Metadata, headers:Metadata[], count:numb
       const entries=list(value);return entries.length?entries:undefined;
     },`selected ${key.replace(/_/g,' ')}`);
     const map=selection('filament_map');const types=selection('extruder_type');const volumes=selection('filament_volume_map');
-    const flows:Record<string,string>={'0':'Standard','1':'High Flow','2':'Standard','3':'TPU High Flow','5':'E3D High Flow'};
     if(map.length!==count || volumes.length!==count || map.some(id=>!/^[1-9]\d*$/.test(id) || Number(id)>types.length) ||
-       volumes.some(v=>!Object.prototype.hasOwnProperty.call(flows,v)) || types.some(v=>!['Direct Drive','Bowden'].includes(v)) ||
-       selectedVariants.some((variant,i)=>variant!==`${types[Number(map[i])-1]} ${flows[volumes[i]]}`))
+       volumes.some(v=>!Object.prototype.hasOwnProperty.call(filamentFlows,v)) || types.some(v=>!['Direct Drive','Bowden'].includes(v)) ||
+       selectedVariants.some((variant,i)=>(!usedIndices || usedIndices.has(i)) && variant!==`${types[Number(map[i])-1]} ${filamentFlows[volumes[i]]}`))
       return fail('contradictory selected filament extruder variant mapping');
   }
   const resolved=selectedIds.map((id,index)=>{
@@ -139,7 +397,12 @@ function stripComments(line: string): string {
   if(depth) fail('unclosed comment syntax');
   return clean.trim();
 }
-const STARTUP_M62010_MODELS = new Set(['x2d','h2d','h2dpro','h2c','h2s','p2s']);
+const MULTI_CMD_EXEMPT = new Set(['M117','M118','M1002','M1006','M900','M970','M983.1','G383']);
+const MOVE_CODES = new Set(['G0','G1','G2','G3']);
+const HEATER_CODES = new Set(['M104','M109','M140','M190','M141','M191']);
+const NON_FILAMENT_TOOLS = new Set([254,255,1000,1001,1100,65279,65535]);
+const M620_ALLOWED_SUBCODES = new Set(['M620.3','M620.6','M620.11']);
+const STARTUP_M62010_MODELS = new Set(['x2d','h2d','h2dpro','h2c','h2s','p2s','h3c']);
 const RE_HEADER_LINE = /^\s*;\s*([a-z_][a-z0-9_]*(?:\s+used\s+\[(?:g|mm)\])?)\s*(?:=|:)\s*(.*?)\s*$/i;
 const RE_EXEC_START = /^\s*;\s*EXECUTABLE_BLOCK_START\s*$/i;
 const RE_START_END = /^\s*;\s*MACHINE_START_GCODE_END\s*$/i;
@@ -226,7 +489,19 @@ function validateBounds(headers: Metadata[], model: string, plate: Metadata): vo
  * only declared object bounds are checked, never purge/homing/wipe travel coordinates.
  * It also cannot authenticate self-declared metadata or the physical spool/nozzle.
  */
-export async function inspectPrintFile(filePath: string, options: {model:string; nozzleDiameters?:number[]; plateIndex?:number; bedType?:string}): Promise<PrintFileInspection> {
+type InspectionOptions={insertMaps?:boolean;model:string; nozzleDiameters?:number[]; plateIndex?:number; bedType?:string};
+export async function inspectPrintFile(filePath:string, options:InspectionOptions):Promise<PrintFileInspection>{
+  return inspect(filePath,options,true);
+}
+
+/** Check the actual machine, commands and per-filament tool mapping even on an
+ * intermediate slice. The final artifact gets one full manufacturing analysis
+ * in slice_stl with its source regions and material provenance, after any pauses. */
+export async function verifySliceRouting(filePath:string, options:InspectionOptions){
+  const {filamentNozzles}=await inspect(filePath,options,false);
+  return {filamentNozzles};
+}
+async function inspect(filePath:string,options:InspectionOptions,report:boolean):Promise<PrintFileInspection>{
   const model=normalizeModel(options.model);
   if(!model) return fail(`unknown or missing printer model '${options.model}'`);
   const dualNozzle=isDualNozzleModel(model);
@@ -234,8 +509,10 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
   if(!Number.isInteger(plateIndex)||plateIndex<0) return fail('selected plate index must be a nonnegative integer');
   if(/\.md5$/i.test(filePath)) return fail('a checksum file is not a printable artifact');
   const bytes=await readBoundedPrintFile(filePath);const sha256=createHash('sha256').update(bytes).digest('hex');
+  let regionalSectionSettings:RegionalSetting[]|undefined;
   let source:string;let project:Metadata={};let plate:Metadata={};let sliceInfoXml:string|undefined;let plateInternalPath:string|undefined;
   if(/\.3mf$/i.test(filePath)) {
+    if(report) regionalSectionSettings=await inspectedRegions(bytes);
     const zip=await loadSafe3mfArchive(bytes);plateInternalPath=`Metadata/plate_${plateIndex+1}.gcode`;
     const entry=zip.file(plateInternalPath);
     if(!entry) return fail(`selected plate ${plateIndex+1} has no printable ${plateInternalPath}; slice that plate first`);
@@ -265,7 +542,7 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
   const metadata:Metadata[]=[project,...headers];
   validateFffJob([...metadata,plate]);
   const declaredModel=consistent(metadataValues(metadata,['printer_model']),normalizeModel,'printer model');
-  if(declaredModel!==model) return fail(`file model ${declaredModel} contradicts requested model ${model}`);
+  if(!fileModelFitsPrinter(declaredModel,model)) return fail(`file model ${declaredModel} contradicts requested model ${model}`);
   const nozzleDiameters=consistent(metadataValues(metadata,['nozzle_diameter']),value=>{
     const values=list(value);return values.length && values.every(v=>NUMBER.test(v) && [0.2,0.4,0.6,0.8].includes(Number(v)))?values.map(Number):undefined;
   },'nozzle diameter');
@@ -299,13 +576,12 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
       const entries=normalizedEntries(value);
       if(!entries) return undefined;
       if(entries.length===nozzleDiameters.length) return entries;
-      // Orca 2.5 repeats a singleton volume type for both physical nozzles.
-      // Only the selected plate can corroborate this; project defaults and
-      // the nozzle_flow alias must not supply missing physical selections.
+      // Orca 2.5 ConfigOptionVector::get_at repeats a singleton volume type.
+      // Require the sliced plate's complete physical selection to corroborate
+      // it; project defaults alone and the nozzle_flow alias cannot fill gaps.
       if(keys[0]==='nozzle_volume_type' && dualNozzle && nozzleDiameters.length===2 && entries.length===1) {
         const selected=(key:string)=>consistent(metadataValues(headers,[key]),value=>{
-          const selection=normalizedEntries(value);
-          return selection?.length===2?selection:undefined;
+          const values=normalizedEntries(value);return values?.length===2?values:undefined;
         },`selected ${key.replace(/_/g,' ')}`);
         const ids=selected('printer_extruder_id');
         const variants=selected('printer_extruder_variant');
@@ -348,9 +624,14 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
   const flowDeclarations=[nozzleMetadata(['nozzle_flow']),nozzleMetadata(['nozzle_volume_type'])].filter(value=>value!==undefined);
   const nozzleFlows=flowDeclarations.length?consistent(flowDeclarations,normalizedEntries,'nozzle flow'):undefined;
   const nozzleTypes=nozzleMetadata(['nozzle_type'],true);
-  const materials=consistent(metadataValues(metadata,['filament_type']),value=>{
-    const values=list(value);return values.length && values.every(v=>!!normalizeMaterial(v))?values.map(v=>normalizeMaterial(v)!):undefined;
-  },'filament material');
+  const materialValues = metadataValues(metadata, ['filament_type']);
+  const materialNames = (value: unknown) => {
+    const values = list(value);
+    return values.length && values.every(v => !!normalizeMaterial(v)) ? values.map(v => v.toUpperCase()) : undefined;
+  };
+  // Temperature limits use material families. AMS mapping uses the specific type Studio wrote.
+  const filamentTypes = model === 'h3c' ? consistent(materialValues, materialNames, 'filament material') : undefined;
+  const materials = consistent(materialValues, value => materialNames(value)?.map(v => normalizeMaterial(v)!), 'filament material');
   // GCode.cpp uses 1-based filament_map logical extruders and then indexes
   // physical_extruder_map to select the physical nozzle. Only this selected
   // plate's headers establish that binding; unsliced project defaults do not.
@@ -367,6 +648,19 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
   if(physicalExtruderMap && new Set(physicalExtruderMap).size!==physicalExtruderMap.length) fail('physical extruder map must be a complete permutation');
   const filamentMap=headerMap('filament_map',materials.length,1,nozzleDiameters.length);
   const filamentNozzleIndices=filamentMap && physicalExtruderMap ? filamentMap.map(logical=>physicalExtruderMap[logical-1]):undefined;
+  // Studio writes project defaults (including a 1-based map) separately from the selected
+  // plate's 0-based hotend groups. A group is not an AMS slot. Bind only the plate header.
+  let filamentNozzleGroups:number[]|undefined;
+  let filamentNozzles:FilamentNozzle[]|undefined;
+  let rackCorroborated:Set<number>|undefined;
+  if(model==='h3c') {
+    filamentNozzleGroups=headerMap('filament_nozzle_map',materials.length,0,8);
+    if(!filamentNozzleGroups || !filamentNozzleIndices || nozzleDiameters.length!==1 || nozzleFlows?.length!==1)
+      fail('H3C requires selected filament and hotend maps for a single extruder');
+    const corroborated=new Set<number>();
+    filamentNozzles=inspectRack(project,headers,filamentNozzleGroups!,nozzleDiameters[0],nozzleFlows![0],materials,plate,plateIndex,sliceInfoXml,corroborated);
+    if(corroborated.size) rackCorroborated=corroborated;
+  }
   const bedValues=metadataValues([...metadata,plate],['curr_bed_type','bed_type']);
   const bedType=bedValues.length?consistent(bedValues,normalizeBed,'bed type'):undefined;
   if(options.bedType && (!bedType || normalizeBed(options.bedType)!==bedType)) return fail('selected bed type cannot be verified or contradicts the sliced file; re-slice with the intended bed');
@@ -387,13 +681,31 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
   let startupM62010Pair:{nextIndex:number;position:number;F:number;H:number;T:number;P:number}|undefined;
   const startupM62010Models=STARTUP_M62010_MODELS;
   const isStartupM62010Args=(args:Map<string,number>):boolean=>{
-    if(args.size!==6 || [...args.keys()].some(key=>!'AFHTPS'.includes(key)) || args.get('S')!==1) return false;
+    const hasV=model==='h3c' && args.get('A')===1 && args.has('V');
+    if(args.size!==(hasV?7:6) || [...args.keys()].some(key=>!(hasV?'AFHTPSV':'AFHTPS').includes(key)) || args.get('S')!==1) return false;
     const feed=args.get('F')!,nozzle=args.get('H')!,flush=args.get('T')!,print=args.get('P')!;
+    const okVol=!hasV || (Number.isFinite(args.get('V')) && args.get('V')!>=0);
     return Number.isFinite(feed) && feed>0 && Number.isFinite(nozzle) && nozzleDiameters.some(d=>Math.abs(d-nozzle)<=1e-6) &&
-      Number.isFinite(flush) && flush>=0 && Number.isFinite(print) && print>=0;
+      Number.isFinite(flush) && flush>=0 && Number.isFinite(print) && print>=0 && okVol;
   };
-  // Bound the H2C vendor forms to its one explicit executable startup block.
-  const h2cStartup=(index:number)=>model==='h2c' && !depositionStarted && startupStarts.length===1 && startupEnds.length===1 && index>startupStarts[0] && index<startupEnds[0];
+  // Bound model-specific vendor forms to one explicit executable startup block.
+  const inStartup=(index:number)=>!depositionStarted && startupStarts.length===1 && startupEnds.length===1 && index>startupStarts[0] && index<startupEnds[0];
+  const h2cStartup=(index:number)=>model==='h2c' && inStartup(index);
+  let rackInitial:number|undefined;
+  const rackAutoFeed = new Set<number>();
+  const rackSelected = new Set<number>();
+  let rackChange: {position: number; selected: boolean} | undefined;
+  let rackFirstLayer:number[]|undefined;
+  const rackStartupTarget=(position:number,offset:number):number=>{
+    // Studio keeps each unused filament's own variant even on a uniform
+    // rack. M650.1 has already added the initial material to used. A later
+    // tool change still has to pass the final per-position flow check.
+    const selected = rackCorroborated ?? (!filamentNozzles && plate.filament_ids !== undefined ? used : undefined);
+    rackFirstLayer??=firstLayerTemperatures(project,headers,materials.length,model,selected);
+    const first=rackFirstLayer[position];
+    validateTemperature('nozzle',first,model,[materials[position]]);
+    return first-offset;
+  };
   const heat=(component:'nozzle'|'bed'|'chamber',value:number,position?:number,allMaterials=false,startupPurge=false)=>{
     const affected=allMaterials || position===undefined ? materials.map((_,index)=>index) : [requirePosition(position)];
     if(component==='nozzle' && startupPurge) validateStartupPurgeTemperature(value,model,affected.map(index=>materials[index]));
@@ -416,7 +728,7 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
       return undefined;
     }
     if(args.get('A')!==0 || !startupM62010Models.has(model) || depositionStarted || selectsAms || startupM62010Used ||
-       active!==undefined || pending!==undefined) return undefined;
+       active!==undefined || pending!==undefined || (model==='h3c' && !inStartup(index))) return undefined;
     startupM62010Used=true;
     if(!isStartupM62010Args(args)) return undefined;
     let a1Index:number|undefined;
@@ -462,6 +774,17 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
         if(!inM628 || nextArgsText) return undefined;
         inM628=false;continue;
       }
+      if(model==='h3c' && !inM628 && nextCode==='M650.11') {
+        if(/^E[01]$/.test(nextArgsText)) continue;
+        let nextArgs:Map<string,number>;
+        try {nextArgs=parameters(nextArgsText);} catch {return undefined;}
+        if(nextArgs.size===2 && nextArgs.has('A') && nextArgs.has('B')) continue;
+        return undefined;
+      }
+      if(model==='h3c' && !inM628 && nextCode==='M650.8') {
+        if(/^C[12]$/.test(nextArgsText)) continue;
+        return undefined;
+      }
       if(nextCode==='M620') {
         if(inM628) return undefined;
         let nextArgs:Map<string,number>;
@@ -475,6 +798,7 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
         }
         const pos=nextArgs.get('S')!;
         if([254,255,65279,65535].includes(pos) || !Number.isInteger(pos) || pos<0 || pos>=materials.length) return undefined;
+        if(model==='h3c' && rackInitial!==undefined && rackInitial!==pos) return undefined;
         if(setupFilaments.some(id=>id!==pos)) return undefined;
         startupM62010Pair={nextIndex:a1Index,position:pos,F:args.get('F')!,H:args.get('H')!,T:args.get('T')!,P:args.get('P')!};
         return pos;
@@ -501,11 +825,11 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
       line=line.replace(/^N\d+\s*/i,'').replace(/\*\d+\s*$/,'');
       if(/[{}\[\]#]/.test(line)) fail('unresolved dynamic command syntax');
       if(/^SYNC(?=$|\s)/i.test(line)) {
-        // Vendor SYNC T is a duration, not a heater target. X2D and P2S
+        // Vendor SYNC T is a duration, not a heater target. X2D, P2S and H3C
         // startup templates additionally emit R0; no other R form is supported.
         const args=parameters(line.slice(4));
         if(args.has('R')) {
-          if(!['x2d','p2s'].includes(model) || args.get('R')!==0) fail('unsupported SYNC reset parameters');
+          if(!(['x2d','p2s'].includes(model) || (model==='h3c' && inStartup(index))) || args.get('R')!==0) fail('unsupported SYNC reset parameters');
           args.delete('R');
         }
         if(args.size!==1 || !args.has('T') || !Number.isFinite(args.get('T')) || args.get('T')!<0) fail('unsupported SYNC duration parameters');
@@ -515,6 +839,55 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
       if(!command) fail(`unsupported G-code command syntax '${line.slice(0,100)}'`);
       const [base,subcode]=command![2].split('.');
       const code=command![1].toUpperCase()+String(Number(base))+(subcode===undefined?'':'.'+subcode);const argumentsText=line.slice(command![0].length).trim();commandCount++;
+      if(model==='h3c') {
+        // BBL H3C templates (Studio 2.9.2): M is a parameter in the brake and sensor
+        // self-tests. Never exempt either command wholesale from the second-command check.
+        if(code==='G34' && (argumentsText==='M4' || (inStartup(index) && argumentsText==='M6 F84000 D1'))) continue;
+        if(inStartup(index) && ((code==='M1015.5' && argumentsText==='M0.65') ||
+           (code==='M620.29' && argumentsText==='P') || (code==='M620.35' && /^S[01]$/.test(argumentsText)))) continue;
+        // Turn off the rack or the second heater in Studio's shutdown sequence.
+        // This does not authorize a positive T1 target on a single extruder.
+        if(code==='M104' && (argumentsText==='S0 G' || argumentsText==='S0 T1')) continue;
+        if(code==='M650.1') {
+          if(argumentsText==='P' || (inStartup(index) && argumentsText==='A7')) continue;
+          const args=parameters(argumentsText);
+          if(!inStartup(index) || args.size!==1 || !args.has('S')) fail('unsupported H3C initial nozzle selection');
+          const position=requirePosition(args.get('S')!);
+          if(rackInitial!==undefined && rackInitial!==position) fail('contradictory H3C initial nozzle selection');
+          rackInitial=position;
+          continue;
+        }
+        if(code==='M650.11') {
+          // Studio disables fin extrusion protection below 30 C. Otherwise
+          // A is the initial/incoming filament's threshold and B is 5 C lower.
+          if(/^E[01]$/.test(argumentsText)) continue;
+          const position=inStartup(index)?rackInitial:pending;
+          const args=parameters(argumentsText);
+          const thresholds=headerMap('fins_extrude_safe_temp',materials.length,0,350);
+          if(!thresholds || position===undefined || thresholds[position]<30 || args.size!==2 ||
+             args.get('A')!==thresholds[position] || args.get('B')!==thresholds[position]-5)
+            fail('unsupported H3C heatsink temperature thresholds');
+          validateTemperature('nozzle',args.get('A')!,model,[materials[position!]]);
+          continue;
+        }
+        if(code.startsWith('G37.')) {
+          if(inStartup(index) && ((['G37.3','G37.5','G37.6'].includes(code) && !argumentsText) ||
+             (code==='G37.2' && argumentsText==='R'))) continue;
+          fail('unsupported H3C probing command');
+        }
+        if(code==='G37') {
+          const args=parameters(argumentsText);
+          if(!inStartup(index) || rackInitial===undefined ||
+             [...args.keys()].some(k=>!'JOMTUHQ'.includes(k)) || (args.has('J') && args.get('J')!==1) ||
+             args.get('O')!==2 || args.get('M')!==2 || args.get('Q')!==1 ||
+             args.get('T')!==140 || args.get('U')!==140 || !args.has('H'))
+            fail('unsupported H3C startup probing parameters');
+          if(args.get('H')!==rackStartupTarget(rackInitial!,40)) fail('H3C probing heat contradicts first-layer temperature');
+          heat('nozzle',140,undefined,true);
+          heat('nozzle',args.get('H')!,rackInitial);
+          continue;
+        }
+      }
       if(code==='M9711') {
         // Official X2D, H2D and H2C time-lapse capture (Bambu Studio and OrcaSlicer
         // templates), emitted on every layer: M is the time-lapse mode and E the
@@ -540,19 +913,55 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
       const mask = argumentsText.trim();
       // A whole base64 value (length a multiple of 4) that doesn't itself start like a command (M104S300, G28, T1).
       const objectMask = code==='M624' && /^[A-Za-z0-9+/]+={0,2}$/.test(mask) && mask.length % 4 === 0 && !/^[GMT]\d/i.test(mask);
-      if(!objectMask && !['M117','M118','M1002','M1006','M900','M970','M983.1','G383'].includes(code) && /[GM]\s*\d/i.test(argumentsText)) fail('multiple commands on one line are unsupported');
+      if(!objectMask && !MULTI_CMD_EXEMPT.has(code) && /[GM]\s*\d/i.test(argumentsText)) fail('multiple commands on one line are unsupported');
       // Coordinated extrusion closes the startup-only allowance even when the
       // source omits layer comments. Retraction also closes it conservatively.
-      if(['G0','G1','G2','G3'].includes(code) && /E/i.test(argumentsText) && /[XY]/i.test(argumentsText)) closeStartupWindow();
+      if(MOVE_CODES.has(code) && /E/i.test(argumentsText) && /[XY]/i.test(argumentsText)) closeStartupWindow();
       if(/^M(?:3|4|452)(?:\.|$)/.test(code)) fail(`laser/cutter command ${code} is unsupported by the FFF print path`);
       if(/^T\d+$/.test(code)) {
         const position=Number(code.slice(1));
-        if([254,255,1000,1001,1100,65279,65535].includes(position)) {active=undefined;}
+        if(rackChange) {
+          if(position===rackChange.position && !argumentsText && !rackSelected.has(position)) rackChange.selected=true;
+          else rackChange=undefined;
+        }
+        // An inlet must be ready on its first use. A later well-formed change
+        // cannot establish that an earlier bare or interrupted T was fed.
+        if(model==='h3c') rackSelected.add(position);
+        if(NON_FILAMENT_TOOLS.has(position)) {active=undefined;}
         else {validateTemperature('nozzle',nozzleTarget,model,[materials[requirePosition(position)]]);selectsAms=true;active=position;}
         continue;
       }
-      if(['M104','M109','M140','M190','M141','M191'].includes(code)) {
-        const args=parameters(argumentsText,code==='M104'?(dualNozzle?'AMCW':'AMW'):'A');
+      if(HEATER_CODES.has(code)) {
+        const args=parameters(argumentsText,code==='M104'?(dualNozzle || model==='h3c'?'AMCW':'AMW'):'A');
+        if(model==='h3c' && code==='M104' && (args.has('I') || args.has('L'))) {
+          // Studio addresses the logical filament with I. The N0 W/C flags
+          // mark preparation of that filament, not a change of active filament.
+          const position=args.has('I')?requirePosition(args.get('I')!):rackInitial;
+          const target=args.get('S');
+          if(position===undefined || target===undefined) fail('missing H3C preheat filament or target');
+          if(args.has('W') || args.has('C')) {
+            if(args.size!==4 || !args.has('I') || args.get('N')!==0 || !/N0(?=$|\s|[A-Z])/i.test(argumentsText) || !Number.isNaN(args.get('W') ?? args.get('C')))
+              fail('unsupported H3C hotend pre-heating or pre-cooling parameters');
+          } else {
+            const all=args.size===3 && Number.isNaN(args.get('A')) && args.get('L')===2;
+            if(!inStartup(index) || position!==rackInitial || !(all || (args.size===2 && args.has('I'))))
+              fail('unsupported H3C startup preheat parameters');
+            if(target!==rackStartupTarget(position!,80)) fail('H3C preheat contradicts first-layer temperature');
+          }
+          heat('nozzle',target!,position,args.has('A'));
+          continue;
+        }
+        if(model==='h3c' && code==='M109' && args.has('I')) {
+          // Studio 2.9.2's WipeTower.cpp waits for the prime-tower interface
+          // temperature with `M109 I<filament> S<target> N0` when neighbouring
+          // layers differ in material. I is the filament already being printed,
+          // never a heater, so it must be the selected one.
+          const position=requirePosition(args.get('I')!);
+          if(args.size!==3 || !args.has('S') || args.get('N')!==0 || !/N0(?=$|\s|[A-Z])/i.test(argumentsText) || position!==active)
+            fail('unsupported H3C prime-tower wait parameters');
+          heat('nozzle',args.get('S')!,position);
+          continue;
+        }
         // Studio 2.9's GCodeWriter marks layer-temperature changes with bare M.
         // Accept only its exact S-target / optional T form; targets and tool
         // selectors still pass through the independent thermal checks below.
@@ -564,10 +973,11 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
         // pre-cooling line with a bare W (heating) or C (cooling) marker:
         // `M104 T<heater> S<target> N0 W|C`. Studio 2.9.2 also emits the exact W
         // form for single-nozzle prime-tower reheats ("Wipe tower reheat before
-        // wipe"). Accept only that exact form; T and the S target still pass
-        // through the independent thermal checks below, and single-nozzle models
-        // never accept C.
-        const markers=code==='M104' ? (dualNozzle ? ['C','W'] : ['W']).filter(key=>args.has(key)) : [];
+        // wipe"). The marker is never a heat target. Accept only that exact form;
+        // T and the S target still pass through the independent thermal checks
+        // below, single-nozzle models never accept the C form, and H3C keeps only
+        // its `I<filament>` preparation syntax above.
+        const markers=code==='M104' && model!=='h3c' ? (dualNozzle ? ['C','W'] : ['W']).filter(key=>args.has(key)) : [];
         if(markers.length) {
           if(markers.length!==1 || !Number.isNaN(args.get(markers[0])!) || args.size!==4 || args.get('N')!==0 || !/N0(?=$|\s|[A-Z])/i.test(argumentsText) || !args.has('T') || !args.has('S') || !args.has('N')) fail('unsupported M104 pre-heating or pre-cooling parameters');
           args.delete(markers[0]);
@@ -581,7 +991,7 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
           // first-layer targets. Check every base and derived target, never use
           // editable maxima or an unchecked offset as thermal evidence.
           if(code!=='M104' || !h2cStartup(index) || args.size!==2 || args.get('O')!==-80 || !Number.isNaN(args.get('A')!)) fail('unsupported H2C startup offset parameters');
-          const targets=firstLayerTemperatures(project,headers,materials.length);
+          const targets=firstLayerTemperatures(project,headers,materials.length,model,rackCorroborated);
           for(let position=0;position<targets.length;position++) {
             validateTemperature('nozzle',targets[position],model,[materials[position]]);
             const preheat=Math.max(0,targets[position]-80);
@@ -592,6 +1002,9 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
           continue;
         }
         if(args.has('D')) {
+          if(model==='h3c' && code==='M190' && inStartup(index) && args.size===1) {
+            heat('bed',args.get('D')!,undefined,true);continue;
+          }
           if(!['M140','M190'].includes(code) || !h2cStartup(index) || args.size!==1) fail('unsupported H2C startup bed parameters');
           heat('bed',args.get('D')!,undefined,true);continue;
         }
@@ -615,6 +1028,19 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
         for(const key of ['S','R']) if(args.has(key)) heat(component,args.get(key)!,position,args.has('T') || args.has('N') || args.has('A'),commonFlush);
       } else if(code==='M620' || code==='M621') {
         const args=parameters(argumentsText,model==='x2d'?'MAB':model==='h2c'?'MAN':'MA');
+        // A bare T command alone is not evidence that an empty inlet can be fed.
+        // Studio brackets each Tn with M620 SnA / M621 SnA. The first selection
+        // must agree with M650.1 inside the selected plate's executable startup.
+        if(model==='h3c' && plateInternalPath) {
+          const position=args.get('S');
+          const mapped=position!==undefined && args.size===2 && Number.isNaN(args.get('A')) &&
+            (rackAutoFeed.size>0 || (rackInitial===position && inStartup(index)));
+          if(code==='M621' && mapped && rackChange?.selected && rackChange.position===position) {
+            rackAutoFeed.add(position);
+          }
+          if(code==='M621' && position!==undefined) rackSelected.add(position);
+          rackChange=code==='M620' && mapped ? {position,selected:false} : undefined;
+        }
         if(args.has('N') && (code!=='M620' || !h2cStartup(index) || args.size!==1 || !Number.isNaN(args.get('N')!))) fail('unsupported H2C startup hotend-remap flag');
         // X2D templates use B as a bare material-switch flag, never a target.
         if(args.has('B') && (model!=='x2d' || !Number.isNaN(args.get('B')!))) fail('unsupported material-switch B flag');
@@ -636,6 +1062,13 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
         // immediately before M620.11 setup and M620 S<id>A. Bind only that exact one-shot startup pair to that filament.
         const startup=code==='M620.10' && pending===undefined && active===undefined ? startupM62010Position(index,args) : undefined;
         const position=code==='M620.10' && args.get('A')===1 ? pending ?? active ?? startup : code==='M620.10' && args.get('A')===0 ? active ?? startup : undefined;
+        if (filamentNozzles && code === 'M620.10' && args.has('A') && !args.has('H'))
+          fail('missing H3C flush diameter');
+        if(model==='h3c' && args.has('H')) {
+          const selected = position ?? (inStartup(index) ? rackInitial : undefined);
+          const diameter = filamentNozzles ? (selected === undefined ? undefined : filamentNozzles[selected]?.diameter) : nozzleDiameters[0];
+          if (!diameter || args.get('H') !== diameter) fail('H3C flush diameter contradicts selected nozzle');
+        }
         // Setup commands are thermal-affecting too. Startup placement or a P
         // target cannot establish a bounded purge, so no elevated PLA allowance.
         for(const key of code==='M620.10'?['T','P']:['T']) if(args.has(key)) heat('nozzle',args.get(key)!,position);
@@ -706,14 +1139,14 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
           if(args.get('T')!>1) fail('unsupported M620.17 nozzle/material temperature mapping');
           heat('nozzle',args.get('S')!,undefined,true);
         } else heat('nozzle',args.get('S')!,requirePosition(args.get('L')!));
-      } else if((/^M620\./.test(code) && !['M620.3','M620.6','M620.11'].includes(code)) || /^M621\./.test(code)) {
+      } else if((/^M620\./.test(code) && !M620_ALLOWED_SUBCODES.has(code)) || /^M621\./.test(code)) {
         fail(`unsupported thermal-affecting filament command ${code}`);
       } else if(code==='M145') {
         // Airduct mode switch (P0 cooling, P1 heating) in the official H2-series,
         // X2D and P2S start/end G-code; it sets no heater target. Other forms and
         // models without a switchable airduct stay rejected.
         const args=parameters(argumentsText);
-        if(args.size!==1 || !args.has('P') || ![0,1].includes(args.get('P')!) || !['h2d','h2dpro','h2c','h2s','x2d','p2s'].includes(model)) fail('unsupported thermal-affecting M145 parameters');
+        if(args.size!==1 || !args.has('P') || ![0,1].includes(args.get('P')!) || !['h2d','h2dpro','h2c','h3c','h2s','x2d','p2s'].includes(model)) fail('unsupported thermal-affecting M145 parameters');
       } else if(code==='M142') {
         // Bambu chamber fan regulation thresholds, not an active heater command.
         const args=parameters(argumentsText);for(const key of ['S','R']) if(args.has(key) && (!Number.isFinite(args.get(key)) || args.get(key)!<0 || args.get(key)!>65)) fail('unsupported chamber fan temperature threshold');
@@ -724,6 +1157,40 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
   }
   if(!commandCount) return fail('selected G-code contains no printable commands');
   if(!used.size) materials.forEach((_,index)=>used.add(index));
-  const manufacturing_report = analyzeSlicedGcode(source, { plateIndex, artifactSha256: sha256, projectSettings: project, sliceInfoXml });
-  return {model,nozzleDiameters,materials,usedFilamentPositions:[...used].sort((a,b)=>a-b),plateInternalPath,sha256,maxNozzleTemperature,maxBedTemperature,maxChamberTemperature,bedType,selectsAms,nozzleTypes,nozzleFlows,filamentNozzleIndices,...(Array.isArray(project.filament_type)?{projectFilaments:projectFilaments(project)}:{}),manufacturing_report};
+  if(model==='h3c') {
+    if(rackCorroborated && [...used].some(idx => !rackCorroborated!.has(idx)))
+      fail('H3C slice_info.config missing corroborated hotend binding for a used filament');
+    // Compare the selected rows with the actual nozzle flow even when the project
+    // has no temperature table. Unused project variants may have other flows.
+    const volumes=headerMap('filament_volume_map',materials.length,0,5);
+    const variants=consistent(metadataValues(headers,['filament_extruder_variant']),value=>{
+      const entries=list(value);return entries.length===materials.length?entries:undefined;
+    },'H3C filament flow variants');
+    // Old 1.75 mm files may omit strand diameter. A TPU285 group needs positive
+    // evidence in the selected plate, and a project table can never contradict it.
+    const diameterRows=metadataValues(metadata,['filament_diameter']);
+    const strandSizes=diameterRows.length ? consistent(diameterRows,value=>{
+      const sizes=list(value).map(filamentDiameter);
+      return sizes.length===materials.length && sizes.every((d):d is number=>d!==undefined) ? sizes : undefined;
+    },'H3C filament diameter') : undefined;
+    const hasSelectedSizes=metadataValues(headers,['filament_diameter']).length>0;
+    for(const index of rackCorroborated ? used : (filamentNozzles ? filamentNozzles.keys() : used)) {
+      const flow=volumes && filamentFlows[volumes[index]];
+      if(!flow || variants[index]!==`Direct Drive ${flow}` || flow.toLowerCase().replace(/ /g,'_')!==(filamentNozzles?.[index].flow ?? nozzleFlows![0]))
+        fail('H3C selected filament flow contradicts the nozzle flow');
+      if(flow==='TPU285' && (!hasSelectedSizes || materials[index]!=='TPU'))
+        fail('H3C TPU285 hotend needs a declared 2.85 mm TPU filament');
+      if(strandSizes && is285Filament(strandSizes[index])!==(flow==='TPU285'))
+        fail('H3C filament diameter contradicts its hotend. Only the TPU285 hotend uses 2.85 mm filament');
+    }
+  }
+  const insert_plan=await readAssembly(bytes,plateIndex+1,options.insertMaps);
+  const manufacturing_report = report ? analyzeSlicedGcode(source, { regionalSectionSettings, plateIndex, artifactSha256: sha256, projectSettings: project, sliceInfoXml }) : undefined;
+  return {model,nozzleDiameters,materials,usedFilamentPositions:[...used].sort((a,b)=>a-b),plateInternalPath,sha256,maxNozzleTemperature,maxBedTemperature,maxChamberTemperature,bedType,selectsAms,nozzleTypes,nozzleFlows,filamentNozzleIndices,
+    ...(filamentTypes ? {filamentTypes} : {}),
+    ...(filamentNozzleGroups?{filamentNozzleGroups}:{}),
+    ...(filamentNozzles?{filamentNozzles}:{}),
+    ...(rackAutoFeed.size?{rackAutoFeedPositions:[...rackAutoFeed]}:{}),
+    ...(Array.isArray(project.filament_type)?{projectFilaments:projectFilaments(project)}:{}),
+    ...(insert_plan?{insert_plan}:{}),manufacturing_report};
 }

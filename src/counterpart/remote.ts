@@ -49,6 +49,7 @@ export const REMOTE_SCOPES: Readonly<Record<string, RemoteScope>> = {
   check_fulu_orca_setup: "read",
   cad_status: "read",
   cad_examples: "read",
+  cad_materials: "read",
   design_guidance: "read",
   cad_setup: "read",
   cad_run: "design",

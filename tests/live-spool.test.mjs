@@ -59,3 +59,20 @@ test("a missing, duplicate, vacant or still-reading tray cannot show a previous 
   }
   assert.deepEqual(activeSpool({ams:{tray_now:"254"},vt_tray:{tray_type:"",tray_color:"FFFFFF00"}},"p1s"),{slot:"ext"});
 });
+
+test("a stable tagged product is independent of palette labels, the previous RFID during a change is not used", async () => {
+  const {spoolIdentity, taggedProfile, NO_COLOUR_NAMES} = await import("../dist/counterpart/spool-identity.js");
+  const {cadMaterials} = await import("../dist/cad/materials.js");
+  for (const swatch of [{tray_color:"FF0011FF"}, {cols:["F9C1BD80","002211FF"]}, {tray_color:undefined}]) {
+    const {ams} = raw({...swatch, tray_info_idx:"GFA01", tray_type:"PLA", tray_sub_brands:undefined});
+    const tray=ams.ams[0].tray.find(item=>item.id==="6");
+    const o={ams,unit:32,local:6,slot:34};
+    assert.equal(spoolIdentity(tray,o,NO_COLOUR_NAMES),undefined);
+    assert.equal(taggedProfile(tray,o),"rfid");
+    assert.equal(taggedProfile(tray,{...o,ams:{...ams,tray_reading_bits:"1ff0000000"}}),undefined);
+    assert.equal(taggedProfile(tray,{...o,ams:{...ams,tray_exist_bits:"0"}}),undefined);
+    for(const tag_uid of ["","0000000000000000","FFFFFFFFFFFFFFFF","112"])assert.equal(taggedProfile({...tray,tag_uid},o),undefined);
+    const result=await cadMaterials({inventory:{loaded:[{material:"PLA",filamentId:tray.tray_info_idx,profileSource:taggedProfile(tray,o)}]}});
+    assert.match(JSON.stringify(result),/Bambu PLA Matte/);
+  }
+});
