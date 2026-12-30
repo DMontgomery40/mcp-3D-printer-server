@@ -454,6 +454,13 @@ test('hardening: distinct TPU hardnesses, filled vs unfilled, support, Tier 3 sp
   <build><item objectid="1"/><item objectid="2"/><item objectid="3"/></build>
 </model>`,
     );
+    const meshStub = (id) => `<?xml version="1.0" encoding="UTF-8"?>
+<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources><object id="${id}" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object></resources>
+</model>`;
+    studioZip.file('3D/Objects/o1.model', meshStub('101'));
+    studioZip.file('3D/Objects/o2.model', meshStub('102'));
+    studioZip.file('3D/Objects/o3.model', meshStub('103'));
     studioZip.file(
       'Metadata/project_settings.config',
       JSON.stringify({
@@ -543,6 +550,9 @@ test('hardening: distinct TPU hardnesses, filled vs unfilled, support, Tier 3 sp
   <build><item objectid="4"/></build>
 </model>`,
     );
+    partialZip.file('3D/Objects/o3.model', meshStub('3'));
+    partialZip.file('3D/Objects/o7.model', meshStub('7'));
+    partialZip.file('3D/Objects/o8.model', meshStub('8'));
     partialZip.file(
       'Metadata/project_settings.config',
       JSON.stringify({
@@ -777,6 +787,7 @@ test('hardening: distinct TPU hardnesses, filled vs unfilled, support, Tier 3 sp
   <build><item objectid="1"/></build>
 </model>`,
     );
+    bigSettingsZip.file('3D/Objects/o1.model', meshStub('101'));
     const bigCfg = JSON.stringify({
       filament_settings_id: ['Bambu PLA Basic @BBL H3C', 'Bambu Support For PLA @BBL H3C', 'Bambu TPU 85A @BBL H3C'],
       filament_type: ['PLA', 'Support For PLA', 'TPU'],
@@ -985,6 +996,216 @@ test('hardening: distinct TPU hardnesses, filled vs unfilled, support, Tier 3 sp
     assert.deepEqual(cpListed.plates[1].filaments.map((f) => f.index), [3]);
     const cpExport = await partMeshes({ three_mf_path: crossPlateInst, out_dir: outDir });
     assert.deepEqual(cpExport.parts.map((p) => p.id), ['1/1', '3/2']);
+
+    // 20. XML plate ordering (2, 1, 3) with ambiguous unspecified TPU on plates 1 and 2, explicit copy 2 on plate 3,
+    // copy 0 disabled and copy 1 printable: both listing and guard must agree ([1, 3] on plates 1 and 2, [3] on plate 3)
+    // and reject missing TPU / single PLA / all-PLA on plate 2 while keeping disjoint build_items.
+    const unorderedPlates = path.join(root, 'unordered-plates-2-1-3.3mf');
+    const unorderedZip = new JSZip();
+    unorderedZip.file(
+      '3D/3dmodel.model',
+      `<?xml version="1.0" encoding="UTF-8"?>
+<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <metadata name="BambuStudio:3mfVersion">1</metadata>
+  <resources>
+    <object id="1" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object>
+    <object id="2" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object>
+  </resources>
+  <build>
+    <item objectid="1" printable="1"/>
+    <item objectid="1" printable="1"/>
+    <item objectid="2" printable="0"/>
+    <item objectid="2" printable="1"/>
+    <item objectid="2" printable="1"/>
+  </build>
+</model>`,
+    );
+    unorderedZip.file(
+      'Metadata/project_settings.config',
+      JSON.stringify({
+        filament_settings_id: ['Bambu PLA Basic @BBL H3C', 'Bambu PETG Translucent @BBL H3C', 'Bambu TPU 85A @BBL H3C'],
+        filament_type: ['PLA', 'PETG', 'TPU'],
+        filament_ids: ['GFA00', 'GFG01', 'GFU04'],
+      }),
+    );
+    unorderedZip.file(
+      'Metadata/model_settings.config',
+      `<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <object id="1"><metadata key="extruder" value="1"/></object>
+  <object id="2"><metadata key="extruder" value="3"/></object>
+  <plate>
+    <metadata key="plater_id" value="2"/>
+    <model_instance><metadata key="object_id" value="1"/><metadata key="instance_id" value="1"/></model_instance>
+    <model_instance><metadata key="object_id" value="2"/></model_instance>
+  </plate>
+  <plate>
+    <metadata key="plater_id" value="1"/>
+    <model_instance><metadata key="object_id" value="1"/><metadata key="instance_id" value="0"/></model_instance>
+    <model_instance><metadata key="object_id" value="2"/></model_instance>
+  </plate>
+  <plate>
+    <metadata key="plater_id" value="3"/>
+    <model_instance><metadata key="object_id" value="2"/><metadata key="instance_id" value="2"/></model_instance>
+  </plate>
+</config>`,
+    );
+    await fs.writeFile(unorderedPlates, await unorderedZip.generateAsync({ type: 'nodebuffer' }));
+    const uListed = await listModelPlates(unorderedPlates);
+    assert.deepEqual(uListed.plates.map((p) => p.filaments.map((f) => f.index)), [[1, 3], [1, 3], [3]]);
+    assert.deepEqual(uListed.plates.map((p) => p.build_items), [[0, 2], [1, 3], [4]]);
+    for (const [pNum, expected] of [[1, [1, 3]], [2, [1, 3]], [3, [3]]]) {
+      const infoP = await inspectProjectFilaments(unorderedPlates, pNum);
+      assert.deepEqual([...(infoP?.usedSlots ?? [])].sort((a, b) => a - b), expected);
+    }
+    const uPlate2Info = await inspectProjectFilaments(unorderedPlates, 2);
+    assert.throws(
+      () => resolveProjectFilamentPaths({
+        info: uPlate2Info,
+        filamentPaths: [plaOnly['Bambu PLA Basic @BBL H3C.json']],
+        explicitFilaments: false,
+        printerPreset: 'Bambu Lab H3C 0.4 nozzle',
+        systemDirs: [plaOnlyDir],
+        userDirs: [],
+      }),
+      /slot 3|TPU/i,
+    );
+    assert.throws(
+      () => resolveProjectFilamentPaths({
+        info: uPlate2Info,
+        filamentPaths: [plaOnly['Bambu PLA Basic @BBL H3C.json']],
+        explicitFilaments: true,
+        printerPreset: 'Bambu Lab H3C 0.4 nozzle',
+        systemDirs: [sysDir],
+        userDirs: [userDir],
+      }),
+      /expects 3 filament profiles|heterogeneous|distinct materials/i,
+    );
+    await assert.rejects(
+      () => assertSlicedMaterialsMatchProject(unorderedPlates, allPlaOut, 2, false),
+      /slot 3.*TPU/i,
+    );
+
+    // 21. Missing, empty, and wrong-object-ID nested sub-models fail closed (incomplete, all declared slots, reject all-PLA).
+    for (const defect of ['missing', 'empty', 'wrong_id']) {
+      const badNestedPath = path.join(root, `bad-nested-${defect}.3mf`);
+      const badNestedZip = new JSZip();
+      badNestedZip.file(
+        '3D/3dmodel.model',
+        `<?xml version="1.0" encoding="UTF-8"?>
+<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06">
+  <metadata name="BambuStudio:3mfVersion">1</metadata>
+  <resources>
+    <object id="4" type="model"><components>
+      <component p:path="/3D/Objects/body.model" objectid="10"/>
+      <component p:path="/3D/Objects/asm.model" objectid="11"/>
+    </components></object>
+  </resources>
+  <build><item objectid="4"/></build>
+</model>`,
+      );
+      badNestedZip.file('3D/Objects/body.model', meshStub('10'));
+      badNestedZip.file(
+        '3D/Objects/asm.model',
+        `<?xml version="1.0" encoding="UTF-8"?>
+<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06">
+  <resources><object id="11" type="model"><components><component p:path="/3D/Objects/leaf.model" objectid="20"/></components></object></resources>
+</model>`,
+      );
+      if (defect === 'empty') {
+        badNestedZip.file('3D/Objects/leaf.model', '<?xml version="1.0" encoding="UTF-8"?><model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources/></model>');
+      } else if (defect === 'wrong_id') {
+        badNestedZip.file('3D/Objects/leaf.model', meshStub('999'));
+      }
+      badNestedZip.file(
+        'Metadata/project_settings.config',
+        JSON.stringify({
+          filament_settings_id: ['Bambu PLA Basic @BBL H3C', 'Bambu PETG Translucent @BBL H3C', 'Bambu TPU 85A @BBL H3C'],
+          filament_type: ['PLA', 'PETG', 'TPU'],
+          filament_ids: ['GFA00', 'GFG01', 'GFU04'],
+        }),
+      );
+      badNestedZip.file(
+        'Metadata/model_settings.config',
+        `<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <object id="4"><metadata key="extruder" value="1"/></object>
+  <plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="4"/></model_instance></plate>
+</config>`,
+      );
+      await fs.writeFile(badNestedPath, await badNestedZip.generateAsync({ type: 'nodebuffer' }));
+      const badListed = await listModelPlates(badNestedPath);
+      assert.equal(badListed.plates[0].filaments_complete, false, `${defect}: expected incomplete`);
+      assert.deepEqual(badListed.plates[0].filaments.map((f) => f.index), [1, 2, 3], `${defect}: expected all declared slots`);
+      await assert.rejects(
+        () => assertSlicedMaterialsMatchProject(badNestedPath, allPlaOut, 1, false),
+        /slot 3.*TPU/i,
+      );
+    }
+
+    // 22. Shared declared-slot count includes filament_settings_id and singular filament_id even when filament_type has 1 entry.
+    for (const cyclic of [false, true]) {
+      const sparseDeclPath = path.join(root, `sparse-decl-${cyclic ? 'cycle' : 'painted'}.3mf`);
+      const sparseZip = new JSZip();
+      if (cyclic) {
+        sparseZip.file(
+          '3D/3dmodel.model',
+          `<?xml version="1.0" encoding="UTF-8"?>
+<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <metadata name="BambuStudio:3mfVersion">1</metadata>
+  <resources>
+    <object id="10" type="model"><components><component objectid="11"/></components></object>
+    <object id="11" type="model"><components><component objectid="10"/></components></object>
+    <object id="4" type="model"><components><component objectid="10"/></components></object>
+  </resources>
+  <build><item objectid="4"/></build>
+</model>`,
+        );
+      } else {
+        sparseZip.file(
+          '3D/3dmodel.model',
+          `<?xml version="1.0" encoding="UTF-8"?>
+<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <metadata name="BambuStudio:3mfVersion">1</metadata>
+  <resources>
+    <object id="10" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object>
+    <object id="20" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2" paint_color="0C"/></triangles></mesh></object>
+    <object id="11" type="model"><components><component objectid="20"/></components></object>
+    <object id="4" type="model"><components><component objectid="10"/><component objectid="11"/></components></object>
+  </resources>
+  <build><item objectid="4"/></build>
+</model>`,
+        );
+      }
+      sparseZip.file(
+        'Metadata/project_settings.config',
+        JSON.stringify({
+          filament_settings_id: ['Bambu PLA Basic @BBL H3C', 'Bambu PETG Translucent @BBL H3C', 'Bambu TPU 85A @BBL H3C'],
+          filament_type: ['PLA'],
+          filament_id: ['GFA00', 'GFG01', 'GFU04'],
+        }),
+      );
+      sparseZip.file(
+        'Metadata/model_settings.config',
+        `<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <object id="4"><metadata key="extruder" value="1"/></object>
+  <plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="4"/></model_instance></plate>
+</config>`,
+      );
+      await fs.writeFile(sparseDeclPath, await sparseZip.generateAsync({ type: 'nodebuffer' }));
+      const spListed = await listModelPlates(sparseDeclPath);
+      const spInfo = await inspectProjectFilaments(sparseDeclPath, 1);
+      if (cyclic) {
+        assert.equal(spListed.plates[0].filaments_complete, false);
+        assert.deepEqual(spListed.plates[0].filaments.map((f) => f.index), [1, 2, 3]);
+        assert.deepEqual([...(spInfo?.usedSlots ?? [])].sort((a, b) => a - b), [1, 2, 3]);
+      } else {
+        assert.equal(spListed.plates[0].filaments_complete, true);
+        assert.deepEqual(spListed.plates[0].filaments.map((f) => f.index), [1, 3]);
+        assert.deepEqual([...(spInfo?.usedSlots ?? [])].sort((a, b) => a - b), [1, 3]);
+      }
+    }
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

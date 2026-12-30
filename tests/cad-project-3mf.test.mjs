@@ -747,3 +747,5 @@ inspection("defect_still_fails", "a colour part with a hole still fails inspecti
 inspection("negative_volume_refused", "an imported project with a negative volume refuses inspection instead of reporting an uncut body");
 
 inspection("nested_assembly_refused", "an imported nested assembly refuses inspection instead of disappearing during an unrelated edit");
+
+inspection("replace_inch_unit", "replacing a part from a non-millimeter sub-model restores its native unit scale in the exported STL");
