@@ -218,7 +218,7 @@ def _best_bridge_scanlines(comp_polys, below_a, below_b, touch_tol=0.60):
     if not len(comp_a):
         return {"angle_deg": 0.0, "anchored_fraction": 0.0, "max_span_mm": 0.0, "p90_span_mm": 0.0}
 
-    best = None
+    found = []
     for deg in range(0, 180, 15):
         rad = math.radians(deg)
         c, s = math.cos(rad), math.sin(rad)
@@ -270,17 +270,16 @@ def _best_bridge_scanlines(comp_polys, below_a, below_b, touch_tol=0.60):
         max_span = float(np.max(bridge_spans)) if len(bridge_spans) else float(np.max(spans))
         p90_span = float(np.percentile(bridge_spans, 90)) if len(bridge_spans) else float(np.percentile(spans, 90))
 
-        # Prefer genuine opposed bridge coverage first, then shorter max span.
-        score = (anchored_frac, -max_span)
-        if best is None or score > best[0]:
-            best = (score, {
-                "angle_deg": float(deg),
-                "anchored_fraction": anchored_frac,
-                "max_span_mm": max_span,
-                "p90_span_mm": p90_span,
-            })
+        found.append({"angle_deg": float(deg), "anchored_fraction": anchored_frac, "max_span_mm": max_span, "p90_span_mm": p90_span})
 
-    return best[1] if best is not None else {"angle_deg": 0.0, "anchored_fraction": 0.0, "max_span_mm": 0.0, "p90_span_mm": 0.0}
+    if found:
+        # A slicer lays bridges the short way across. The midpoint test drops chords beside a side wall, so a square
+        # room scores best on its diagonal. Among directions that do bridge it, take the shortest span.
+        most = max(row["anchored_fraction"] for row in found)
+        across = [row for row in found if row["anchored_fraction"] >= max(0.35, 0.5 * most)]
+        best = min(across, key=lambda row: row["max_span_mm"]) if across else max(found, key=lambda row: (row["anchored_fraction"], -row["max_span_mm"]))
+        return {**best, "anchored_fraction": most}
+    return {"angle_deg": 0.0, "anchored_fraction": 0.0, "max_span_mm": 0.0, "p90_span_mm": 0.0}
 
 
 def _elevated_start(z_c, comp_bounds, assembly):
@@ -305,7 +304,29 @@ def _elevated_start(z_c, comp_bounds, assembly):
     return matches[0] if len(matches) == 1 else None
 
 
+def _shallow_slopes(m, chosen):
+    """The chosen faces in groups that share an edge."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    faces = np.flatnonzero(chosen)
+    if not len(faces):
+        return []
+    edges = np.sort(np.asarray(m.faces)[faces][:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2), axis=1)
+    _, edge = np.unique(edges, axis=0, return_inverse=True)
+    of = np.repeat(np.arange(len(faces)), 3)
+    joined = coo_matrix((np.ones(len(of)), (of, edge.ravel()))).tocsr()
+    count, group = connected_components(joined @ joined.T, directed=False)
+    order = np.argsort(group, kind="stable")
+    return np.split(faces[order], np.flatnonzero(np.diff(group[order])) + 1) if count else []
+
+
+def _shadow(triangles):
+    """What downward faces cover of the plate, seen from below."""
+    return mf.CrossSection([t for t in triangles[:, ::-1, :2]], mf.FillRule.NonZero)
+
+
 MIN_AREA_MM2 = 25.0
+SLOPE_NZ = -0.98   # within about 11 degrees of flat, where a 0.2 mm layer steps out more than 1 mm, over two beads
 MIN_PROJECTION_MM = 2.5
 
 
@@ -347,15 +368,12 @@ def check_manufacturability(mm, m, material=None, allowable_step_mm=0.35, assemb
 
     down_z = tri_z_mean[down]
     down_a = areas[down]
-    down_nz = normals[down, 2]
     order = np.argsort(down_z)
-    down_z, down_a, down_nz = down_z[order], down_a[order], down_nz[order]
+    down_z, down_a = down_z[order], down_a[order]
 
-    # Cluster truly coplanar mesh faces (within 0.02 mm) for sharp ceilings, AND catch shallow
-    # continuous downward ramps (normal_z <= -0.94, >70 deg overhang) binned at a real 0.20 mm layer step.
+    # Cluster truly coplanar mesh faces (within 0.02 mm) for sharp ceilings.
     candidate_clusters = []  # (total_area, z_below, z_above, z_rep)
     cur_z_sum, cur_a_sum, cur_z_ref = 0.0, 0.0, float(down_z[0])
-    coplanar_zs = []
     for z_val, a_val in zip(down_z, down_a):
         if z_val - cur_z_ref <= 0.02:
             cur_z_sum += float(z_val) * float(a_val)
@@ -364,38 +382,22 @@ def check_manufacturability(mm, m, material=None, allowable_step_mm=0.35, assemb
             if cur_a_sum >= MIN_AREA_MM2:
                 zc = cur_z_sum / cur_a_sum
                 candidate_clusters.append((cur_a_sum, zc - 0.04, zc + 0.04, zc))
-                coplanar_zs.append(zc)
             cur_z_ref = float(z_val)
             cur_z_sum = float(z_val) * float(a_val)
             cur_a_sum = float(a_val)
     if cur_a_sum >= MIN_AREA_MM2:
         zc = cur_z_sum / cur_a_sum
         candidate_clusters.append((cur_a_sum, zc - 0.04, zc + 0.04, zc))
-        coplanar_zs.append(zc)
 
-    # Layer-step (0.20 mm) screen for shallow continuous downward slopes (>70 deg overhang) that span
-    # multiple 0.02 mm bins without forming a single coplanar cluster.
-    shallow = down_nz <= -0.94
-    if np.any(shallow):
-        sz, sa = down_z[shallow], down_a[shallow]
-        b_start = float(sz[0])
-        b_a, b_z_sum, b_max = 0.0, 0.0, b_start
-        for z_val, a_val in zip(sz, sa):
-            if z_val - b_start <= 0.20:
-                b_a += float(a_val)
-                b_z_sum += float(z_val) * float(a_val)
-                b_max = float(z_val)
-            else:
-                if b_a >= MIN_AREA_MM2:
-                    zc = b_z_sum / b_a
-                    if not any(abs(zc - cz) <= 0.15 for cz in coplanar_zs):
-                        candidate_clusters.append((b_a, max(z_min_model + 0.02, b_start - 0.02), b_max + 0.02, zc))
-                b_start = float(z_val)
-                b_a, b_z_sum, b_max = float(a_val), float(z_val) * float(a_val), float(z_val)
-        if b_a >= MIN_AREA_MM2:
-            zc = b_z_sum / b_a
-            if not any(abs(zc - cz) <= 0.15 for cz in coplanar_zs):
-                candidate_clusters.append((b_a, max(z_min_model + 0.02, b_start - 0.02), b_max + 0.02, zc))
+    # A slope this shallow steps out by more than two beads on every layer, so the whole slope hangs from where it starts.
+    # Thin bands of it each look narrow. Measure each connected slope from the section just below its lowest point.
+    # The flat crown of an arch belongs to the slopes on both sides of it.
+    for faces in _shallow_slopes(m, down & (normals[:, 2] <= SLOPE_NZ)):
+        sloped = faces[normals[faces, 2] > -0.9999]
+        if float((areas[sloped] * -normals[sloped, 2]).sum()) >= MIN_AREA_MM2:
+            low = float(tris[faces][:, :, 2].min())
+            # A ball or a bowl starts from its first layer, not from a point.
+            candidate_clusters.append((float((areas[faces] * -normals[faces, 2]).sum()), max(z_min_model + 0.2, low - 0.04), faces, low))
 
     # Prioritize candidate elevations by DESCENDING downward area so large unsupported roofs
     # are never evicted by many small lower stepped features.
@@ -408,6 +410,7 @@ def check_manufacturability(mm, m, material=None, allowable_step_mm=0.35, assemb
 
     regions = []
     issues = []
+    slopes_seen = []
     touch_tol_bound = max(0.55, allowable_step_mm + 0.25)
     touch_tol_scan = max(0.60, allowable_step_mm + 0.25)
 
@@ -415,7 +418,8 @@ def check_manufacturability(mm, m, material=None, allowable_step_mm=0.35, assemb
         if time.monotonic() - started > 4.0:
             incomplete_reasons.append("hit 4.0 s manufacturability screening budget")
             break
-        s_above = _safe_slice_intersect(mm, z_hi, eps=1e-4)
+        slope = isinstance(z_hi, np.ndarray)
+        s_above = _shadow(tris[z_hi]) if slope else _safe_slice_intersect(mm, z_hi, eps=1e-4)
         if s_above.is_empty():
             continue
         s_below = _safe_slice_union(mm, z_lo, eps=1e-4)
@@ -441,6 +445,8 @@ def check_manufacturability(mm, m, material=None, allowable_step_mm=0.35, assemb
             comp_polys = meas_comp.to_polygons()
             if not comp_polys:
                 continue
+            if not slope and any(z_c >= low - 0.02 and float((meas_comp - seen).area()) <= 0.05 * area for low, seen in slopes_seen):
+                continue  # the flat part of a slope already measured from where the slope starts
             b = meas_comp.bounds()
             max_depth = _max_projection_depth_mm(comp_polys, b, below_a, below_b)
 
@@ -488,6 +494,8 @@ def check_manufacturability(mm, m, material=None, allowable_step_mm=0.35, assemb
                 "bounds_xy_mm": [[round(float(b[0]), 2), round(float(b[1]), 2)], [round(float(b[2]), 2), round(float(b[3]), 2)]],
             }
             regions.append(row)
+            if slope:
+                slopes_seen.append((z_c, meas_comp.offset(0.1, mf.JoinType.Round)))
 
             mat_label = (material or "this material")
             if kind == "partial_support":

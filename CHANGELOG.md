@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Correct design and physics engine errors found in a third audit. Every fix has a regression test with an expected value from a catalogue, data sheet, real slice or hand calculation.
+  - A part that rests on something must stay up at the weight of a light everyday slice, not only as solid plastic. The `phone_stand` example used to tip at Bambu Studio's stock settings and has a deeper foot.
+  - A screw mount needs a screw hole or a modelled screw, and the report gives the pull on the most loaded one. Held objects inside a wall and press fits above 0.15 mm per side are refused.
+  - Wording such as "car keys" or "model car" no longer counts as a part used in a vehicle.
+  - Magnet pull on steel stays at or below twelve published ratings instead of 23–34% above them. `service_c` lowers a named grade's weak end, and plain N52 and N55 stop at 60 °C.
+  - Indoor nylon beams use damp specimens as well as dried ones. `beam` compares root stress with published bending strength and says when the part can break inside its travel limit.
+  - Overhang checks flag a shallow slope over its whole length, pass round holes, and report a small room's true width.
+  - The sliced-toolpath check measures the gap to supported material instead of the path length, adds `longest_unsupported_path_mm`, no longer refuses a wide flange as floating, sees a 0.3 mm clearance as a gap, and checks vase walls that step out too far.
+  - The hinged box, threaded jar, cable clip and trigger capo stay correct when their sizes change.
+  - Two-nozzle advice is specific to H2D, H2C and X2D.
+
 ## [1.2.115] – 2026-12-28
 
 - A cleaned-up scan in several colours is no longer reported as an invalid design. A scanned body often touches itself along an edge, which leaves four faces on that edge. The engine took that for a hole: it stacked the colour parts instead of fusing them, answered `valid: false` with no volume, and the Counterpart app threw the finished model away. Such a body now counts as watertight, is fused with its other colours, and has a volume and a correct piece count.

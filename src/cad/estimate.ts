@@ -129,7 +129,7 @@ export type Estimate = {
   exposure?: Exposure; flexural_mpa?: [number, number]; property?:Property; unit?:string;
   representative_grade?:string; representative_treatment?:Treatment|"unreported";representative_conditioning?:string;
   representative?:number; range?:[number,number]; coverage?:"single_point"|"one_formulation"|"multiple_formulations";
-  peer_check?:ReturnType<typeof peerCheck>; witnesses?:PropertyRow[]; comparison_only?:PropertyRow[]; extra_data?:Comparator[]; experimental_comparison?:typeof hdpeSeries;
+  room_humidity?:"not_measured"; peer_check?:ReturnType<typeof peerCheck>; witnesses?:PropertyRow[]; comparison_only?:PropertyRow[]; extra_data?:Comparator[]; experimental_comparison?:typeof hdpeSeries;
 };
 // For an unidentified spool, prefer a peer that did not require a reported
 // anneal. Missing treatment metadata remains unreported, never "as printed".
@@ -260,8 +260,13 @@ export function planning(grade:string, axis:Axis, all:Grade[], family?:string,
       }
     }
   }
-  const suitable=rows.filter(r=>exposure==="indoor"?
-    r.moisture!=="wet" && r.moisture!=="conditioned" : r.moisture===exposure);
+  // Nylon at room humidity sits between dried and soaked, so an indoor range
+  // takes conditioned specimens, and soaked ones where a grade has no
+  // conditioned test. Other resins barely move, so soaked tests stay out.
+  const nylon=/^(?:PA|PPA)/.test(polymer);
+  const suitable=rows.filter(r=>exposure!=="indoor"?r.moisture===exposure:
+    nylon&&!heat?r.moisture!=="wet"||!rows.some(a=>a.grade===r.grade&&a.moisture==="conditioned"):
+    r.moisture!=="wet" && r.moisture!=="conditioned");
   // Prefer the as-printed series when the same grade/source also reports annealing.
   const possible=suitable.filter(r=>treatment?r.treatment===treatment:
     r.treatment!=="annealed" || !suitable.some(a=>a.grade===r.grade && a.treatment==="as_printed"));
@@ -303,9 +308,11 @@ export function planning(grade:string, axis:Axis, all:Grade[], family?:string,
   // A real specimen centre nearest the median, never a mean between grades or states.
   const selected=referenceCenter(matches,basis==="family");
   const representative=selected.value;
-  const nylon=/^(?:PA|PPA)/.test(polymer);
-  const note=nylon && exposure==="indoor" && matches.some(r=>r.moisture==="dry")?
-    " Normal indoor service assumed. Laboratory drying may overstate stiffness at room humidity.":"";
+  const humid=matches.some(r=>r.moisture==="wet"||r.moisture==="conditioned");
+  const dryOnly=nylon && exposure==="indoor" && !heat && !humid;
+  const note=!nylon || exposure!=="indoor"?"":
+    humid && !heat?" Nylon softens as it takes up moisture. The range spans the dried and damp specimens, and normal room humidity falls between them.":
+    " Normal indoor service assumed. Nylon softens at room humidity and these specimens were dried or do not state their moisture, so the real part can be much softer.";
   const state=matches.every(r=>r.treatment==="annealed")?" Annealed specimens only.":
     matches.some(r=>r.treatment==="annealed")?" Some specimens were annealed. Inspect the individual records.":
     matches.every(r=>r.treatment==="as_printed")?" As printed.":"";
@@ -314,6 +321,7 @@ export function planning(grade:string, axis:Axis, all:Grade[], family?:string,
   const check=basis==="family"?peerCheck(matches,heat):undefined;
   return {...overview,basis,property,unit,representative,representative_grade:selected.grade,
     representative_treatment:selected.treatment??"unreported",representative_conditioning:selected.conditioning,range:[min,max],witnesses:matches,
+    ...(dryOnly?{room_humidity:"not_measured" as const}:{}),
     ...(check?{peer_check:check}:{}),
     ...(directOther.some(r=>r.undirected || r.stress_at_elongation_mpa || (r.other_flexure && property==="flexural_modulus_mpa"))?{extra_data:directOther}:{}),
     ...(property==="flexural_modulus_mpa"?{flexural_mpa:[min,max] as [number,number]}:{}),summary,

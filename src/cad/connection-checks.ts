@@ -1,3 +1,4 @@
+import {nominalGradeMaxC} from "./magnets.js";
 import {arrayPairMatrix,axialPull,coupling,minimizeBilinear,type ArrayPairMatrix,type Coupling,type FieldResult} from "./coupling.js";
 
 type Finding={requirement:string;status:string;says:string;unverified_capacity?:boolean;fix?:string};
@@ -99,7 +100,7 @@ function playLayouts(row:Magnetic,q:Coupling,nominal:ReturnType<typeof coupling>
 
 function evaluateConnection(row:Magnetic,companionKinds:string[]=[]) {
   // If grade was explicitly marked as illustrative/sensitivity only, strip any site/layout grade so the full ungraded NdFeB envelope is preserved.
-  const q:Coupling=row.grade_basis==="sensitivity"
+  const base:Coupling=row.grade_basis==="sensitivity"
     ? {
         ...row.layout,
         grade:undefined,
@@ -107,6 +108,7 @@ function evaluateConnection(row:Magnetic,companionKinds:string[]=[]) {
         ...(row.layout.moving?{moving:row.layout.moving.map(({grade:_g,...s})=>s)}:{}),
       }
     : row.layout;
+  const q:Coupling=row.service_c===undefined?base:{...base,service_c:row.service_c};
   const c=coupling(q);
   const gaps=row.gap_limits_mm??[q.gap_mm,q.gap_mm];
   const endpoints=playLayouts(row,q,c);
@@ -387,10 +389,15 @@ function evaluateConnection(row:Magnetic,companionKinds:string[]=[]) {
     slipMode="not_modelled";
   if(row.service_c!==undefined&&row.rated_c===undefined)
     notes.push("Temperature limit unknown. Check the supplier's working limit for the actual geometry before relying on room-temperature pull.");
-  if(row.service_c!==undefined&&q.br_t===undefined&&Math.abs(row.service_c-20)>10)
-    notes.push("Force uses nominal room-temperature remanence. Check the temperature curve and irreversible loss.");
+  if(row.service_c!==undefined&&q.br_t===undefined&&row.service_c>30)
+    notes.push("The weak end includes the reversible loss at temperature. Permanent loss needs the supplier curve for this shape.");
   if(!row.gap_limits_mm)notes.push("Nominal separation from use(). Include adhesive thickness and compare the largest and smallest seating gaps before committing.");
   if(row.service_c!==undefined&&row.rated_c!==undefined&&row.service_c>row.rated_c)issues.push("Service exceeds the stated magnet temperature limit.");
+  if(row.service_c!==undefined&&row.rated_c===undefined){
+    const grades=[...q.fixed,...(q.moving??[])].map(s=>s.grade??(s.br_t===undefined?q.grade:undefined)).filter((g):g is string=>!!g);
+    const ceiling=Math.min(...grades.map(nominalGradeMaxC));
+    if(row.service_c>ceiling)issues.push("Service at "+n(row.service_c)+" °C exceeds the usual "+ceiling+" °C limit for this magnet grade. Use a higher-temperature grade or give the supplier's rating.");
+  }
   if(row.grade_basis==="sensitivity")
     notes.push("Illustrative grade "+(row.illustrative_grade??"cited")+" treated as sensitivity only; full assumed NdFeB range ("+n(weak)+"–"+n(strong)+" N) preserved because actual stock grade is unconfirmed.");
   else if(c.assumption==="assumed-NdFeB-range")

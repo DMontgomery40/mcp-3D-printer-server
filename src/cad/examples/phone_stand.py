@@ -3,7 +3,7 @@ Use for: propping a phone or tablet on a desk or bedside; any stand that leans a
 Pattern: loft rounded sections of changing width along a filleted spine (waisted neck into a broad back), then add parts in a tilted Plane
 Modelled on: Lamicall S1 desk phone stand (https://thegadgetflow.com/product/lamicall-s1-smartphone-dock/)
 Published sizes used: 0.74 in (18.8 mm) = S1 cradle depth (press listing, URL above); iPhone 18 Pro Max 163.4 x 78.0 x 8.75 mm, 249 g (maker, https://support.apple.com/148591); iPhone Duo closed 117.8 x 84.1 x 11.3 mm, open 117.8 x 164.6 x 5.2 mm, 254 g (maker, https://support.apple.com/en-us/148588); every other size is a design choice
-Concept: A phone in portrait orientation sits on two hooks against a leaning panel. A charging plug can enter between the hooks. Check the plug, cable bend and actual case against the slot and lip. The default use pose models one bare rectangular phone, excluding protrusions. A wider device or landscape orientation needs its own use pose. Start with the foot on the bed and check the neck and hook overhangs in the slicer. Compare sliced mass and balance with the reported tipping threshold. Adding pads changes the contact footprint and friction. Model their positions before relying on them.
+Concept: A phone in portrait orientation sits on two hooks against a leaning panel. A charging plug can enter between the hooks. Check the plug, cable bend and actual case against the slot and lip. The default use pose models one bare rectangular phone, excluding protrusions. A wider device or landscape orientation needs its own use pose. Start with the foot on the bed and check the neck and hook overhangs in the slicer. The heel reaches far enough back that the phone's own weight resists the nominal press, so infill is a free choice. Adding pads changes the contact footprint and friction. Model their positions before relying on them.
 What makes this good: one continuous lofted spine that narrows to a neck and spreads into the back, so it reads as a designed object, not a bent plate.
 """
 from math import cos, radians, sin, tan
@@ -32,8 +32,8 @@ P = {
     "cable_gap": 20.0,     # clear gap between the hooks for the plug
     "slot_len": 30.0,      # cable slot through the neck, measured down the back
     "foot_w": 82.0,        # foot width (wider than the phone)
-    "foot_d": 106.0,       # foot depth: toe ahead of the lip, heel behind the phone's centre of mass
-    "foot_y": 8.0,         # foot centre, behind the origin
+    "foot_d": 124.0,       # foot depth: toe ahead of the lip, heel far enough back that a push on the screen cannot tip it
+    "foot_y": 17.0,        # foot centre, behind the origin
     "foot_t": 5.0,         # foot thickness
     "root_fillet": 3.0,    # blend of the neck into the foot
     "edge_r": 1.9,         # rounding on hooks and panel top (the 4 mm lip becomes a full round)

@@ -103,6 +103,8 @@ const methods = {
   density: "ISO 1183", plus_minus: "As published. Statistical coverage unspecified.",
   axes: "XY and Z as labeled in the source. Match the stressed direction to the build, not the direction of the applied force.",
 };
+const abrasive=(grade:string,polymer?:string,role?:string)=>role==="filled"||/-(?:CF|GF)$/.test(polymer??"")||
+  /\b(?:cf|gf|carbon|glass|glow|galaxy|metal|wood|marble|sparkle|glitter|ceramic|stone)\d*\b/i.test(grade);
 function lookup(grade: string, nozzle?: number) {
   const r = resolveGrade(grade);
   const strip=stripGrade(grade);
@@ -113,6 +115,8 @@ function lookup(grade: string, nozzle?: number) {
   }
   const observations=printedStudies(grade);
   if (!r && observations.length) return {status:"independent",grade:observations[0].grade,studies:observations,
+    ...(abrasive(observations[0].grade,observations[0].polymer,observations[0].role)?{warnings:["Abrasive or particle-filled. Use a hardened nozzle, 0.4 mm or larger unless the maker allows less."+
+      (nozzle!==undefined&&nozzle<.4?" The "+nozzle+" mm nozzle asked about is likely to clog.":"")]}:{}),
     limits:"See specimen process and direction on each record. Check methods, print direction, moisture and post-processing before using their values."};
   if (!r) return { status: "unknown", grade, next: "Supply the exact brand and grade or use measurements for this spool. No family substitution." };
   const warnings: string[] = [];
@@ -521,6 +525,26 @@ function passStock(request:StockRequest,supplied?:Inventory,allRuns=false) {
     ...(request.detail?{availableTools:snapshot.availableTools,limits:"Treat measurements as local only under the recorded process, property, counterface and conditions. Query by test and conditions for a specific run. Spares require a swap."}:{})};
 }
 
+// A beam that meets its travel limit can still snap. Compare the root stress
+// with published bending strength for the same grade and direction.
+function withStrength(q:NonNullable<Request["beam"]>,out:ReturnType<typeof beam>){
+  if(!("nominal_skin_stress_mpa" in out)||typeof out.nominal_skin_stress_mpa!=="number"||q.core)return out;
+  const range="nominal_skin_stress_range_mpa" in out?out.nominal_skin_stress_range_mpa as [number,number]|undefined:undefined;
+  const demand=Math.max(out.nominal_skin_stress_mpa,...(range??[]));
+  const known=planning(q.grade,q.axis,catalog(),q.family,q.exposure,"flexural_strength_mpa",q.treatment);
+  if(!known.range)return {...out,strength:{status:"unknown" as const,root_stress_mpa:demand,
+    reason:"No published bending strength for this grade and direction. Travel alone does not show that it holds."}};
+  const [low,high]=known.range;
+  const status=demand>high?"exceeds_published":demand>low?"within_published_spread":"below_published";
+  const strength={status,root_stress_mpa:demand,published_mpa:known.range,basis:known.basis,
+    limits:"Short-term test strength, not an allowable. Notches, layer defects, fatigue and long-held load all lower it."};
+  if(status==="below_published")return {...out,strength};
+  const reason="Root bending stress "+demand.toFixed(1)+" MPa reaches the published "+low+"–"+high+" MPa bending strength. The part can break before it meets the travel limit.";
+  const comparison="comparison" in out?out.comparison as {relation:string}|undefined:undefined;
+  return {...out,strength:{...strength,reason},
+    ...(comparison?{comparison:{...comparison,relation:/^exceeds/.test(comparison.relation)?comparison.relation:"check_conditions",reason}}:{})};
+}
+
 function loadedBeam(q:NonNullable<Request["beam"]>){
   if(q.calibration){
     if(q.measured_section || q.printed || q.core || q.sheet_sha256)
@@ -535,7 +559,7 @@ function loadedBeam(q:NonNullable<Request["beam"]>){
       reason:"A reading at one dwell does not identify creep."}}:{})};
     return {status:"unknown",next:"No matching section reading. Check printer, spool, setup, load, span and dwell. Use beam with printed for a separate estimate."};
   }
-  const out=beam(q,resolveGrade,(s,a,f,x,t,p)=>planning(s,a,catalog(),f,x,p??"flexural_modulus_mpa",t));
+  const out=withStrength(q,beam(q,resolveGrade,(s,a,f,x,t,p)=>planning(s,a,catalog(),f,x,p??"flexural_modulus_mpa",t)));
   const days=q.sustained_days;
   if(days===undefined)return out;
   const excluded=q.measured_section||q.printed?.dense_control||q.printed?.shear||q.printed?.measured_core?"Measured section. Use a same-build creep trace.":
@@ -555,7 +579,7 @@ function loadedBeam(q:NonNullable<Request["beam"]>){
       state==="unreported"?{condition_note:"Sheet treatment unreported. Fixtures with no reported anneal are proxies."}:{}),
     limit:"Any travel comparison above is immediate only. The scenarios rescale immediate bending alone by C-bend ratios, assuming one linear viscoelastic response across the construction. No correction for shear, sparse path or clamp changes. No joint creep, environmental change or stress equivalence assumed."};
   if(!trial || !("sustained" in trial) || !trial.sustained)return {...out,sustained:{...base,status:"unresolved",
-    reason:excluded??(state==="annealed"?"The starting modulus is from an annealed specimen. No usable annealed creep ratio at this time.":
+    reason:excluded??(state==="annealed"?"The starting modulus is from an annealed specimen. No usable annealed creep ratio at this time. Check service creep for absolute drift.":
       "No suitable ratio at this time. Check service creep for absolute drift and longer-term scenarios."),
     optional_test:"creep"}};
   const range=trial.sustained.sensitivity_travel_range_mm;
@@ -574,6 +598,8 @@ function estimate(q:NonNullable<Request["estimate"]>){
 function answerLimits(result:Record<string,unknown>){
   const limits:string[]=[];
   const asRecord=(v:unknown)=>v && typeof v==="object" ? v as Record<string,unknown> : {};
+  const strength=asRecord(result.strength);
+  if(typeof strength.reason==="string"&&strength.status!=="unknown")limits.push(strength.reason);
   const comparison=asRecord(result.comparison).relation;
   if(comparison==="exceeds_inputs" || comparison==="exceeds_scenarios")
     limits.push("Predicted displacement exceeds the supplied limit.");

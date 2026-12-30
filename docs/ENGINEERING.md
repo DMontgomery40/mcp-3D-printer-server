@@ -51,7 +51,7 @@ Whether you ask inside Counterpart or from an external MCP client, one concrete 
 | Printed thermal expansion (`expansion.ts`) | 4 published studies covering `PA-CF`, `PA`, `PA12`, `ABS`, `ASA`, `PLA`, `PETG`, `PEBA` by raster and build axis |
 | Kinetic sliding (`sliding.json`) | Henrik Buse W1 pin-on-disc runs at 20, 30, 60, and 90 mm/s (kinetic friction only) |
 | Soft elastomer tension (`tension.json`) | 6 published soft TPU strip formulations for analogue working-strain scenarios |
-| Assembly magnets (`magnets.ts`, `poles.ts`) | 15 named NdFeB remanence ranges (`N33`–`N55`, including `M` and `H` grades) plus custom `br_t` and caller `test` pull curves |
+| Assembly magnets (`magnets.ts`, `poles.ts`) | 16 named NdFeB remanence ranges (`N33`–`N55`, including `M` and `H` grades) plus custom `br_t` and caller `test` pull curves |
 | Material Lab (`material-lab.ts`) | 15 optional local bench protocols, all supporting optional `maxErrors` (± instrument limits) |
 
 ## Non-CAD engineering examples (verified against `dist/cad/materials.js`)

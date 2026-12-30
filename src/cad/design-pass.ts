@@ -68,7 +68,12 @@ export function passGuidance(raw: string | undefined, profile:ResolvedPrinterPro
         hardware.push("For Studio Palette or gradient work, use cad_materials.palette with target (#RRGGBB), optional top, to rank stocked mixtures. Pass the returned palette to project_3mf(palette=...), assign the virtual_slot, and declare its optical-mix process intent. Plan the layer order, optical thickness, Z range, slot changes and purge. Verify actual sliced tool changes. Separate continuous gradients from a fixed blend.");
       break;
     case "bambu_dual":
-      hardware.push("Two physical nozzles. Resolve each path independently. Trays feeding one nozzle share a melt path."); break;
+      hardware.push("Two physical nozzles. Resolve each path independently. Trays feeding one nozzle share a melt path.");
+      if(flags.multi || flags.flex || flags.regions) hardware.push(profile.bambuModel==="x2d"?
+        "X2D's left nozzle is direct drive and takes the main material and any soft TPU. The right one is a slower tube-fed auxiliary for supports.":
+        profile.bambuModel==="h2c"?"H2C's left hotend is fixed and its right side swaps among six hotends with little purge. Check which are fitted.":
+        "Load soft TPU from the external spool on the right nozzle, with the rigid material on the left.");
+      break;
     case "bambu_open_single":
     case "bambu_enclosed_single":
       hardware.push(profile.label + (profile.family==="bambu_open_single" ? " open frame. Account for drafts, shrinkage and the actual build envelope." : " enclosed. Use only reported chamber capability.") + " One shared nozzle.");

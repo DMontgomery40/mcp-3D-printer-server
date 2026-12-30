@@ -3,7 +3,7 @@ Use for: a capo or a spring clamp squeezed with one hand; any two-lever clamp wi
 Pattern: two rigid levers on one pivot with a printed hairpin spring; each profile drawn in the plane it bends in, extruded, edges chamfered; one script gives the assembled pose and the print plate
 Modelled on: Kyser Quick-Change KG6 (https://kysermusical.com/products/acoustic-guitar-capo) and Dunlop Trigger 83CB (https://www.jimdunlop.com/37083002001-trigger-capo-acoustic/)
 Published sizes used: 44.45 mm = Martin D-28 fingerboard width at the nut, 53.98 mm at the 12th fret (maker, https://www.martinguitar.com/guitars/standard-series/D-28.html), so 48 mm where a capo sits; 406.4 mm (16 in) = the D-28's published saddle radius, used for the bar's curve (maker, same page; the fingerboard radius itself is not on it); 29 to 74 N = clamp force measured on bought spring capos, too little buzzes and too much pulls sharp (G7th, https://www.g7th.com/force-testing-at-sheehans); 4.5 mm = M4 clearance hole (ISO 273 medium). The neck depth (23.5 mm, string tops to the back of the neck) is not published by the maker: measure the guitar.
-Concept: Two levers rotate about a screw beside the guitar neck. The upper jaw follows the specified radius across the full bar and the lower jaw has a cradle. Check neck depth, pad compression and the string heights at the intended fret. The hairpin spring is modelled free for printing and in an assumed seated pose for assembly. Those shapes alone cannot predict force at the strings or strain through the opening stroke. Use pose "plate" for the two printable levers, and "assembled" only as a reference with pads. The levers print on their sides with a half-lap at the pivot. Inspect the gap and bearing faces. Fit the specified pivot and soft pads, and check that the spring recovers after a hold.
+Concept: Two levers rotate about a screw beside the guitar neck. The upper jaw follows the specified radius across the full bar and the lower jaw has a cradle. Check neck depth, pad compression and the string heights at the intended fret. The hairpin spring is modelled free for printing and, at the same length, in an assumed seated pose for assembly. Those shapes alone cannot predict force at the strings or strain through the opening stroke. Use pose "plate" for the two printable levers, and "assembled" only as a reference with pads. The levers print on their sides with a half-lap at the pivot. Inspect the gap and bearing faces. Fit the specified pivot and soft pads, and check that the spring recovers after a hold.
 What makes this good: The pivot, pad thickness, crown and preload angle are independently editable.
 """
 import math
@@ -26,7 +26,7 @@ P = {
     "handle": 54.0,             # handle length from the pivot
     "handle_deg": 30.0,         # each handle's angle from the horizontal, clamped
     "spring_t": 2.94,           # hairpin leg thickness: 7 lines of 0.42
-    "spring_set": 18.0,         # degrees the free spring stands open beyond its seat: sets the nominal preload angle
+    "spring_set": 36.0,         # degrees the free spring stands open about its bend beyond its seat: sets the nominal preload
     "edge": 1.2,                # chamfer on every long edge a hand or the guitar touches
     "gap": 0.3,                 # clearance between the arms at the pivot, and under each pad
 }
@@ -74,9 +74,8 @@ def build():
     t, rb = P["spring_t"], 6.0
     bend = polar(piv, 28.0, 0)
     seat_deg = P["handle_deg"] - math.degrees(math.asin((arm / 2 + t / 2 + g) / (P["handle"] - 8)))
-    open_deg = P["spring_set"] if P["pose"] == "plate" else 0.0                   # free shape on the plate, seated when assembled
     root = polar(piv, P["handle"] - 2, -P["handle_deg"] + 4)
-    nose = polar(piv, P["handle"] - 8, seat_deg + open_deg)
+    nose = polar(piv, P["handle"] - 8, seat_deg)                                 # seated, under the upper handle
     def tangent(pt, sign):
         dx, dy = pt[0] - bend[0], pt[1] - bend[1]
         d = math.hypot(dx, dy)
@@ -85,6 +84,14 @@ def build():
         return (math.degrees(math.atan2(dy, dx)) + sign * math.degrees(math.acos(rb / d))) % 360
     ang_lo, ang_up = tangent(root, -1), tangent(nose, 1)
     span = (ang_lo - ang_up) % 360
+    if P["pose"] == "plate":                                                      # free: opened about its bend, its centreline as long as when seated
+        opened, seated = math.radians(P["spring_set"]), polar(bend, rb, ang_up)
+        reach = math.dist(seated, nose) + rb * opened
+        way = math.degrees(math.atan2(nose[1] - seated[1], nose[0] - seated[0])) + P["spring_set"]
+        ang_up, span = ang_up + P["spring_set"], span - P["spring_set"]
+        if span <= 0:
+            raise ValueError("Reduce spring_set: the free spring would open past straight.")
+        nose = polar(polar(bend, rb, ang_up), reach, way)
     lo_b, up_b = polar(bend, rb, ang_lo), polar(bend, rb, ang_up)
     mid_b = polar(bend, rb, ang_up + span / 2)
     hairpin = stroke(Line(root, lo_b), t) + stroke(ThreePointArc(lo_b, mid_b, up_b), t) + stroke(Line(up_b, nose), t)

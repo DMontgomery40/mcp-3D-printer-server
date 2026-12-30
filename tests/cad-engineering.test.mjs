@@ -11,11 +11,15 @@ const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-8,JSON.stringify([a,b]));
 test("the requested mechanical quantity, direction, identity, conditioning and evidence tier survive the call",async()=>{
   const grade="Polymaker Fiberon PA6-CF20", family="PA6-CF";
   const home=await calc({grade,family});
-  near(home.evidence[0].modulus_mpa,7037.6);
-  assert.equal(home.evidence[0].evidence.witnesses.length,1);
+  // The TDS gives 7037.6 MPa dried and 2286.2 MPa soaked. A room is between.
+  near(home.evidence[0].low,2101);
+  near(home.evidence[0].high,7243);
+  assert.equal(home.evidence[0].evidence.witnesses.length,2);
   assert.match(home.evidence[0].evidence.summary,/humidity/);
   const wet=await calc({grade,family,exposure:"wet"});
-  assert.ok(home.bending_only_mm*3 < wet.bending_only_mm+0.0001);
+  const dry=await calc({grade,family,exposure:"dry"});
+  near(dry.evidence[0].modulus_mpa,7037.6);
+  assert.ok(dry.bending_only_mm*3 < wet.bending_only_mm+0.0001);
   assert.ok(wet.outer_strain_range[1]>wet.outer_strain);
   assert.ok(wet.outer_strain_range[0]<wet.outer_strain);
   near(wet.nominal_skin_stress_range_mpa[1],home.nominal_skin_stress_mpa);

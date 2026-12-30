@@ -181,7 +181,7 @@ function corePrinterSection(profile: ResolvedPrinterProfile): string {
     case "bambu_dual": {
       const specs = bambuSpecs(profile.bambuModel!);
       const vol = formatVolume(specs.volume);
-      return `Printer profile (${profile.label}): dual-nozzle enclosed printer with two independent physical nozzles (right/main and left/deputy), a ${vol} build volume, and a ${specs.chamber} °C actively heated chamber (suitable for PLA, PETG, TPU, ABS, ASA, and engineering polymers). Pairing two materials across the two nozzles — such as a rigid body with a dedicated support interface, or rigid filament with TPU on the second nozzle — eliminates purge and cross-contamination between those two materials; AMS units feeding the same nozzle still share that nozzle's melt path.`;
+      return `Printer profile (${profile.label}): dual-nozzle enclosed printer with two independent physical nozzles, a ${vol} build volume, and a ${specs.chamber} °C actively heated chamber (suitable for PLA, PETG, TPU, ABS, ASA, and engineering polymers). ${dualNozzleNote(profile.bambuModel)} AMS trays feeding the same nozzle share that nozzle's melt path.`;
     }
     case "bambu_enclosed_single": {
       const specs = bambuSpecs(profile.bambuModel!);
@@ -269,7 +269,7 @@ function multicolorLeadParagraph(profile: ResolvedPrinterProfile): string {
       return `First check that the printer can feed the colours itself. get_printer_filaments lists the loaded feeds across its 9-dock AMS-3H rack and external dock spools. ${sparesSentence} On an H3C toolchanger (330×320×325 mm, 65 °C heated chamber), 9 independent PrintTool hotends swap in roughly 6 s with minimal purge across layers, so multicolor and multi-material transitions across layers are dramatically cheaper than on shared-nozzle AMS printers. 1.75 mm TPU feeds inside the 9-dock AMS-3H rack — TPU for AMS (Shore 68D) uses the automatic inlet, while softer 1.75 mm TPU (85A/90A/95A) uses the AMS-3H soft-TPU bypass on eligible docks (avoid docks 2 and 4 which lack bypass, and avoid dock 6 for multi-material TPU) — so H3C prints multi-material and multi-shore TPU directly across AMS-3H docks; only a TPU285 (HT**) hotend (for example dock 8, 8-Ext) is specifically for 2.85 mm TPU from an external spool, and AMS-3H trays and external TPU285 dock spools combine on one multi-material project (each dock has its own hotend and feed path): keep all materials as separate parts in one multi-part .3mf (project_3mf()) rather than collapsing to a single-material STL. When the user has the 5 Bambu PLA Palette CMYKW spools (in printer.loaded or sparesOnHand), Bambu Studio 2.9.1+ ("Use official mixing kit") can optically mix 180+ colors and smooth 2-color gradients by alternating ultra-thin sub-layers across 5 PrintTools with minimal purge: vertical and curved walls reproduce mixed colors best while flat top surfaces primarily show the final top layer's color, and mixing works only within the same polymer family (PLA Palette only — TPU or PETG cannot mix into CMYKW layers). ${fallbackEndBambu}`;
     case "bambu_dual": {
       const specs = bambuSpecs(profile.bambuModel!);
-      return `First check that the printer can feed the colours itself. get_printer_filaments lists its AMS trays and the two physical nozzles on ${profile.label} (${formatVolume(specs.volume)}, ${specs.chamber} °C heated chamber). ${sparesSentence} ${profile.label} has two independent physical nozzles (right/main and left/deputy): pairing two materials across the two nozzles (such as a rigid body + dedicated support interface, or rigid + TPU on the second nozzle) eliminates purge and cross-contamination between those two materials, while AMS units feeding the same nozzle still share that nozzle's melt path. ${fallbackEndBambu}`;
+      return `First check that the printer can feed the colours itself. get_printer_filaments lists its AMS trays and the two physical nozzles on ${profile.label} (${formatVolume(specs.volume)}, ${specs.chamber} °C heated chamber). ${sparesSentence} ${profile.label} has two independent physical nozzles. ${dualNozzleNote(profile.bambuModel)} AMS trays feeding the same nozzle share that nozzle's melt path. ${fallbackEndBambu}`;
     }
     case "bambu_enclosed_single": {
       const specs = bambuSpecs(profile.bambuModel!);
@@ -297,7 +297,7 @@ function multicolorMeltPathSentence(profile: ResolvedPrinterProfile): string {
     return "On an H3C toolchanger, each of the 9 PrintTool docks has its own hotend and feed path, avoiding shared-nozzle purge across docks; still check total swap count and prime-tower cost in the slice.";
   }
   if (profile.family === "bambu_dual") {
-    return "On this dual-nozzle printer, evaluate each shared melt path separately: materials assigned to opposite physical nozzles swap without purging, while AMS slots feeding the same nozzle share one melt path and are not independent nozzles.";
+    return `On this dual-nozzle printer, judge each melt path separately. ${dualNozzleNote(profile.bambuModel)} AMS slots feeding the same nozzle share one melt path and are not independent nozzles.`;
   }
   if (profile.family === "bambu_enclosed_single" || profile.family === "bambu_open_single") {
     return "All trays feeding this single shared nozzle share one melt path; AMS slots are not independent nozzles.";
@@ -371,12 +371,24 @@ const FDM_FLEXURES_TPU_BAMBU_AND_UNIVERSAL = FDM_MATERIAL_EVIDENCE +
   "\n\nUse the exact grade. Bambu TPU 75A, 85A, 90A, 95A HF and TPU for AMS (Shore 68D) have distinct data gaps. A 2.85 mm formulation requires its matching feed and tool.";
 const FDM_FLEXURES_TPU_NON_BAMBU = FDM_MATERIAL_EVIDENCE;
 
+// The three two-hotend designs feed and swap differently, so one sentence
+// cannot serve them all.
+function dualNozzleNote(model: string | undefined): string {
+  if (model === "x2d") {
+    return "The left nozzle is direct drive and takes the main material. The right one is an auxiliary fed through a long PTFE tube, limited to 200 mm/s, and meant for supports or a second rigid material. Put soft TPU on the left. Two materials split across the nozzles swap without purging.";
+  }
+  if (model === "h2c") {
+    return "The left hotend is fixed. The right side swaps between six hotends, so up to seven materials print with little purge when each has its own hotend. More filaments than hotends still purge. Check which hotends are fitted.";
+  }
+  return "The left and right nozzles have separate melt paths, so two materials split across them swap without purging. Load soft TPU from the external spool on the right nozzle and the rigid material on the left.";
+}
+
 function flexuresPrinterTpuNote(profile: ResolvedPrinterProfile): string | undefined {
   switch (profile.family) {
     case "h3c":
       return `On an H3C toolchanger, 1.75 mm TPU feeds inside the 9-dock AMS-3H rack for direct multi-shore printing across docks (TPU for AMS via the automatic inlet; softer 85A/90A/95A via the AMS-3H soft-TPU bypass on eligible docks, avoiding docks 2 and 4 which lack bypass and dock 6 for multi-material TPU); only a TPU285 (HT**) hotend (e.g., dock 8, 8-Ext) is specifically for 2.85 mm TPU from an external spool, and AMS-3H trays combine with external TPU285 dock spools in one multi-part .3mf (project_3mf()).`;
     case "bambu_dual":
-      return `On ${profile.label}, pairing TPU on one physical nozzle with a rigid material or a second Shore grade on the other physical nozzle avoids purge and cross-contamination between the two nozzles; softer TPU (85A/90A/95A) feeds from an external spool dedicated to its nozzle rather than through a standard AMS.`;
+      return `On ${profile.label}, TPU on one nozzle and a rigid material on the other physical nozzle keeps the two melts apart. ${dualNozzleNote(profile.bambuModel)} Soft TPU (85A/90A/95A) feeds from an external spool rather than through a standard AMS.`;
     case "bambu_enclosed_single":
       return `On ${profile.label}, standard AMS feeds rigid filaments and TPU for AMS (Shore 68D); softer TPU (85A/90A/95A) feeds from the external spool as a single-material print and cannot combine with AMS trays in one print.`;
     case "bambu_open_single": {
@@ -1042,7 +1054,7 @@ function slicingColoursLine(profile: ResolvedPrinterProfile): string {
       return `- Colours: mcp-3D-printer-server keeps H3C status-only (it does not slice or print H3C directly; use bambu-printer-mcp for H3C slicing and printing). On an H3C (9-dock AMS-3H toolchanger, 330×320×325 mm, 65 °C heated chamber), 1.75 mm TPU feeds inside the 9-dock AMS-3H rack for direct multi-material and multi-shore printing across docks (TPU for AMS via the automatic inlet; softer 85A/90A/95A via the soft-TPU bypass on eligible docks, avoiding docks 2 and 4 without bypass and dock 6 for multi-material TPU), while only a TPU285 (HT**) hotend (e.g., dock 8, 8-Ext) is for 2.85 mm TPU from an external spool; AMS-3H trays and external TPU285 dock spools combine on one multi-material project (keep all materials in a multi-part .3mf). With the 5 Bambu PLA Palette CMYKW spools, Bambu Studio 2.9.1+ ("Use official mixing kit") optically mixes 180+ colors across 5 PrintTools with minimal purge (PLA Palette only; vertical and curved walls mix best, while flat top surfaces primarily show the final top layer's color). One colour is the default only when the printer cannot feed the requested materials (fdm_multicolor); slice with manual_filament_changes: true only when the person will change filament by hand.`;
     case "bambu_dual": {
       const specs = bambuSpecs(profile.bambuModel!);
-      return `- Colours: a slice in more colours than the printer's confirmed tray/feed capacity is refused with needs-more-filaments, its filament_changes and a plain message; when the printer can't be asked — or when running two external spools (one per physical nozzle) without an AMS — feed capacity is reported as unknown with filament_feed and a nozzle-assignment note rather than automatically refusing for a missing AMS. On ${profile.label} (dual physical nozzles, ${formatVolume(specs.volume)}, ${specs.chamber} °C heated chamber), pairing two materials across the right/main and left/deputy nozzles eliminates purge between those two materials, while AMS units feeding the same nozzle share that nozzle's melt path. One colour is the default only when the printer cannot feed the requested materials (fdm_multicolor); slice with manual_filament_changes: true only when the person will change filament by hand.`;
+      return `- Colours: a slice in more colours than the printer's confirmed tray/feed capacity is refused with needs-more-filaments, its filament_changes and a plain message; when the printer can't be asked — or when running two external spools (one per physical nozzle) without an AMS — feed capacity is reported as unknown with filament_feed and a nozzle-assignment note rather than automatically refusing for a missing AMS. On ${profile.label} (dual physical nozzles, ${formatVolume(specs.volume)}, ${specs.chamber} °C heated chamber), ${dualNozzleNote(profile.bambuModel).charAt(0).toLowerCase()}${dualNozzleNote(profile.bambuModel).slice(1)} AMS trays feeding the same nozzle share that nozzle's melt path. One colour is the default only when the printer cannot feed the requested materials (fdm_multicolor); slice with manual_filament_changes: true only when the person will change filament by hand.`;
     }
     case "bambu_enclosed_single": {
       const specs = bambuSpecs(profile.bambuModel!);

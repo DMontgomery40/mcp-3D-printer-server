@@ -160,7 +160,8 @@ test("catches Forester-class open-mouth PETG bridge, fast Layer N+1 solid overla
   const bridge = report.findings.find(f => f.code === "unsupported_external_bridge");
   assert.ok(bridge, "must detect the broad open-mouth unsupported external bridge");
   assert.ok((bridge.max_unsupported_span_mm ?? 0) >= 28, `expected >=28mm span, got ${bridge.max_unsupported_span_mm}`);
-  assert.match(bridge.detail, /unanchored perimeter span/i);
+  // The opening is 30 mm wide.
+  assert.match(bridge.detail, /bridges up to (?:29|30)(?:\.\d+)? mm across open air/i);
 
   const overlay = report.findings.find(f => f.code === "fast_solid_over_fragile_bridge");
   assert.ok(overlay, "must flag fast solid infill printed immediately atop the fragile bridge");

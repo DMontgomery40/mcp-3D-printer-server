@@ -22,7 +22,9 @@ test("two covers plus stand-off, thin steel and an unknown grade all matter",asy
   const a=await run({...pair,cover_mm:.4,mate_cover_mm:.4,clearance_mm:.2});
   near(a.gap_mm,1);
   const b=await run({...pair,mate:"steel",cover_mm:.5});
-  near(a.per_site_n[0],b.per_site_n[0]);
+  // A perfect steel plane mirrors the magnet. Real steel holds less.
+  near(a.per_site_n[0],b.ideal_contact_n[0]);
+  assert.ok(b.per_site_n[0]<b.ideal_contact_n[0]);
   assert.match(b.limits.join(" "),/steel.*saturat/i);
   const unknown=await run({...pair,grade:undefined});
   assert.match(unknown.basis,/assum/i);

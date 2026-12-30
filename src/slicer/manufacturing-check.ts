@@ -51,6 +51,7 @@ export interface ManufacturingFinding {
   z_range?: [number, number];
   bounds_mm?: { min: [number, number]; max: [number, number] };
   max_unsupported_span_mm?: number;
+  longest_unsupported_path_mm?: number;
   unsupported_length_mm?: number;
   span_count?: number;
   detail: string;
@@ -445,15 +446,19 @@ function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
+// One-sided overhang that needs review, about 80° from vertical at 0.2 mm layers.
+const LEDGE_MM = 1.1;
+
+// Real opening widths. Sag starts a little earlier in the materials that run hot.
 function bridgeThresholdMm(material: string | undefined): { roofSpanMm: number; mouthSpanMm: number } {
   const m = (material ?? "").toUpperCase();
   if (/(?<![A-Z0-9])(?:PET[- ]?G|TPU|TPE|ASA|ABS|P?PA(?:HT)?|NYLON|PC(?:TG)?|PVB|HIPS)(?![A-Z])/.test(m)) {
-    return { roofSpanMm: 15, mouthSpanMm: 12 };
+    return { roofSpanMm: 16, mouthSpanMm: 13 };
   }
   if (/(?<![A-Z0-9])PLA(?![A-Z])/.test(m)) {
-    return { roofSpanMm: 24, mouthSpanMm: 18 };
+    return { roofSpanMm: 25, mouthSpanMm: 19 };
   }
-  return { roofSpanMm: 18, mouthSpanMm: 14 };
+  return { roofSpanMm: 19, mouthSpanMm: 15 };
 }
 
 function selectBedTempForPlate(meta: (k: string) => unknown): number | undefined {
@@ -508,6 +513,63 @@ function isPointSupported(
   return false;
 }
 
+// How far a point hangs past the material below it, and whether there is also
+// material on the far side. A path can run 60 mm along the crown of a hole and
+// never be more than a millimetre from support, so path length is not a span.
+const REACH_LIMIT_MM = 60;
+function hangAt(
+  px: number,
+  py: number,
+  curZ: number,
+  slabs: LayerSlab[],
+  modelZBandMm: number,
+  supportZBandMm: number,
+  ownHalfWidth: number,
+): { reachMm: number; twoSided: boolean } {
+  const usable = slabs.filter(slab => {
+    const dz = curZ - slab.z;
+    return dz > 0.01 && dz <= supportZBandMm;
+  });
+  const gx = Math.floor(px / CELL_MM);
+  const gy = Math.floor(py / CELL_MM);
+  let best = Infinity, ux = 0, uy = 0;
+  const found: { cx: number; cy: number }[] = [];
+  for (let ring = 0; ring <= REACH_LIMIT_MM / CELL_MM; ring++) {
+    // Everything within three reaches decides whether a far side exists.
+    if (best < Infinity && (ring - 1) * CELL_MM > Math.max(best * 3, best + 1)) break;
+    for (let dx = -ring; dx <= ring; dx++) {
+      const edge = Math.abs(dx) === ring;
+      for (let dy = -ring; dy <= ring; dy += edge ? 1 : Math.max(1, 2 * ring)) {
+        const key = cellKey(gx + dx, gy + dy);
+        for (const slab of usable) {
+          const bucket = slab.grid.get(key);
+          if (!bucket) continue;
+          for (const index of bucket) {
+            const seg = slab.segs[index];
+            if (!seg.isSupport && curZ - slab.z > modelZBandMm) continue;
+            const { cx, cy, distSq } = closestPointOnSeg(px, py, seg);
+            const reach = Math.max(0, Math.sqrt(distSq) - seg.halfWidth);
+            found.push({ cx, cy });
+            if (reach < best) {
+              best = reach;
+              const d = Math.sqrt(distSq) || 1;
+              ux = (cx - px) / d;
+              uy = (cy - py) / d;
+            }
+          }
+        }
+      }
+    }
+  }
+  if (best === Infinity) return { reachMm: REACH_LIMIT_MM, twoSided: false };
+  const far = 3 * (best + ownHalfWidth) + ownHalfWidth;
+  const twoSided = found.some(({ cx, cy }) => {
+    const dx = cx - px, dy = cy - py, d = Math.hypot(dx, dy);
+    return d > 0 && d <= far && (dx * ux + dy * uy) / d < -0.5;
+  });
+  return { reachMm: best + ownHalfWidth, twoSided };
+}
+
 interface UnsupportedInterval {
   len: number;
   startAnchored: boolean;
@@ -546,6 +608,9 @@ interface ClusteredBridgeRegion {
   totalUnsupportedMm: number;
   spanCount: number;
   mouthSpanMm: number;
+  // Furthest one-sided overhang past the layer below, and the longest path.
+  ledgeMm: number;
+  longestPathMm: number;
   minX: number;
   minY: number;
   maxX: number;
@@ -784,18 +849,17 @@ function analyzeLayerAgainstBelow(
   const floatingClusters: LayerAnalysisResult["floatingClusters"] = [];
   if (runMetas.length) {
     const anchoredOnLayer = new Uint8Array(runMetas.length);
-    // Bound transitive lateral chaining to <= 4 hops (typical multi-perimeter wall stack) so
-    // an isolated mid-air extrusion far from supported material cannot chain indefinitely.
-    const anchorQueue: { run: { segs: DepositedSeg[]; minX: number; minY: number; maxX: number; maxY: number }; depth: number }[] =
-      supportedRuns.map(run => ({ run, depth: 0 }));
+    // Beads that touch are joined, however many walls the stack has. A long ledge built this way
+    // is not floating, and the overhang check below reports how far it hangs. The gap allowance only
+    // covers rounding in line width. A print-in-place clearance of 0.2-0.3 mm must stay a gap.
+    const anchorQueue: { segs: DepositedSeg[]; minX: number; minY: number; maxX: number; maxY: number }[] = [...supportedRuns];
     while (anchorQueue.length) {
-      const { run: src, depth } = anchorQueue.pop()!;
-      if (depth >= 4) continue;
+      const src = anchorQueue.pop()!;
       for (let i = 0; i < runMetas.length; i++) {
         if (anchoredOnLayer[i]) continue;
-        if (runsPhysicallyTouch(runMetas[i], src, 0.35)) {
+        if (runsPhysicallyTouch(runMetas[i], src, 0.12)) {
           anchoredOnLayer[i] = 1;
-          anchorQueue.push({ run: runMetas[i], depth: depth + 1 });
+          anchorQueue.push(runMetas[i]);
         }
       }
     }
@@ -861,13 +925,45 @@ function analyzeLayerAgainstBelow(
         }
       }
     }
-    let maxSpanMm = 0, mouthSpanMm = 0, totalUnsupportedMm = 0;
+    let maxSpanMm = 0, mouthSpanMm = 0, totalUnsupportedMm = 0, ledgeMm = 0, longestPathMm = 0;
+    // Sample evenly along the whole region, capped so a large ceiling stays quick.
+    const regionLen = members.reduce((sum, iv) => sum + iv.len, 0);
+    const spacing = Math.max(0.8, regionLen / 600);
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     for (const iv of members) {
       totalUnsupportedMm += iv.len;
-      if (iv.len > maxSpanMm) maxSpanMm = iv.len;
+      if (iv.len > longestPathMm) longestPathMm = iv.len;
+      let gapMm = 0, ledge = 0, ledgeLen = 0;
+      let next = 0;
+      for (const seg of iv.segs) {
+        const { onBed, band, supportBand } = supportBands(seg);
+        for (; next < seg.len; next += spacing) {
+          if (onBed) continue;
+          const t = next / seg.len;
+          const px = seg.x0 + (seg.x1 - seg.x0) * t;
+          const py = seg.y0 + (seg.y1 - seg.y0) * t;
+          if (px < iv.minX - 0.01 || px > iv.maxX + 0.01 || py < iv.minY - 0.01 || py > iv.maxY + 0.01) continue;
+          const hang = hangAt(px, py, layer.z, below, band, supportBand, seg.halfWidth);
+          // The widest circle that fits in the gap. A one-sided ledge of the
+          // same reach is no easier to print than a bridge twice as wide.
+          gapMm = Math.max(gapMm, 2 * hang.reachMm);
+          if (!hang.twoSided && hang.reachMm >= LEDGE_MM) {
+            ledge = Math.max(ledge, hang.reachMm);
+            ledgeLen += spacing;
+          }
+        }
+        next -= seg.len;
+      }
+      // Across a real opening a straight strand spans its own length, which is
+      // longer than the opening when it crosses at an angle or lengthwise.
+      const chord = Math.hypot(iv.endX - iv.startX, iv.endY - iv.startY);
+      const strand = iv.startAnchored && iv.endAnchored && iv.len <= chord * 1.05 && gapMm >= 8 ? iv.len : 0;
+      // A single short strand cannot span more than its own length plus the bead at each end.
+      const spanMm = Math.max(Math.min(gapMm, iv.len + 1), strand);
+      if (spanMm > maxSpanMm) maxSpanMm = spanMm;
+      if (ledge > ledgeMm) ledgeMm = ledge;
       if (iv.role === "overhang_wall" || iv.role === "outer_wall" || iv.role === "inner_wall" || !iv.startAnchored || !iv.endAnchored) {
-        if (iv.len > mouthSpanMm) mouthSpanMm = iv.len;
+        mouthSpanMm = Math.max(mouthSpanMm, spanMm, ledgeLen);
       }
       if (iv.minX < minX) minX = iv.minX;
       if (iv.minY < minY) minY = iv.minY;
@@ -882,6 +978,8 @@ function analyzeLayerAgainstBelow(
       totalUnsupportedMm,
       spanCount: members.length,
       mouthSpanMm,
+      ledgeMm,
+      longestPathMm,
       minX,
       minY,
       maxX,
@@ -1140,6 +1238,7 @@ export function analyzeSlicedGcode(gcode: string, options: AnalyzeGcodeOptions =
   let petgSparseInfillLengthMm = 0;
 
   const recentSlabs: LayerSlab[] = [];
+  const spiralAir = new Map<number, { mm: number; z: number; minX: number; minY: number; maxX: number; maxY: number }>();
   let activeSlab: LayerSlab | undefined;
   const allBridgeRegions: ClusteredBridgeRegion[] = [];
   const allHairpins: FreeAirHairpin[] = [];
@@ -1267,6 +1366,37 @@ export function analyzeSlicedGcode(gcode: string, options: AnalyzeGcodeOptions =
       }
     }
 
+    // Vase mode: each point sits on the turn below it. A slope that steps out
+    // further than the line is wide leaves the new turn touching nothing.
+    // The first turn climbs off the bed or the solid floor, so it has no turn below.
+    const step = slab.declaredLayerHeight ?? layerHeight;
+    if (slab.isSpiral && slab.z > sequenceFirstDepositZ + step + 0.05) {
+      const below = recentSlabs.filter(s => s.z < slab.z - 0.01 && slab.z - s.z <= step * 1.6 + 0.02);
+      if (highestEvictedSlabZ >= slab.z - step * 1.6 - 0.02 && highestEvictedSlabZ < slab.z - 0.01 || below.some(s => !s.indexComplete)) {
+        coverage = "partial";
+        coverageReason = coverageReason ?? "Part of the vase wall below was not kept for the overhang check.";
+      } else {
+        for (const seg of slab.segs) {
+          if (seg.isSupport || seg.role === "skirt_brim" || seg.role === "prime_tower" || seg.role === "non_model") continue;
+          const steps = Math.max(1, Math.ceil(seg.len / 1.0));
+          let air = 0;
+          for (let k = 0; k < steps; k++) {
+            const t = (k + 0.5) / steps;
+            const px = seg.x0 + (seg.x1 - seg.x0) * t, py = seg.y0 + (seg.y1 - seg.y0) * t;
+            if (!isPointSupported(px, py, slab.z, below, step * 1.6 + 0.02, step * 1.6 + 0.02, seg.halfWidth)) air += seg.len / steps;
+          }
+          if (!air) continue;
+          let turn = spiralAir.get(slab.layerIndex);
+          if (!turn) spiralAir.set(slab.layerIndex, turn = { mm: 0, z: slab.z, minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity });
+          turn.mm += air;
+          turn.minX = Math.min(turn.minX, seg.x0, seg.x1);
+          turn.minY = Math.min(turn.minY, seg.y0, seg.y1);
+          turn.maxX = Math.max(turn.maxX, seg.x0, seg.x1);
+          turn.maxY = Math.max(turn.maxY, seg.y0, seg.y1);
+        }
+      }
+    }
+
     recentSlabs.push(slab);
     // Retain slabs by Z-height window (not a tiny fixed slab count) so intermediate 0.01 mm
     // scarf-seam ramp slabs never evict the real preceding physical supporting layer!
@@ -1274,7 +1404,10 @@ export function analyzeSlicedGcode(gcode: string, options: AnalyzeGcodeOptions =
     while (recentSlabs.length > 0 && slab.z - recentSlabs[0].z > retainDepthMm) {
       recentSlabs.shift();
     }
-    if (recentSlabs.length > 64) {
+    // A vase turn rises in 0.01 mm slabs, and the turn below is one layer height down.
+    if (slab.isSpiral) {
+      while (recentSlabs.length > 160) highestEvictedSlabZ = Math.max(highestEvictedSlabZ, recentSlabs.shift()!.z);
+    } else if (recentSlabs.length > 64) {
       // Drop oldest tiny ramp slabs first, tracking the highest evicted Z so support analysis
       // downgrades only while the evicted plane is inside the active support window and resumes above it.
       let evicted: LayerSlab | undefined;
@@ -1734,12 +1867,11 @@ export function analyzeSlicedGcode(gcode: string, options: AnalyzeGcodeOptions =
   if (severeBridges.length) {
     const worst = severeBridges.reduce((a, b) => (b.totalUnsupportedMm > a.totalUnsupportedMm ? b : a));
     const worstMat = materialForTool(worst.tool);
-    const worstThresholds = bridgeThresholdMm(worstMat);
     const matLabel = worstMat || "this filament";
-    const mouthNote =
-      worst.mouthSpanMm >= worstThresholds.mouthSpanMm
-        ? `, including a ${round2(worst.mouthSpanMm)} mm unanchored perimeter span`
-        : "";
+    const ledge = worst.ledgeMm > 0 && 2 * worst.ledgeMm >= worst.maxSpanMm - 0.5;
+    const what = ledge
+      ? `hangs up to ${round2(worst.ledgeMm)} mm past the layer below, with nothing on the far side,`
+      : `bridges up to ${round2(worst.maxSpanMm)} mm across open air`;
     const supportNote = supportEnabled
       ? "Supports were enabled, but no support paths reached underneath this region."
       : "Supports are disabled.";
@@ -1750,11 +1882,29 @@ export function analyzeSlicedGcode(gcode: string, options: AnalyzeGcodeOptions =
       layer_range: [severeBridges[0].layerIndex, severeBridges[severeBridges.length - 1].layerIndex],
       z_range: [round2(severeBridges[0].z), round2(severeBridges[severeBridges.length - 1].z)],
       bounds_mm: { min: [round2(worst.minX), round2(worst.minY)], max: [round2(worst.maxX), round2(worst.maxY)] },
-      max_unsupported_span_mm: round2(worst.maxSpanMm),
+      max_unsupported_span_mm: round2(ledge ? worst.ledgeMm : worst.maxSpanMm),
+      longest_unsupported_path_mm: round2(worst.longestPathMm),
       unsupported_length_mm: round2(worst.totalUnsupportedMm),
       span_count: worst.spanCount,
-      detail: `Layer ${worst.layerIndex} (Z=${round2(worst.z)} mm) bridges up to ${round2(worst.maxSpanMm)} mm across open air in ${matLabel} (${worst.spanCount} spans, ${round2(worst.totalUnsupportedMm)} mm unsupported${mouthNote}). ${supportNote}`,
+      detail: `Layer ${worst.layerIndex} (Z=${round2(worst.z)} mm) ${what} in ${matLabel} (${worst.spanCount} unsupported ${worst.spanCount === 1 ? "path" : "paths"}, ${round2(worst.totalUnsupportedMm)} mm of line in total). ${supportNote}`,
       action: "Redesign the underside so it does not require a broad unsupported ceiling (especially on a mating surface), reorient the part, or enable supports and verify support coverage under this region.",
+    });
+  }
+
+  // 2a. Vase walls that step outward past the turn below.
+  const looseTurns = [...spiralAir].filter(([, turn]) => turn.mm >= 12);
+  if (looseTurns.length) {
+    const [layerIndex, worst] = looseTurns.reduce((a, b) => (b[1].mm > a[1].mm ? b : a));
+    findings.push({
+      id: `vase-overhang-L${layerIndex}`,
+      code: "unsupported_external_bridge",
+      severity: "review_required",
+      layer_range: [looseTurns[0][0], looseTurns[looseTurns.length - 1][0]],
+      z_range: [round2(looseTurns[0][1].z), round2(looseTurns[looseTurns.length - 1][1].z)],
+      bounds_mm: { min: [round2(worst.minX), round2(worst.minY)], max: [round2(worst.maxX), round2(worst.maxY)] },
+      unsupported_length_mm: round2(worst.mm),
+      detail: `Around layer ${layerIndex} (Z=${round2(worst.z)} mm) the vase wall steps out further than its own line width. ${round2(worst.mm)} mm of that turn does not touch the turn below.`,
+      action: "Make this part of the wall steeper, use a wider line or thinner layers, or print it without vase mode.",
     });
   }
 

@@ -2,8 +2,8 @@ import {type Face,poleForceN} from "./poles.js";
 
 // K&J Specifications, residual induction in tesla (1 kG = 0.1 T).
 const grades={
-  // Arnold N33-151021, Ohama spec-magnet10 (N55). Temperature
-  // suffixes are specific grades, not a service-temperature guarantee.
+  // N33 and N55 come from Arnold and Ohama instead. Temperature suffixes
+  // are specific grades, not a service-temperature guarantee.
   N33:[1.13,1.17],N55:[1.47,1.53],
   N33H:[1.14,1.17],N42M:[1.30,1.33],N42H:[1.30,1.33],
   N48M:[1.36,1.42],N48H:[1.36,1.42],N52M:[1.43,1.48],
@@ -111,19 +111,37 @@ function resist(load:Load,sites:number,perSite:number){
       "Equal load sharing, no prying moment. Recheck eccentric loads and local retention."};
 }
 
-const nominalGradeMaxC=(grade?:string)=>{
+// Arnold's 151021 catalogue: 80 °C for plain grades up to N50, 60 °C for
+// plain N52 and N55, then by suffix. A thin disc can demagnetize sooner.
+export const nominalGradeMaxC=(grade?:string)=>{
   if(!grade)return 80;
-  const suffix=grade.toUpperCase().replace(/^N\d{2}/,"");
+  const name=grade.toUpperCase();
+  if(/^N5[2-9]$/.test(name))return 60;
+  const suffix=name.replace(/^N\d{2}/,"");
   return ({ "":80, M:100, H:120, SH:150, UH:180, EH:200, AH:220 } as Record<string,number>)[suffix]??80;
 };
 
-export function remanence(q:{grade?:string;br_t?:number}){
+// A real steel face never reaches the ideal image force at contact: plating,
+// roughness and saturation act like extra air. Fitted so that all twelve
+// supermagnete.de steel ratings checked, 5x3 to 30x10 mm in N42 and N45, come
+// out at or above this estimate. Their equivalent gap grows from 0.10 mm at
+// 6 mm diameter to 0.33 mm at 30 mm. The ideal formula reads 23-34% high.
+const steelGap=(face:Face)=>{
+  const d="diameter_mm" in face?face.diameter_mm:Math.sqrt(4*face.width_mm*face.length_mm/Math.PI);
+  return .07+.012*d;
+};
+
+// Br falls reversibly with heat: 0.12% per °C, 0.15% for N55 (Arnold). The
+// strong end stays at room temperature because release happens there too.
+export function remanence(q:{grade?:string;br_t?:number;service_c?:number}){
   if(q.br_t!==undefined&&q.grade)throw new Error("Choose br_t or a grade.");
   const named=q.grade?.toUpperCase();
   const grade=named&&Object.prototype.hasOwnProperty.call(grades,named)?named as keyof typeof grades:undefined;
   const listed=grade&&grades[grade];
-  const br:readonly [number,number]=q.br_t?[q.br_t,q.br_t]:listed||[1.17,1.48];
-  return {br,listed,basis:q.br_t?"specified-remanence":listed?"nominal-grade":"assumed-NdFeB-range"};
+  const room:readonly [number,number]=q.br_t?[q.br_t,q.br_t]:listed||[1.17,1.48];
+  const warm=q.br_t?0:Math.max(0,(q.service_c??20)-20);
+  const br:readonly [number,number]=[room[0]*Math.max(0,1-(grade==="N55"?.0015:.0012)*warm),room[1]];
+  return {br,listed,grade,basis:q.br_t?"specified-remanence":listed?"nominal-grade":"assumed-NdFeB-range"};
 }
 
 export function magnet(q:Magnet){
@@ -131,7 +149,7 @@ export function magnet(q:Magnet){
   const gap=(q.cover_mm??0)+(q.mate_cover_mm??0)+(q.clearance_mm??0);
   const dx=q.offset_x_mm??0,dy=q.offset_y_mm??0;
   if(steel&&(dx||dy))throw new Error("An infinite steel face has no alignment centre. Test finite edges in the real setup.");
-  const {br,listed,basis}=remanence(q);
+  const {br,listed,grade,basis}=remanence(q);
   const limits:string[]=[];
   if(q.cover_mm===undefined&&q.mate_cover_mm===undefined&&q.clearance_mm===undefined)limits.push("Assumes bare faces in contact. Include the actual skins, seating recess and slack before sizing the joint.");
   const sample=q.test?observed(q.test,gap):undefined;
@@ -140,11 +158,15 @@ export function magnet(q:Magnet){
     "Outside the measured gaps. Using pole estimate without extrapolating the test.");
   // Image magnet in a plane with infinite permeability. The reflected
   // pole sits just as far behind the plane. Count one real magnet.
-  const per_site_n=local?.range??br.map(b=>poleForceN(face,q.thickness_mm,steel?gap*2:gap,b,dx,dy)).sort((a,b)=>a-b);
+  const allowance=steel?steelGap(face):0;
+  const pull=(b:number,g:number)=>poleForceN(face,q.thickness_mm,steel?g*2:g,b,dx,dy);
+  const per_site_n=local?.range??br.map(b=>pull(b,gap+allowance)).sort((a,b)=>a-b);
   if(!local){
     if(!q.br_t&&!listed)limits.push("No matched remanence. This N35 to N52 comparison is illustrative and cannot bound ungraded stock.");
-    if(steel)limits.push("Ideal thick steel only. Thin, weakly magnetic, painted or saturated steel can hold much less. Include coating in the gap.");
-    if(!q.br_t)limits.push("Room-temperature grade range. Check the supplier curve at the actual temperature.");
+    if(steel)limits.push("Thick, flat, bare mild steel. Includes a "+allowance.toFixed(2)+" mm contact allowance fitted to published pull ratings. Thin, weakly magnetic, painted or saturated steel can hold much less. Include any coating in the gap.");
+    if(!q.br_t)limits.push(q.service_c!==undefined&&q.service_c>20?
+      "The weak end is reduced for the reversible loss at "+q.service_c+" °C. Permanent loss needs the supplier curve for this shape.":
+      "Room-temperature grade range. Check the supplier curve at the actual temperature.");
     limits.push("Uniform through-thickness magnetization with parallel faces. Check actual axial pull at this gap before relying on it.");
     if(dx||dy)limits.push("This is only the axial component. Use coupling for lateral forces, adjacent magnets and yaw.");
   }else{
@@ -173,7 +195,9 @@ export function magnet(q:Magnet){
   if(fit&&fit.headroom_mm>1e-8)limits.push("Pocket headroom can increase the gap. Include any unfilled recess on both sides in clearance_mm. The estimate uses the declared separation only.");
   return {status:"magnet",mate:q.mate,sites,parts,gap_mm:gap,
     basis:local?.basis??basis,
-    ...(!local?{br_t:br,source:q.br_t?"User-supplied remanence":"https://www.kjmagnetics.com/specs.asp"}:{source:q.test!.source,conditions:q.test!.conditions}),
+    ...(!local?{br_t:br,source:q.br_t?"User-supplied remanence":grade==="N33"?"Arnold Magnetic Technologies, sintered NdFeB N33, 151021":
+        grade==="N55"?"Ohama Magnet, spec-magnet10, N55":"https://www.kjmagnetics.com/specs.asp",
+      ...(steel?{steel_allowance_mm:allowance,ideal_contact_n:br.map(b=>pull(b,gap)).sort((a,b)=>a-b)}:{})}:{source:q.test!.source,conditions:q.test!.conditions}),
     per_site_n,...(over?{outside_temperature_rating:true}:{available_normal_n:available*sites}),
     ...(demand?{demand}:{}),...(fit?{pocket:fit}:{}),
     polarity:steel?"Confirm the mating surface attracts the magnet.":"Mark opposite poles on facing sides and test each pair before capture.",

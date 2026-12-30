@@ -72,7 +72,7 @@ test("References keep units and provenance and empty inventories cannot recurse"
     for(const axis of ["xy","edge","z"]) {
       const v=planning(grade,axis,reference);
       if(!v.range)continue;
-      assert.ok(v.witnesses.every(w=>w.moisture!=="wet" && /^https?:/.test(w.url)&& /^[a-f0-9]{64}$/.test(w.sha256)));
+      assert.ok(v.witnesses.every(w=>(w.moisture!=="wet" || /^P(?:PA|A)/.test(w.polymer)) && /^https?:/.test(w.url)&& /^[a-f0-9]{64}$/.test(w.sha256)));
       assert.ok(v.range[0]<=v.representative && v.representative<=v.range[1]);
     }
   }
@@ -91,7 +91,8 @@ test("User-specified axes, treatments and exposure match their actual reference 
   assert.equal((await get(grade,bend,{axis:"z",exposure:"dry"})).representative,2149);
   assert.equal((await get(grade,bend,{axis:"z",exposure:"conditioned"})).representative,428);
   assert.equal((await get(grade,bend,{axis:"z",exposure:"wet"})).representative,undefined);
-  assert.equal((await get(grade,bend,{axis:"z"})).representative,2149);
+  // Indoors is neither dried nor soaked, so both ends show.
+  assert.deepEqual((await get(grade,bend,{axis:"z"})).range,[428,2149]);
   const trans=await get(grade,"impact_kj_m2",{axis:"edge",exposure:"dry"});
   assert.equal(trans.representative,29.7);
   const temper={grade:"Stratasys FDM Nylon 12",direction:"xy",length_mm:100};

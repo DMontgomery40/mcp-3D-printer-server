@@ -6,6 +6,9 @@ import type {Exposure,Treatment} from "./estimate.js";
 import {tipResponse} from "./response.js";
 
 type Range=[number,number];
+// Largest dried-to-damp bending ratio in the published pairs: Ultrafuse PA,
+// 2149 MPa dry and 428 MPa conditioned (Z).
+const DAMP_NYLON=5;
 type RecordSource={source:string;conditions:string;exposure?:Exposure;treatment?:Treatment};
 export type Printed={
   infill_percent:number;pattern?:string;nozzle_mm?:number;
@@ -158,7 +161,7 @@ export function printedSection(p:Printed,axis:Axis,b:number,h:number){
   return construction(p,axis,b,h).printed;
 }
 
-type SectionData={low:number;high:number;modulus_mpa:number;conditioning?:string;evidence?:{basis?:string;coverage?:string;polymer?:string;representative_conditioning?:string}};
+type SectionData={low:number;high:number;modulus_mpa:number;conditioning?:string;room_humidity?:string;evidence?:{basis?:string;room_humidity?:string;coverage?:string;polymer?:string;representative_conditioning?:string}};
 // Deliberate sensitivity cases, not a constitutive law. The literature
 // measures different planes and sometimes a different kind of modulus.
 // See docs/printed-beams.md for the individual tests and their limitations.
@@ -286,6 +289,7 @@ export function printedBeam<T extends SectionData>(q:PrintedLoad,stock:T,layerSh
   const sparseRefWarning=q.printed && q.printed.infill_percent<100 && sparseRefMatch && Number(sparseRefMatch[1])<100
     ? [`reference modulus is from an already-infilled specimen (${sparseRefMatch[1]}% infill); applying sparse infill scaling double-counts porosity — supply a 100% dense control`]
     : [];
+  const damp=(stock.room_humidity??stock.evidence?.room_humidity)==="not_measured";
   const review=[...conditions(q,p.dense_control),...conditions(q,p.shear),
     ...conditions(q,p.measured_core).map(item=>"measured core "+item),...sparseRefWarning];
   const point=stock.low===stock.high;
@@ -374,21 +378,31 @@ export function printedBeam<T extends SectionData>(q:PrintedLoad,stock:T,layerSh
   const notes=open?{open_end:"A core or web-only scenario is disconnected, unresolved or beyond this model."}:{};
   const common={...basic,...notes,...(!solid?{model_check:historical}:{}),status:"estimate" as const,
     rigidity_n_mm2:D,rigidity_range_n_mm2:a.rigidity,stiffness_n_mm:stiffness,
-    ...(finite_rotation?{finite_rotation}:{}),
+    ...(finite_rotation?{finite_rotation,...rootStress()}:{}),
     ...(p.shear?{shear:p.shear}:layerShear?{shear_scenario:{kga_n:layerShear,
       basis:"Integrated layer shear using directional G/E sensitivity at the end values of each flexural input."}}:
       {shear_scenario:{g_over_e:ratios,kga_n:a.shear,
         basis:"Assumed directional sensitivity. Nominal core scales both E and G. The wider envelope includes web-only shear and bending alone."}}),limits};
+  // Root bending stress at the solved shape. It stays available at large
+  // rotation, where the load's lever arm shortens.
+  function rootStress(){
+    const at=(r:NonNullable<ReturnType<typeof solve>>,E:number)=>r.root_strain*E;
+    const range=[at(soft!,stock.low),at(stiff!,stock.high)].sort((x,y)=>x-y) as Range;
+    return {nominal_skin_stress_mpa:range[1],nominal_skin_stress_range_mpa:range};
+  }
   if(F===undefined)return {...common,travel_mm:[limit,limit],force_at_travel_n:forces,
+    ...rootStress(),
     scenario_force_n:open?[null,null]:[Math.min(...values.map(r=>r.force_n)),Math.max(...values.map(r=>r.force_n))],
     basis:"Elastic force at stroke. No failure load."};
   const moment=F*(three?L/4:L);
   const unit=F*L**3/(three?48:3);
   const lo=Math.min(...values.map(r=>r.travel_mm)),hi=open?null:Math.max(...values.map(r=>r.travel_mm));
   const comparison=limit===undefined?undefined:{
-    limit_mm:limit,relation:review.length?"check_conditions":open?"depends_on_inputs":
-      lo>limit?(!warning&&!finite?"exceeds_inputs":"exceeds_scenarios"):
+    limit_mm:limit,relation:review.length?"check_conditions":
+      lo>limit?(!warning&&!finite?"exceeds_inputs":"exceeds_scenarios"):open?"depends_on_inputs":
+      damp&&hi!==null&&hi<=limit&&hi*DAMP_NYLON>limit?"check_conditions":
       hi!==null&&hi<=limit?(!warning&&!finite?"within_inputs":"within_scenarios"):"depends_on_inputs",
+    ...(damp&&lo<=limit?{humidity:"No damp test for this nylon. Published nylons lose up to "+DAMP_NYLON+"x of their dried stiffness when damp. Keep the part dry in service, or test one at room humidity."}:{}),
     ...(warning||finite||hi===null||hi>=.8*limit?{optional_test:layerShear?"engineering":solid&&!three?"bend":"section",
       reason:"A measured bending response on this exact section could change the choice."}:{}),
     ...(solid&&!three&&!kga&&!finite?{required_ei_n_mm2:unit/limit,

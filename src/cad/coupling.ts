@@ -15,7 +15,7 @@ export type Coupling={
   diameter_mm?:number;thickness_mm?:number;gap_mm:number;grade?:string;br_t?:number;
   datum_mm?:[number,number,number];
   fixed:Site[];moving?:Site[];path?:Pose[];
-  opening_n?:number;release_max_n?:number;
+  opening_n?:number;release_max_n?:number;service_c?:number;
 };
 const num=(lo:number,hi:number)=>({type:"number",minimum:lo,maximum:hi});
 const obj=(properties:Record<string,unknown>,required:string[]=[])=>({type:"object",properties,required,additionalProperties:false});
@@ -27,7 +27,8 @@ export const couplingInput={...obj({diameter_mm:positive,thickness_mm:positive,g
   br_t:num(.01,2),datum_mm:{type:"array",minItems:3,maxItems:3,items:xy},fixed:layout,moving:layout,
   path:{type:"array",minItems:1,maxItems:48,
     items:obj({dx_mm:xy,dy_mm:xy,lift_mm:gap,turn_deg:num(-1080,1080)})},
-  opening_n:num(0,1e7),release_max_n:num(.001,1e7)},["gap_mm","fixed"]),
+  opening_n:num(0,1e7),release_max_n:num(.001,1e7),
+  service_c:{...num(-273,1500),description:"Hottest use. Lowers the weak end of a named grade. br_t is taken as already at temperature."}},["gap_mm","fixed"]),
   description:"Two printed members with parallel axial discs. Give the pole facing the seam at each fixed site. Sites may vary in diameter_mm, thickness_mm, signed face depth z_mm, and grade or br_t; top-level values act as defaults. By default the moving member mirrors polarity at the same XY shifted by gap_mm. Optional path of absolute moving poses from seat, positive turns CCW about local zero then translate. datum_mm is the torque origin on the moving part before that transform. Targets apply to direct axial withdrawal only."};
 
 type ResolvedSite={
@@ -41,7 +42,7 @@ function resolveSites(q:Coupling):{fixed:ResolvedSite[];moving:ResolvedSite[]}{
     const d=s.diameter_mm??q.diameter_mm, t=s.thickness_mm??q.thickness_mm;
     if(d===undefined||t===undefined||!(d>0&&t>0))
       throw new Error("Specify diameter_mm and thickness_mm either on the coupling or on every magnet site.");
-    const g=remanence({grade:s.grade??(s.br_t===undefined?q.grade:undefined),br_t:s.br_t??(s.grade===undefined?q.br_t:undefined)});
+    const g=remanence({grade:s.grade??(s.br_t===undefined?q.grade:undefined),br_t:s.br_t??(s.grade===undefined?q.br_t:undefined),service_c:q.service_c});
     const [lo,hi]=g.br;
     const zFace=s.z_mm??(isMoving?q.gap_mm:0);
     // Fixed mating face is +z (so centre is zFace - t/2; pole N on +z => polarity +1).

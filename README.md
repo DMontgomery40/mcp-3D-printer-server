@@ -132,7 +132,7 @@ In current development source, you can run a built checkout of `mcp-3d-printer-s
 - **"Will a 20.00 mm aluminum pin still slip into a 20.20 mm printed ASA bore at −20 °C?"**\
   It runs `fit` with thermal expansion and tolerance bands and flags when differential contraction turns a room-temperature clearance into an indeterminate fit.
 
-See the [standalone engineering reference](./docs/ENGINEERING.md) for verified tool calls across `beam`, `section`, `tension`, `contact`, `elastica`, `history`, evidence and instrument limits, and the 13 optional Material Lab protocols.
+See the [standalone engineering reference](./docs/ENGINEERING.md) for verified tool calls across `beam`, `section`, `tension`, `contact`, `elastica`, `history`, evidence and instrument limits, and the 15 optional Material Lab protocols.
 
 ## Counterpart
 
@@ -986,7 +986,7 @@ Unchanged declared inputs reuse immutable content-hash bundles, with `snapshot_b
 
 #### cad_examples
 
-The code engine's cookbook: nineteen worked build123d designs from simple to complex (cable clip, wall hook, drawer divider, organiser tray, plant pot, knurled knob, phone stand, swept headphone hook, lofted tool handle, shelf bracket, broom grip, desk-edge cable holder, threaded jar, desk-clamp headphone hook, bag clip, hinged box, bistable clicker, chainmail, trigger capo), each modelled on the best bought version of the thing, with what it is for, its concept, the published sizes it used and its script. Without arguments it lists them by purpose (`use_for`) with the pattern each shows; with `name` it returns one record and script. The `cad_design` prompt names every example by its purpose in one line, so a design worker chooses the one made for the nearest request before it chooses a mechanism. Read-only; needs no CAD runtime. The scripts are in `src/cad/examples/`.
+The code engine's cookbook: 23 worked build123d designs from simple to complex (cable clip, wall hook, drawer divider, organiser tray, plant pot, knurled knob, phone stand, swept headphone hook, lofted tool handle, shelf bracket, broom grip, desk-edge cable holder, threaded jar, desk-clamp headphone hook, bag clip, hinged box, bistable clicker, chainmail, trigger capo, spring grip mount and its gauge, axial test bar, magnetic catch). Each record says what it is for, its concept and, where one was used, the published sizes, with its script. Without arguments it lists them by purpose (`use_for`) with the pattern each shows; with `name` it returns one record and script. The `cad_design` prompt names every example by its purpose in one line, so a design worker chooses the one made for the nearest request before it chooses a mechanism. Read-only; needs no CAD runtime. The scripts are in `src/cad/examples/`.
 
 #### cad_check_fit
 

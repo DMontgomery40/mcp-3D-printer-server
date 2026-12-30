@@ -186,11 +186,14 @@ test("every cookbook example builds valid through cad_run, with the bodies its c
       if (e.name === "phone_stand") {
         const row = s.purpose.requirements.find(x => x.requirement.startsWith("rests on desk"));
         assert.equal(s.purpose.payloads[0].mass_g, 249);
-        assert.ok(Math.abs(row.tip_or_lift_threshold_g - 51.01) < 0.2);
-        assert.ok(row.modelled_printed_mass_g > row.tip_or_lift_threshold_g);
-        assert.equal(row.unverified_mass, true);
-        assert.ok(s.design_checks.findings.some(x => x.status === "unresolved" && /tipping or lift-off/.test(x.detail)));
+        // Bambu Studio's stock 0.20 mm profile slices this stand at 48.4 g. It
+        // has to stand at that weight, so it may not depend on a solid print.
+        assert.equal(s.ready, true, JSON.stringify(s.purpose.blocked));
+        assert.equal(row.status, "pass");
+        assert.ok(!(row.tip_or_lift_threshold_g > 40), JSON.stringify(row));
       }
+      // The clamp's own thread must match itself after export.
+      if (e.name === "desk_clamp_hook") assert.equal(s.ready, true, JSON.stringify(s.purpose.blocked));
       if (e.name === "axial_bar") {
         assert.equal(s.ready, true, JSON.stringify(s.purpose.blocked));
         assert.equal(s.design_checks.scope, "part");
@@ -215,7 +218,7 @@ test("every cookbook example builds valid through cad_run, with the bodies its c
       await fs.access(s.renders.perspective);
       assert.match(s.next, /^Read renders\.perspective/, e.name);
       // a design reports a number it computed through print(), without failing the run to read it
-      if (e.name === "cable_clip") assert.match(s.printed, /0\.2 mm per side\. Recovery and grip unverified/);
+      if (e.name === "cable_clip") assert.match(s.printed, /0\.15 mm per side, about 2\.1 % peak strain.*Recovery and grip unverified/);
       if (e.name === "bistable_clicker") assert.match(s.printed, /1\.80 %\. Snap, stop preload and recovery unverified/);
       if (["wall_hook", "swept_hook"].includes(e.name)) {
         assert.deepEqual(s.bodies.above_bed, [], e.name);
@@ -317,14 +320,14 @@ def rejects(name, **changes):
 clip = load("cable_clip")
 p = clip["P"]
 for gap, thickness, radius in ((3.6, 1.68, .7), (4.6, 1.26, .54), (4.4, 1.26, .5), (3.6, 1.68, .2)):
-    p.update(mouth=gap, lip_t=thickness, tip_r=radius)
+    p.update(squeeze=p["cable_d"] - gap, lip_t=thickness, tip_r=radius)
     solid = clip["build"]()
     assert solid.is_valid and len(solid.solids()) == 1
     # Split above the channel equator. Measure the nearest points on the two finished solids.
     z = p["seat_h"] + (p["cable_d"] + p["channel_clear"]) / 2
     left, right = (solid & (b.Pos(0, 0, z + 5) * b.Box(20, 20, 10))).solids()
     assert abs(left.distance_to(right) - gap) < 1e-5, (gap, radius)
-rejects("cable_clip", mouth=5.0)
+rejects("cable_clip", squeeze=0)
 rejects("cable_clip", tip_r=.7)
 
 estimate = load("bistable_clicker")["ideal_beam"]
@@ -352,6 +355,7 @@ for position in (.3, 0):
     common = tray_shape & other
     assert (bool(common) and sum(s.volume for s in common.solids()) > 100) == bool(position)
 
+rejects("hinged_box", box_h=30)
 rejects("desk_clamp_hook", desk_t=15)
 rejects("desk_clamp_hook", pitch=3.1)
 rejects("desk_clamp_hook", fit=1.3)

@@ -249,7 +249,7 @@ export const jointRecipes: readonly JointRecipe[] = [
     ],
     device_transfer_note: "BounceBerry X and SVEINS Ridgeline Gather Bag showcase multi-toolhead 75A/90A/95A on H3C; on 2-path or 1-path printers, substitute two stocked grades or single-grade lattice/wall grading and measure force-travel directly.",
     verify: [
-      "Never infer stiffness from Shore A/D (Gent 1958 overpredicts printed TPU modulus by 1.9x-5.9x); measure a printed compression/bend coupon.",
+      "Never infer stiffness from Shore A/D (Gent 1958 gives about 0.5x to 5.9x the published modulus of printed TPU); measure a printed compression/bend coupon.",
       "Verify inter-zone seam adhesion or mechanical interlock on the actual slice.",
     ],
     sources: [
