@@ -33,7 +33,8 @@ function changes(keys:Controls,dialect:Dialect,unresolved:Set<string>){
   for (const [key,value] of [[wall,keys.wall_loops],[fill,keys.sparse_infill_density],["layer_height",keys.layer_height],
     [prusa?"support_material":"enable_support",keys.enable_support],
     ["support_type",prusa?undefined:keys.support_type],
-    [prusa?"support_material_threshold":"support_threshold_angle",keys.support_threshold_angle]])
+    [prusa?"support_material_threshold":"support_threshold_angle",
+      studio&&keys.support_threshold_angle==="0"?undefined:keys.support_threshold_angle]])
     if(key&&value!==undefined)exact.set(key,value);
   const core=corePattern(p,studio);
   if(core)exact.set(prusa?"fill_pattern":"sparse_infill_pattern",core);

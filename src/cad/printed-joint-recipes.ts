@@ -242,7 +242,7 @@ export const jointRecipes: readonly JointRecipe[] = [
         geometry_grading_fallback: "Higher wall count / denser infill in a single stocked elastomer.",
       },
     ],
-    construction: "Separate stretch/cushion zones from load-bearing or anti-tear frames using distinct elastomer grades in one build, or substitute local infill/wall-count grading when only one elastomer grade is stocked. Note: jumping from 95A HF (~9.8 MPa) to 68D TPU-AMS (~1190 MPa) is a ~120x stiffness step and requires mechanical interlocking.",
+    construction: "Separate stretch/cushion zones from load-bearing or anti-tear frames using distinct elastomer grades in one build, or substitute local infill/wall-count grading when only one elastomer grade is stocked. Note: jumping from 95A HF (~9.8 MPa) to 68D TPU-AMS (~1190 MPa on its data sheet, worth confirming with a coupon) is a ~120x stiffness step and requires mechanical interlocking.",
     slicer_knobs: [
       "Match volumetric speed limits per elastomer grade (e.g. H3C profiles: 85A 3 mm^3/s, 90A 5.6 mm^3/s, 75A 2.85 mm 10 mm^3/s, TPU-AMS 12 mm^3/s).",
       "Dry hygroscopic TPUs before printing; keep soft TPU <=95A off standard AMS auto-feeders (use bypass/external direct path).",

@@ -24,10 +24,11 @@ def _components(V, F):
     return connected_components(A, directed=False)[1][inv]
 
 
-def _support_plane(V, F, n, area, body, *, preview=False):
+def _support_plane(V, F, n, area, body, *, preview=False, doubtful=None):
     """The top of a turntable or support plate the object stands on, as a plane (point, unit normal), or None: the
     largest face-up plane in the lower part of the piece, reaching wider than what stands on it. Fitted, not assumed
-    level: a turntable is often a degree or two off."""
+    level: a turntable is often a degree or two off. A round plate too close in size to what stands on it to tell goes
+    in the list doubtful instead."""
     sel = body[F[:, 0]]
     up = sel & (n[:, 2] > 0.9)
     if not up.any():
@@ -66,6 +67,8 @@ def _support_plane(V, F, n, area, body, *, preview=False):
             return None
     above_area, _ = _hull_shape(V[above][:, :2])
     if roundness < 0.8 or below_area < 2.5 * above_area:
+        if doubtful is not None and roundness >= 0.8 and below_area > 1.05 * above_area:
+            doubtful.append((point, normal))
         return None
     return point, normal
 
@@ -193,6 +196,15 @@ def _rect_yaw(xy):
     return best[1]
 
 
+def _above_doubtful(V, body, point, normal):
+    """What would be left if a plate that may be a turntable were cut away."""
+    height = (V[body] - point) @ normal
+    above = V[body][height > 0.5]
+    return {"top_z_mm": round(float(point[2]), 1), "size_above_mm": [round(float(v), 1) for v in (*np.ptp(above[:, :2], axis=0), height.max())],
+            "note": "A round plate lies under this object and was kept, since it is not much wider than what stands on it. If the "
+                    "photos show a turntable, the object alone is about size_above_mm (in the scan's own x and y)."}
+
+
 def _silhouettes(P, F, path, size):
     from PIL import Image, ImageDraw
     lo, hi = P.min(0), P.max(0)
@@ -215,6 +227,26 @@ def _silhouettes(P, F, path, size):
     sheet.save(path)
 
 
+def _stands_on_piece(V, F, label, piece_area, main):
+    """The piece that stands on the largest one, where that is a bare round plate, or None: a scan can leave a gap
+    between an object and its turntable, and the turntable is then the larger surface."""
+    plate = V[label == main]
+    size = np.ptp(plate, axis=0)
+    _, roundness = _hull_shape(plate[:, :2])
+    if roundness < 0.8 or size[2] > 0.25 * min(size[0], size[1]):
+        return None
+    top, lo, hi = plate[:, 2].max(), plate[:, :2].min(0), plate[:, :2].max(0)
+    for k in np.argsort(-piece_area):
+        if k == main or piece_area[k] < 0.02 * piece_area[main]:
+            continue
+        piece = V[label == k]
+        middle = (piece[:, :2].min(0) + piece[:, :2].max(0)) / 2
+        height = np.ptp(piece[:, 2])
+        if height > max(5.0, size[2]) and piece[:, 2].min() > top - max(3.0, 0.5 * size[2]) and (middle > lo).all() and (middle < hi).all():
+            return int(k)
+    return None
+
+
 def measure_scan(scan, picture="scan-measure.png", support=True, levels=10):
     """The object in a captured scan, measured once. scan: load_scan's trimesh (mm, Z up). Prints one JSON line,
     {"scan_measure": {...}}, saves the silhouettes as `picture` in the run folder, and returns the same dict with
@@ -231,12 +263,17 @@ def measure_scan(scan, picture="scan-measure.png", support=True, levels=10):
     label = _components(V, F)
     piece_area = np.bincount(label[F[:, 0]], area, label.max() + 1)
     main = int(np.argmax(piece_area))
+    stood = _stands_on_piece(V, F, label, piece_area, main) if support else None
+    separate = None
+    if stood is not None:
+        separate, main = np.ptp(V[label == main], axis=0), stood
     body = label == main
     # The ten largest removed pieces only: a noisy scan's thousands of specks are counted, not each measured.
     others = [int(k) for k in np.argsort(-piece_area) if k != main and piece_area[k] > 0]
     removed = [{"size_mm": [round(float(v), 1) for v in np.ptp(V[label == k], axis=0)], "area_mm2": round(float(piece_area[k]), 1)}
                for k in others[:10]]
-    plane = _support_plane(V, F, n, area, body) if support else None
+    doubtful = []
+    plane = _support_plane(V, F, n, area, body, doubtful=doubtful) if support and separate is None else None
     if plane is not None:
         # Stand the object on the support's plane, then keep what is above it.
         point, normal = plane
@@ -275,6 +312,8 @@ def measure_scan(scan, picture="scan-measure.png", support=True, levels=10):
     P = P - [centre[0], centre[1], 0]
     size = np.ptp(P, axis=0)
     size[2] = P[:, 2].max() - P[:, 2].min()
+    cut = 0.5 if plane is not None else 0.0     # the slice lost above the support still belongs to the object
+    size[2] += cut
     # The whole main piece in the same frame, support included: the size if the cut piece was the object's own base.
     whole = (V[body] - [0, 0, floor]) @ R.T
     uncut = np.ptp(whole, axis=0)
@@ -292,13 +331,18 @@ def measure_scan(scan, picture="scan-measure.png", support=True, levels=10):
         "frame": "Object frame: x along its long side, y across, z up from where it stands; centred on x and y.",
         "yaw_deg": round(float(np.degrees(yaw)) % 180, 1),
         "scan_size_mm": [round(float(v), 1) for v in scan_size],
-        "support_removed": None if plane is None else {
+        "support_removed": {
+            "separate_piece": True, "size_mm": [round(float(v), 1) for v in separate],
+            "note": "The largest piece was a bare round plate with another piece above it, so that piece was measured. If "
+                    "the plate is the object, measure it with support=False."} if separate is not None else None if plane is None else {
             "top_z_mm": round(float(plane[0][2]), 1), "tilt_deg": round(float(np.degrees(np.arccos(np.clip(plane[1][2], -1, 1)))), 1),
             "size_mm": [round(float(v), 1) for v in np.ptp(V[body & (V[:, 2] <= 0.5)], axis=0)],
             "uncut_size_mm": [round(float(v), 1) for v in uncut],
             "note": "A round plate wider than what stands on it was cut away as a turntable. If the photos show it is "
                     "the object's own base, design from uncut_size_mm instead."},
         "cut_mm": 0.5 if plane is not None else None,
+        **({"cut_note": "size_mm and volume_mm3 include the 0.5 mm cut off above the support. The returned mesh does not."} if plane is not None else {}),
+        **({"possible_support": _above_doubtful(V, body, *doubtful[0])} if doubtful else {}),
         "pieces_removed": removed,
         "pieces_removed_count": len(others),
         "profile": profile,
@@ -306,7 +350,11 @@ def measure_scan(scan, picture="scan-measure.png", support=True, levels=10):
         "picture": str(picture) if picture else None,
     }
     if obj.is_watertight:
-        report["volume_mm3"] = round(float(abs(obj.volume)), 1)
+        foot = 0.0
+        if cut:
+            flat = obj.triangles[(np.abs(obj.triangles[:, :, 2] - obj.vertices[:, 2].min()) < 1e-6).all(1)]
+            foot = float(np.linalg.norm(np.cross(flat[:, 1] - flat[:, 0], flat[:, 2] - flat[:, 0]), axis=1).sum() / 2)
+        report["volume_mm3"] = round(float(abs(obj.volume)) + cut * foot, 1)
     # The object as returned stands at z = 0, its cut face on the plate.
     obj.apply_translation([0, 0, -float(obj.vertices[:, 2].min())])
     if picture:

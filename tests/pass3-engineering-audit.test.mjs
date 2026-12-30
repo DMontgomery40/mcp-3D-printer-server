@@ -228,7 +228,7 @@ spec['hardware'] = [{'body':'a','mass_g':2.5},{'body':'b','mass_g':2.5}]
 r = of(look([('hook',hook(True)),('held:backpack',bag),('world:wall',wall()),('hardware:a',screw(-9)),('hardware:b',screw(9))], spec), 'screws into wall')
 # Moments about the bottom edge: 78.5 N * 34 mm / 8 mm / 2 screws = 167 N.
 import re
-assert r['status'] == 'pass' and abs(float(re.search(r'at least ([0-9.]+) N', r['says'])[1]) - 167) < 5, r
+assert r['status'] == 'pass' and abs(float(re.search(r'about ([0-9.]+) N', r['says'])[1]) - 167) < 5, r
 `));
 
 test("objects inside a wall and brutal press fits are refused, ordinary ones are not", runtime, () => py(`${world}

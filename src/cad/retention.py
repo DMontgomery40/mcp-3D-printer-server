@@ -13,7 +13,9 @@ import numpy as np
 
 AXES = [[s if j == i else 0 for j in range(3)] for i in range(3) for s in (1, -1)]
 MAX_RAYS = 24000
-CONTRAST = .45
+# Least cosine between the escape direction and a stop's face. A ball meets its socket's
+# mouth on a face 65 to 80 degrees off the pull, and still cannot pass.
+CONTRAST = .1
 
 
 def validate(d):
@@ -43,7 +45,7 @@ def _sites(surface, other, vector, travel, count):
     keep = np.flatnonzero(((tri.max(axis=1) >= low - .001) & (tri.min(axis=1) <= high + .001)).all(axis=1)
                            & (m.face_normals @ vector >= CONTRAST))
     if not len(keep):
-        return []
+        return [], []
     ranked = keep[np.argsort(-m.area_faces[keep], kind='stable')]
     if len(ranked) > count // 2:
         top = max(1, count // 4)
@@ -54,7 +56,9 @@ def _sites(surface, other, vector, travel, count):
                    (.48,.48,.04), (.04,.48,.48), (.48,.04,.48), (.98,.01,.01),
                    (.01,.98,.01), (.01,.01,.98), (.2,.4,.4), (.4,.2,.4), (.4,.4,.2))
     pts = np.einsum('ji,kil->jkl', np.array(barycentric),triangles).reshape((-1,3))
-    return pts[((pts >= low - .001) & (pts <= high + .001)).all(axis=1)][:count]
+    outward = np.tile(m.face_normals[ranked], (len(barycentric), 1))
+    inside = ((pts >= low - .001) & (pts <= high + .001)).all(axis=1)
+    return pts[inside][:count], outward[inside][:count]
 
 
 def _stop(site, other, vector, travel, allowance, count):
@@ -66,10 +70,10 @@ def _stop(site, other, vector, travel, allowance, count):
     radius = err + allowance
     if not math.isfinite(err) or radius >= travel:
         return None
-    samples, origins, depths, approach = [], [], [], []
+    samples, origins, inwards, depths, approach = [], [], [], [], []
     site_body = site['closed']
     # Include a tangency at the start, but reject a point embedded at rest.
-    for p in _sites(site, other, vector, travel, count):
+    for p, outward in zip(*_sites(site, other, vector, travel, count)):
         eps = 1e-6
         hits = body.ray_cast(p - eps * vector, p + travel * vector)
         if not hits:
@@ -88,6 +92,7 @@ def _stop(site, other, vector, travel, allowance, count):
             if d-entry > radius:
                 samples.append(p + d * vector)
                 origins.append(p)
+                inwards.append(-outward)
                 approach.append(max(entry, 0.))
                 depths.append(d)
     if not samples:
@@ -110,13 +115,14 @@ def _stop(site, other, vector, travel, allowance, count):
         # Reject sub-allowance specks/foils on `site` itself: the blocking feature
         # must extend deeper than `radius` behind the contact point and have
         # cross-sectional clearance exceeding half `radius`.
-        orig = origins[i]
+        # Look straight in from the face, since a sloped one is barely entered along the pull.
+        orig, inward = origins[i], inwards[i]
         probe_len = max(travel, 2.0 * radius + 1.0)
-        in_hits = site_body.ray_cast(orig - 1e-4 * vector, orig - probe_len * vector)
+        in_hits = site_body.ray_cast(orig + 1e-4 * inward, orig + probe_len * inward)
         site_span = probe_len if not in_hits else (probe_len - 1e-4) * in_hits[0].distance + 1e-4
         if site_span <= radius:
             continue
-        site_mid = orig - min(0.5 * site_span, radius) * vector
+        site_mid = orig + min(0.5 * site_span, radius) * inward
         if not any(s.is_inside(tuple(map(float, site_mid))) for s in solids_site):
             continue
         site_clear = float(fast_closest_distance(site['mesh'], np.asarray([site_mid]))[0])

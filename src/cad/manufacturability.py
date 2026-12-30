@@ -15,10 +15,10 @@ import manifold3d as mf
 def _material_thresholds(material):
     m = (material or "").upper()
     if re.search(r"(?<![A-Z0-9])(?:PET[- ]?G|TPU|TPE|ASA|ABS|P?PA(?:HT)?|NYLON|PC(?:TG)?|PVB|HIPS)(?![A-Z])", m):
-        return {"bridge_mm": 15.0, "mouth_mm": 12.0, "cantilever_mm": 8.0}
+        return {"bridge_mm": 15.0, "mouth_mm": 12.0, "cantilever_mm": 5.0}
     if re.search(r"(?<![A-Z0-9])PLA(?![A-Z])", m):
-        return {"bridge_mm": 24.0, "mouth_mm": 18.0, "cantilever_mm": 10.0}
-    return {"bridge_mm": 18.0, "mouth_mm": 14.0, "cantilever_mm": 9.0}
+        return {"bridge_mm": 24.0, "mouth_mm": 18.0, "cantilever_mm": 5.0}
+    return {"bridge_mm": 18.0, "mouth_mm": 14.0, "cantilever_mm": 5.0}
 
 
 def _safe_slice_union(mm, z, eps=1e-4):
@@ -326,7 +326,7 @@ def _shadow(triangles):
 
 
 MIN_AREA_MM2 = 25.0
-SLOPE_NZ = -0.98   # within about 11 degrees of flat, where a 0.2 mm layer steps out more than 1 mm, over two beads
+SLOPE_NZ = -0.96   # within about 16 degrees of flat, where a 0.2 mm layer steps out 0.7 mm and its outer bead lies on air
 MIN_PROJECTION_MM = 2.5
 
 

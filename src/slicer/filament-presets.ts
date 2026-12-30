@@ -663,12 +663,14 @@ export function validateCustomFilamentSpec(spec: CustomFilamentSpec, model?: str
   const fallback = limits ?? genericCeilings();
   const maxNozzle = fallback.nozzle;
   const maxBed = fallback.bed;
-  const maxChamber = fallback.chamber;
+  // A printer without a chamber heater ignores this value, and stock ASA and ABS presets carry it.
+  const maxChamber = fallback.chamber || 65;
 
   assertRange(s.nozzleTempInitial, "nozzleTempInitial", 1, maxNozzle, true);
   assertRange(s.nozzleTemp, "nozzleTemp", 1, maxNozzle, true);
-  assertRange(s.nozzleTempMin, "nozzleTempMin", 1, maxNozzle, true);
-  assertRange(s.nozzleTempMax, "nozzleTempMax", 1, maxNozzle, true);
+  // These two describe the filament, not what this print commands. Stock PPA-CF lists 320 °C on a 300 °C printer.
+  assertRange(s.nozzleTempMin, "nozzleTempMin", 1, 500, true);
+  assertRange(s.nozzleTempMax, "nozzleTempMax", 1, 500, true);
   if (s.nozzleTempMin !== undefined && s.nozzleTempMax !== undefined && s.nozzleTempMin > s.nozzleTempMax) {
     throw new Error("nozzleTempMin must not exceed nozzleTempMax.");
   }
@@ -1092,10 +1094,26 @@ export async function compileCustomFilamentProfile(
     delete overlay.instantiation;
   }
 
+  // A preset can hold one value per nozzle, and only the first is listed. An
+  // unchanged value must leave the others alone: the X2D's Bowden nozzle
+  // retracts 3 mm where its direct nozzle retracts 0.4 mm.
+  const PER_NOZZLE = new Set(["filament_retraction_length", "filament_retraction_speed", "filament_z_hop",
+    "filament_wipe_distance", "filament_dev_ams_drying_temperature", "filament_dev_ams_drying_time"]);
   const applyKey = (key: string, value: string) => {
-    const existing = baseFlat[key];
-    const count = Array.isArray(existing) && existing.length > 1 ? existing.length : 1;
-    overlay[key] = Array(count).fill(value);
+    const existing = overlay[key] ?? baseFlat[key];
+    if (!Array.isArray(existing) || existing.length < 2) { overlay[key] = [value]; return; }
+    const first = Number.parseFloat(String(existing[0])), next = Number.parseFloat(value);
+    const same = (v: unknown) => String(v) === value || Number.parseFloat(String(v)) === next;
+    if (same(existing[0])) return;
+    if (PER_NOZZLE.has(key)) {
+      overlay[key] = existing.map(v => String(v) === String(existing[0]) ? value : v);
+    } else if (key === "filament_max_volumetric_speed" && first > 0 && next > 0) {
+      // A high-flow nozzle keeps its share of the new limit.
+      overlay[key] = existing.map(v => {
+        const own = Number.parseFloat(String(v));
+        return Number.isFinite(own) ? String(Number((own * next / first).toFixed(2))) : value;
+      });
+    } else overlay[key] = Array(existing.length).fill(value);
   };
 
   const s = spec.settings ?? {};
@@ -1233,8 +1251,8 @@ export const FILAMENT_SLICER_SETTINGS_SCHEMA = {
   properties: {
     nozzleTempInitial: { type: "integer", minimum: 1, maximum: 350 },
     nozzleTemp: { type: "integer", minimum: 1, maximum: 350 },
-    nozzleTempMin: { type: "integer", minimum: 1, maximum: 350 },
-    nozzleTempMax: { type: "integer", minimum: 1, maximum: 350 },
+    nozzleTempMin: { type: "integer", minimum: 1, maximum: 500 },
+    nozzleTempMax: { type: "integer", minimum: 1, maximum: 500 },
     bedTempTexturedInitial: { type: "integer", minimum: 0, maximum: 150 },
     bedTempTextured: { type: "integer", minimum: 0, maximum: 150 },
     bedTempSmoothInitial: { type: "integer", minimum: 0, maximum: 150 },

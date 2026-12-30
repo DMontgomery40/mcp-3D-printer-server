@@ -35,6 +35,7 @@ import { EventEmitter } from 'events';
 import * as crypto from 'crypto';
 import { detectProfilesRoot } from '../slicer/profile-flatten.js';
 import { listModelPlates } from '../counterpart/model-plates.js';
+import { definedPlates } from '../slicer/prime-tower-placement.js';
 import { flattenOrcaFilament, flattenOrcaProcess } from '../slicer/filament-profiles.js';
 import { mergeProcessKeys } from '../slicer/print-quality.js';
 import {
@@ -1383,6 +1384,8 @@ export class STLManipulator extends EventEmitter {
           }
           const options: BambuSliceOptions = { ...bambuOptions };
           const overrideKeys = orcaProcessOverrides(processOverrides);
+          // Studio refuses an angle of 0, so its preset keeps its own. Orca accepts 0.
+          if (cliType === 'bambustudio' && overrideKeys.support_threshold_angle === '0') delete overrideKeys.support_threshold_angle;
           if (Object.keys(overrideKeys).length) options.processOverrides = overrideKeys;
           if (orcaProfiles.filamentProfiles.length > 0) {
             const legacyFilaments = orcaProfiles.filamentProfiles.join(';');
@@ -1391,7 +1394,7 @@ export class STLManipulator extends EventEmitter {
             }
             options.loadFilaments = legacyFilaments;
           }
-          const cliInput = planBambuCliInput(cliType, is3mf, options);
+          const cliInput = { ...planBambuCliInput(cliType, is3mf, options), ...(is3mf ? { plates: await definedPlates(stlFilePath) } : {}) };
           const profilesRoot = detectProfilesRoot(slicerPath, cliType);
           const preparer = new BambuCliProfilePreparer(path.join(this.tempDir, 'slicer-profiles'));
           const bundle = await preparer.prepare(
@@ -1563,7 +1566,7 @@ export class STLManipulator extends EventEmitter {
             throw new Error(`Slicer exited successfully but did not write ${bambuExport.producedPath}.`);
           }
           await normalize3mfMetadata(bambuExport.producedPath);
-          await assertSlicedProjectOutput(bambuExport.producedPath);
+          await assertSlicedProjectOutput(bambuExport.producedPath, bambuOptions?.slicePlate);
           const explicitPerSlot = Boolean(bambuOptions?.loadFilaments && bambuOptions.loadFilaments.split(';').map(s => s.trim()).filter(Boolean).length > 1);
           await assertSlicedMaterialsMatchProject(bambuOptions?.originalFilamentProject ?? stlFilePath, bambuExport.producedPath, bambuOptions?.slicePlate, explicitPerSlot);
           // An older Studio can ignore a rack argument and still exit successfully.

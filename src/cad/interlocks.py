@@ -720,7 +720,8 @@ def _eval_direction(
                         },
                     }
             elif t_witness <= iface_max_free_play + 1e-6:
-                fc_lo, fc_hi = _bracket_first_contact(f_witness, a_it['solid'], u, 0.0, t_witness, budget)
+                # The whole piece, since a thin lip is met before the slice of it caught at full travel.
+                fc_lo, fc_hi = _bracket_first_contact(f_it['solid'], a_it['solid'], u, 0.0, t_witness, budget)
                 return {
                     'label': dspec['label'],
                     'vector': [round(float(c), 7) for c in u],

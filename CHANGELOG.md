@@ -11,7 +11,15 @@
   - Overhang checks flag a shallow slope over its whole length, pass round holes, and report a small room's true width.
   - The sliced-toolpath check measures the gap to supported material instead of the path length, adds `longest_unsupported_path_mm`, no longer refuses a wide flange as floating, sees a 0.3 mm clearance as a gap, and checks vase walls that step out too far.
   - The hinged box, threaded jar, cable clip and trigger capo stay correct when their sizes change.
-  - Two-nozzle advice is specific to H2D, H2C and X2D.
+  - Two-nozzle advice is specific to H2D, H2C and X2D. Chamber heat is no longer suggested for PLA, PETG or TPU.
+  - The pull on the most loaded screw follows the usual rigid-plate bolt-group rule. Self-tapping screws, heat-set inserts and flexible parts are not refused as brutal press fits; `hardware` entries take `"fit": "thread"`, `"heat_set"` or `"press"`.
+  - Dried nylon strength is not taken for its strength in a room (`damp_low_mpa`), and a magnet of unknown grade stops at 60 °C.
+  - The sliced-toolpath check also catches slopes of 12–15° and short arms held at one end.
+  - Scan touch-up keeps the size of boxes, balls and pencil points, closes the underside of a ring as a ring, and leaves off a separate turntable. A flat piece that might be part of the object is reported as `possible_support` instead of removed.
+  - A ball held in its socket counts as retained, and a ball that fits through the mouth does not.
+- Slicing a 3MF with several plates in Bambu Studio or OrcaSlicer keeps its layout. Studio used to move everything to the first plate, so a request for plate 2 came back empty and was reported as a success. An empty result for the selected plate is now an error, and the prime tower is placed in each plate's own frame.
+- Custom filament settings keep the separate values of each nozzle. Bambu's own ASA and PPA-CF temperatures are accepted on printers without a heated chamber.
+- `support_threshold_angle: 0` leaves Bambu Studio's own angle in place, because Studio's command line accepts only 1 to 90.
 
 ## [1.2.115] – 2026-12-28
 

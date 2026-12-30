@@ -525,6 +525,7 @@ function passStock(request:StockRequest,supplied?:Inventory,allRuns=false) {
     ...(request.detail?{availableTools:snapshot.availableTools,limits:"Treat measurements as local only under the recorded process, property, counterface and conditions. Query by test and conditions for a specific run. Spares require a swap."}:{})};
 }
 
+const DAMP_NYLON_STRENGTH=2.8;
 // A beam that meets its travel limit can still snap. Compare the root stress
 // with published bending strength for the same grade and direction.
 function withStrength(q:NonNullable<Request["beam"]>,out:ReturnType<typeof beam>){
@@ -534,12 +535,16 @@ function withStrength(q:NonNullable<Request["beam"]>,out:ReturnType<typeof beam>
   const known=planning(q.grade,q.axis,catalog(),q.family,q.exposure,"flexural_strength_mpa",q.treatment);
   if(!known.range)return {...out,strength:{status:"unknown" as const,root_stress_mpa:demand,
     reason:"No published bending strength for this grade and direction. Travel alone does not show that it holds."}};
-  const [low,high]=known.range;
+  // Dried nylon overstates what a part at room humidity holds. The published
+  // dry and wet pairs for PA6-CF20 and PA6-GF25 fall to about a third.
+  const dried="room_humidity" in known&&known.room_humidity==="not_measured";
+  const [low,high]=dried?[Number((known.range[0]/DAMP_NYLON_STRENGTH).toFixed(1)),known.range[1]]:known.range;
   const status=demand>high?"exceeds_published":demand>low?"within_published_spread":"below_published";
   const strength={status,root_stress_mpa:demand,published_mpa:known.range,basis:known.basis,
+    ...(dried?{damp_low_mpa:low}:{}),
     limits:"Short-term test strength, not an allowable. Notches, layer defects, fatigue and long-held load all lower it."};
   if(status==="below_published")return {...out,strength};
-  const reason="Root bending stress "+demand.toFixed(1)+" MPa reaches the published "+low+"–"+high+" MPa bending strength. The part can break before it meets the travel limit.";
+  const reason="Root bending stress "+demand.toFixed(1)+" MPa reaches the "+(dried?"damp-to-dry ":"published ")+low+"–"+high+" MPa bending strength. The part can break before it meets the travel limit.";
   const comparison="comparison" in out?out.comparison as {relation:string}|undefined:undefined;
   return {...out,strength:{...strength,reason},
     ...(comparison?{comparison:{...comparison,relation:/^exceeds/.test(comparison.relation)?comparison.relation:"check_conditions",reason}}:{})};

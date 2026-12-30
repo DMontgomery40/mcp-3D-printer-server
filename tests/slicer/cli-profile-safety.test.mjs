@@ -723,6 +723,31 @@ test('pauses on a multi-plate project need one plate, or the other plates would 
   assert.deepEqual(JSON.parse(await fs.readFile(f.customCapture, 'utf8')).gcodes.map(g => [g.type, Number(g.print_z.toFixed(4))]), [['PausePrint', 1.6]]);
 });
 
+test('a project with several plates keeps its layout, and a plate that comes out empty is an error', async t => {
+  const f = await fixture(t);
+  const input = await studioProject(f, 2);
+  const arrange = async () => { const a = await f.args(); return a[a.indexOf('--arrange') + 1]; };
+  await f.slice({ slicePlate: 1 }, undefined, input);
+  assert.equal(await arrange(), '0');
+  await f.slice({ slicePlate: 0 }, undefined, input);
+  assert.equal(await arrange(), '0');
+  // The CLI can exit 0 with a project that lists its plates and holds no G-code for the one asked for.
+  await fs.copyFile(input, f.slicedFixture);
+  await assert.rejects(f.slice({ slicePlate: 2, bedType: 'cool_plate' }, undefined, input), /no G-code for plate 2/);
+});
+
+test('a support angle of 0 leaves the angle of a Bambu Studio preset, and reaches OrcaSlicer', async t => {
+  // Bambu Studio's CLI accepts 1 to 90 for support_threshold_angle; OrcaSlicer's accepts 0.
+  for (const [slicerType, wanted] of [['bambustudio', '30'], ['orcaslicer-bambulab', '0']]) {
+    const f = await fixture(t, slicerType);
+    const process = JSON.parse(await fs.readFile(f.processFile, 'utf8'));
+    await fs.writeFile(f.processFile, JSON.stringify({ ...process, support_threshold_angle: '30' }));
+    await new STLManipulator(path.join(f.root, 'angle')).sliceSTL(f.stl, slicerType, f.executable, undefined, undefined,
+      'Bambu Lab SAFETY 0.4 nozzle', undefined, {}, { supportThresholdAngle: 0 });
+    assert.equal(String(JSON.parse(await fs.readFile(f.capture + '.process.json', 'utf8')).support_threshold_angle), wanted, slicerType);
+  }
+});
+
 test('supertack_plate reaches the CLI as Bambu Studio\'s own "Supertack Plate" bed type', async t => {
   // curr_bed_type's enum key (Bambu Studio 02.08.02.61 PrintConfig.cpp:437-445). A real slice with it on Nov 6
   // wrote plate_1.json bed_type supertack_plate and heated the bed to the SuperTack temperature.

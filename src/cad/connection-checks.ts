@@ -394,9 +394,12 @@ function evaluateConnection(row:Magnetic,companionKinds:string[]=[]) {
   if(!row.gap_limits_mm)notes.push("Nominal separation from use(). Include adhesive thickness and compare the largest and smallest seating gaps before committing.");
   if(row.service_c!==undefined&&row.rated_c!==undefined&&row.service_c>row.rated_c)issues.push("Service exceeds the stated magnet temperature limit.");
   if(row.service_c!==undefined&&row.rated_c===undefined){
-    const grades=[...q.fixed,...(q.moving??[])].map(s=>s.grade??(s.br_t===undefined?q.grade:undefined)).filter((g):g is string=>!!g);
-    const ceiling=Math.min(...grades.map(nominalGradeMaxC));
-    if(row.service_c>ceiling)issues.push("Service at "+n(row.service_c)+" °C exceeds the usual "+ceiling+" °C limit for this magnet grade. Use a higher-temperature grade or give the supplier's rating.");
+    // Unnamed stock gets the lowest usual limit. A low supplied remanence is not neodymium.
+    const ceiling=Math.min(...[...q.fixed,...(q.moving??[])].flatMap(s=>{
+      const br=s.br_t??(s.grade?undefined:q.br_t);
+      return br!==undefined&&!s.grade&&br<1?[]:[nominalGradeMaxC(s.grade??(s.br_t===undefined?q.grade:undefined))];
+    }));
+    if(row.service_c>ceiling)issues.push("Service at "+n(row.service_c)+" °C exceeds the usual "+ceiling+" °C limit for "+(q.grade||q.fixed.some(s=>s.grade)?"this magnet grade":"unnamed neodymium stock")+". Use a higher-temperature grade or give the supplier's rating.");
   }
   if(row.grade_basis==="sensitivity")
     notes.push("Illustrative grade "+(row.illustrative_grade??"cited")+" treated as sensitivity only; full assumed NdFeB range ("+n(weak)+"–"+n(strong)+" N) preserved because actual stock grade is unconfirmed.");

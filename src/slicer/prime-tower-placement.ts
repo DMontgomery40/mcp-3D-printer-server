@@ -1,4 +1,5 @@
-import { readSafe3mfArchive } from "../safety/archive.js";
+import { inspectSafe3mfFile, readSafe3mfArchive } from "../safety/archive.js";
+import { plateOrigin } from "./plate-frame.js";
 
 export interface PlateRect {
   minX: number;
@@ -140,11 +141,27 @@ function plateInfoFromConfig(xml: string, plate: number): { ids: Set<string>; or
   return foundAny ? { ids: new Set(), originX: 0, originY: 0 } : undefined;
 }
 
+/** How many build plates a 3MF lays its objects out on; 0 when it does not say. */
+export async function definedPlates(threeMfPath: string): Promise<number> {
+  const { archive } = await inspectSafe3mfFile(threeMfPath);
+  const settings = await archive.read("Metadata/model_settings.config");
+  return (settings?.toString("utf8").match(/<plate>/g) ?? []).length;
+}
+
+/** The plates of a sliced 3MF that hold G-code, 1-based. */
+export async function slicedPlates(threeMfPath: string): Promise<number[]> {
+  const { archive } = await inspectSafe3mfFile(threeMfPath);
+  return archive.names().flatMap(name => {
+    const match = /^Metadata\/plate_(\d+)\.gcode$/.exec(name);
+    return match && (archive.sizeOf(name) ?? 1) > 0 ? [Number(match[1])] : [];
+  }).sort((a, b) => a - b);
+}
+
 /**
  * Extracts exact transformed XY bounding boxes for all build items on the selected plate of a 3MF,
  * without modifying the source file. Returns `[]` for non-3MF or unreadable inputs.
  */
-export async function extractPlateFootprints(threeMfPath: string, plate?: number): Promise<PlateRect[]> {
+export async function extractPlateFootprints(threeMfPath: string, plate?: number, printableArea?: unknown): Promise<PlateRect[]> {
   if (!/\.3mf$/i.test(threeMfPath)) return [];
   try {
     const { zip } = await readSafe3mfArchive(threeMfPath);
@@ -166,37 +183,33 @@ export async function extractPlateFootprints(threeMfPath: string, plate?: number
     if (!rootModel || !rootModel.buildItems.length) return [];
 
     let allowedIds: Set<string> | undefined;
-    let originX = 0, originY = 0;
+    let originX = 0, originY = 0, plates = 0;
     if (plate && plate > 0) {
       const cfgKey = Object.keys(zip.files).find((k) => k.toLowerCase() === "metadata/model_settings.config");
       if (cfgKey) {
         const cfgXml = await zip.files[cfgKey]!.async("string");
         const info = plateInfoFromConfig(cfgXml, plate);
+        plates = (cfgXml.match(/<plate>/g) ?? []).length;
         if (info) {
           allowedIds = info.ids;
           originX = info.originX;
           originY = info.originY;
         }
       }
-      // Also check slice_info/plate_origin if plate >= 2 had explicit origin in project_settings.config.
+      // Plates sit in Studio's grid, sized by the target printer's bed. The
+      // project may name no printer, so the caller's machine profile decides.
       if (plate >= 2 && originX === 0 && originY === 0) {
+        let area = printableArea;
         const projKey = Object.keys(zip.files).find((k) => k.toLowerCase() === "metadata/project_settings.config");
         if (projKey) {
           try {
             const proj = JSON.parse(await zip.files[projKey]!.async("string")) as Record<string, unknown>;
-            const bed = parsePointsRect(proj.printable_area);
-            if (bed && Number.isFinite(bed.maxX - bed.minX) && bed.maxX > bed.minX) {
-              // Bambu Studio's multi-plate canvas places plates in a grid spaced by 1.2 * bedWidth.
-              const strideX = (bed.maxX - bed.minX) * 1.2;
-              if (allowedIds && allowedIds.size > 0) {
-                const sampleItem = rootModel.buildItems.find(it => allowedIds!.has(it.objectId));
-                if (sampleItem && sampleItem.transform[9] > bed.maxX) {
-                  originX = Math.floor(sampleItem.transform[9] / strideX) * strideX;
-                }
-              }
-            }
+            if (parsePointsRect(proj.printable_area)) area = proj.printable_area;
           } catch { /* ignore */ }
         }
+        const bed = parsePointsRect(area);
+        if (bed && plates >= plate && bed.maxX > bed.minX && bed.maxY > bed.minY)
+          [originX, originY] = plateOrigin(plate, plates, [bed.maxX - bed.minX, bed.maxY - bed.minY]);
       }
     }
     if (allowedIds && allowedIds.size === 0) return [];

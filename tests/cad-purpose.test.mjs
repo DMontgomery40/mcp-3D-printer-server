@@ -825,7 +825,7 @@ test("a support that a load does not reach shares it only where the load would t
 
 test("a load nothing bears neither keeps a post from tipping nor is left out where it tips it", runtime, () => {
   const [, , , lid] = verdicts("project_posts.py", [[{}, ["rests on desk (Left post)", /^gravity with weight held elsewhere: reaches or crosses a tipping edge/]], [{ arm: 20 }, ["rests on desk (Left post)", /^gravity: reaches or crosses a tipping edge/]],
-    [{ foot: 160 }, null], [{ foot: 160, lid: true }, null]]);
+    [{ foot: 220 }, null], [{ foot: 220, lid: true }, null]]);
   for (const part of ["Left post + Lid", "Right post + Lid"]) {       // the weight goes with the 7.4 g lid that lies on it
     const force = (name) => lid.purpose.loads.find((l) => l.part === part && l.case === name).force_n;
     assert.ok(Math.abs(force("gravity") - force("gravity with weight held elsewhere") - 0.20744 * 9.81) < 0.02, part + JSON.stringify(lid.purpose.loads));
@@ -1051,7 +1051,7 @@ test("a press is tried all over the screen use() shows, and only its middle, sai
   const [edge, middle, deeper, small] = arms([
     [{ ...on, base: 80 }, ON_DESK, ["rests on desk", /^gravity \+ 1\.5 N on the screen of phone, at the point that tips it most: reaches or crosses a tipping edge$/]],
     [{ ...on, base: 80, screen: "" }, ON_DESK],
-    [{ ...on, base: 100 }, ON_DESK],
+    [{ ...on, base: 120 }, ON_DESK],
     [{ ...on, screen: "small" }, ON_DESK],
     [{ ...on, screen: "back" }, ON_DESK, ["faces user (phone)", /17\d deg off/]],
     [{ ...on, screen: "inside" }, ON_DESK, ["screen of phone", /inside held:phone, where nobody can touch it/]],

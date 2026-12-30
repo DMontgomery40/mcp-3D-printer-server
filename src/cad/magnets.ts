@@ -114,7 +114,8 @@ function resist(load:Load,sites:number,perSite:number){
 // Arnold's 151021 catalogue: 80 °C for plain grades up to N50, 60 °C for
 // plain N52 and N55, then by suffix. A thin disc can demagnetize sooner.
 export const nominalGradeMaxC=(grade?:string)=>{
-  if(!grade)return 80;
+  // An unknown grade can be as weak as N52.
+  if(!grade)return 60;
   const name=grade.toUpperCase();
   if(/^N5[2-9]$/.test(name))return 60;
   const suffix=name.replace(/^N\d{2}/,"");

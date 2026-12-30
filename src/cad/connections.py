@@ -387,7 +387,8 @@ def _seat(solid, centre, frame, diameter, thickness, method, name):
                  for u,v in [(0,0),(.72,0),(0,.72),(-.72,0),(0,-.72)]]
     rim_z = [margins(centre+frame[:,0]*(.85*r*math.cos(k*math.pi/4))+frame[:,1]*(.85*r*math.sin(k*math.pi/4)),along,t)
              for k in range(8)]
-    covers = [all(m[sign] is not None and m[sign] <= max_cover for m in margins_z) for sign in range(2)]
+    # The rim carries the disc, so a push-out hole in the middle of the floor leaves a sound seat.
+    covers = [all(m[sign] is not None and m[sign] <= max_cover for m in margins_z[1:]) for sign in range(2)]
     front_lip = covers[0] or sum(m[0] is not None and m[0] <= max_cover for m in rim_z) >= 6
     depths = [m for row in margins_z for m in row if m is not None and m <= max_cover]
     if not depths or min(depths)>.5 or not (any(covers) or front_lip):
