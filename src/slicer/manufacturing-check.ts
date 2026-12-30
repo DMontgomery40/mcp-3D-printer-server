@@ -376,10 +376,11 @@ function parseSliceInfoForPlate(
   plateIndex: number,
 ): { count: number; labelEnabled: boolean; supportUsed: boolean } {
   if (!xml) return { count: 0, labelEnabled: false, supportUsed: false };
+  const cleanXml = xml.replace(/<!--[\s\S]*?-->/g, "");
   const targetIndex = String(plateIndex + 1);
-  const plateBlocks = xml.match(/<plate\b[^>]*>[\s\S]*?<\/plate>/gi) ?? [];
+  const plateBlocks = cleanXml.match(/<plate\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?<\/plate>/gi) ?? [];
   const metaValue = (block: string, keyName: string): string | undefined => {
-    for (const m of block.matchAll(/<metadata\b([^>]*)\/?>/gi)) {
+    for (const m of block.matchAll(/<metadata\b((?:"[^"]*"|'[^']*'|[^>"'])*)\/?>/gi)) {
       const attrs = m[1];
       const k = /(?:^|\s)key\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
       const key = k?.[1] ?? k?.[2];

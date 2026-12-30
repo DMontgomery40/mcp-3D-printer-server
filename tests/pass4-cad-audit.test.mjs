@@ -431,6 +431,7 @@ cases = [
     ("Car seat organizer for car charger", [{"body": "car charger", "mass_g": 80}], [{"body": "seat", "by": "screw"}], True),
     ("Holder mounted in car for car keys", [{"body": "car keys", "mass_g": 45}], [{"body": "wall", "by": "screw"}], True),
     ("Holder for car keys mounted in car", [{"body": "car keys", "mass_g": 45}], [{"body": "wall", "by": "screw"}], True),
+    ("Holder for car keys mounted inside of my car", [{"body": "car keys", "mass_g": 45}], [{"body": "door", "by": "screw"}], True),
     ("Garage wall rack for bike frame", [{"body": "bike frame", "mass_g": 2000}], [{"body": "wall", "by": "screw"}], False),
     ("Rack on wall for bike frame", [{"body": "bike frame", "mass_g": 2000}], [{"body": "wall", "by": "screw"}], False),
     ("Desk tray for car keys", [{"body": "car keys", "mass_g": 45}], [{"body": "desk", "by": "rests"}], False),

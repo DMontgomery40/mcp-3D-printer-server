@@ -18,6 +18,7 @@ import {
 import { compareControls } from '../dist/slicer/compare-controls.js';
 import { chooseClearPrimeTowerPosition, definedPlates, fitPlatesToBed, fittedPlateFootprints, occupiedPlates } from '../dist/slicer/prime-tower-placement.js';
 import { listModelPlates } from '../dist/counterpart/model-plates.js';
+import { readProjectTowerPosition } from '../dist/slicer/project-filaments.js';
 import { profileJsonFiles } from '../dist/slicer/profile-files.js';
 import { flattenForCli } from '../dist/slicer/profile-flatten.js';
 import { sliceCacheKey } from '../dist/slicer/slice-cache.js';
@@ -625,4 +626,48 @@ test('Pass 4: listModelPlates parses reversed XML attributes on multi-plate proj
   assert.deepEqual(listed.plates[0].instances, [{ identify_id: 11, name: 'Base' }]);
   assert.equal(listed.plates[1].name, 'Plate Two');
   assert.deepEqual(listed.plates[1].instances, [{ identify_id: 21, name: 'Lid' }]);
+});
+
+test('Pass 4: XML comments, paired metadata tags, partial plate_origin axes, process-only towers, and > in XML names all work cleanly', async () => {
+  const dir = await trackedMkdtemp(path.join(os.tmpdir(), 'pass4-xml-edges-'));
+  const box = (id) => `<object id="${id}" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="20" y="0" z="0"/><vertex x="20" y="20" z="0"/><vertex x="0" y="20" z="0"/><vertex x="0" y="0" z="10"/><vertex x="20" y="0" z="10"/><vertex x="20" y="20" z="10"/><vertex x="0" y="20" z="10"/></vertices><triangles><triangle v1="0" v2="2" v3="1"/><triangle v1="4" v2="5" v3="6"/></triangles></mesh></object>`;
+
+  // 1. Commented-out printable="0" item must NOT hide plate 2 from occupiedPlates.
+  const commentZip = new JSZip();
+  commentZip.file('3D/3dmodel.model', `<model unit="millimeter"><resources>${box(1)}${box(2)}</resources><build><item objectid="1" printable="1"/><!-- <item objectid="2" printable="0"/> --><item objectid="2" printable="1"/></build></model>`);
+  commentZip.file('Metadata/model_settings.config', '<config><plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="1"/><metadata key="instance_id" value="0"/></model_instance></plate><plate><metadata key="plater_id" value="2"/><model_instance><metadata key="object_id" value="2"/><metadata key="instance_id" value="0"/></model_instance></plate></config>');
+  const commentPath = path.join(dir, 'comment.3mf');
+  await fs.writeFile(commentPath, await commentZip.generateAsync({ type: 'nodebuffer' }));
+  assert.deepEqual(await occupiedPlates(commentPath), [1, 2]);
+
+  // 2. Paired <metadata ...></metadata> tags stay well-formed after fitPlatesToBed, and declaring only plate_origin_y preserves implicit X origin!
+  const pairedZip = new JSZip();
+  pairedZip.file('3D/3dmodel.model', `<model unit="millimeter"><resources>${box(1)}${box(2)}</resources><build><item objectid="1" transform="1 0 0 0 1 0 0 0 1 118 118 0"/><item objectid="2" transform="1 0 0 0 1 0 0 0 1 425.2 118 0"/></build></model>`);
+  pairedZip.file('Metadata/model_settings.config', '<config><plate><metadata key="plater_id" value="1"></metadata><metadata key="plate_origin_y" value="0"></metadata><model_instance><metadata key="object_id" value="1"/></model_instance></plate><plate><metadata key="plater_id" value="2"></metadata><metadata key="plate_origin_y" value="0"></metadata><model_instance><metadata key="object_id" value="2"/></model_instance></plate></config>');
+  pairedZip.file('Metadata/project_settings.config', JSON.stringify({ printable_area: ['0x0', '256x0', '256x256', '0x256'], wipe_tower_x: ['110', '110'], wipe_tower_y: ['110', '110'] }));
+  const pairedPath = path.join(dir, 'paired.3mf');
+  await fs.writeFile(pairedPath, await pairedZip.generateAsync({ type: 'nodebuffer' }));
+  const moved = await fitPlatesToBed(pairedPath, ['0x0', '180x0', '180x180', '0x180'], dir);
+  const movedZip = await JSZip.loadAsync(await fs.readFile(moved));
+  const movedModel = await movedZip.file('3D/3dmodel.model').async('string');
+  const xs = [...movedModel.matchAll(/transform="([^"]*)"/g)].map(m => Number(m[1].split(' ')[9]));
+  assert.deepEqual(xs, [80, 296]);
+  const movedCfg = await movedZip.file('Metadata/model_settings.config').async('string');
+  assert.ok(!movedCfg.includes('/><\/metadata>'), `malformed paired metadata tag: ${movedCfg}`);
+  assert.match(movedCfg, /<metadata key="plate_origin_y" value="0"><\/metadata>/);
+
+  // 3. Process-only project_settings.config (no filament arrays) still exposes embedded wipe_tower_x/y via readProjectTowerPosition.
+  assert.deepEqual(await readProjectTowerPosition(pairedPath), { wipe_tower_x: ['110', '110'], wipe_tower_y: ['110', '110'] });
+
+  // 4. Names containing '>' and single-quoted object IDs survive listModelPlates + filament discovery.
+  const gtZip = new JSZip();
+  gtZip.file('3D/3dmodel.model', `<model unit="millimeter"><resources>${box(1)}</resources><build><item objectid="1"/></build></model>`);
+  gtZip.file('Metadata/model_settings.config', `<config><object id='1'><metadata key="name" value="Lid > 30 mm"/><metadata key="extruder" value="2"/></object><plate><metadata key="plater_id" value="1"/><metadata key="plater_name" value="Parts > 30 mm"/><model_instance><metadata key="object_id" value="1"/><metadata key="instance_id" value="0"/><metadata key="identify_id" value="7"/></model_instance></plate></config>`);
+  gtZip.file('Metadata/project_settings.config', JSON.stringify({ filament_colour: ['#111111', '#22CC44'], filament_type: ['PLA', 'PETG'] }));
+  const gtPath = path.join(dir, 'gt-names.3mf');
+  await fs.writeFile(gtPath, await gtZip.generateAsync({ type: 'nodebuffer' }));
+  const gtListed = await listModelPlates(gtPath);
+  assert.equal(gtListed.plates[0].name, 'Parts > 30 mm');
+  assert.deepEqual(gtListed.plates[0].instances, [{ identify_id: 7, name: 'Lid > 30 mm' }]);
+  assert.deepEqual(gtListed.plates[0].filaments.map(f => f.index), [2]);
 });

@@ -17,7 +17,7 @@ import type { SliceProbe } from "./slice-cache.js";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { inspectProjectFilaments, resolveProjectFilamentPaths } from "./project-filaments.js";
+import { inspectProjectFilaments, readProjectTowerPosition, resolveProjectFilamentPaths } from "./project-filaments.js";
 import { definedPlates, fittedPlateFootprints, occupiedPlates, slicedPlates } from "./prime-tower-placement.js";
 import { flattenForCli, detectProfilesRoot, resolveBblMachineProfile, resolveFilamentColoursForBundle, stripMismatchedFlushVolumes } from "./profile-flatten.js";
 import { h3cNozzleArgs, type FilamentNozzle, type StudioFlow } from "../h3c-nozzles.js";
@@ -391,8 +391,11 @@ export class BambuCliProfilePreparer {
   ): Promise<BambuSettingsBundle> {
     if (!inputPath.toLowerCase().endsWith(".3mf") || bundle.filamentPaths.length === 0) return bundle;
     const info = await inspectProjectFilaments(inputPath, options?.slicePlate);
-    // Geometry-only 3MFs have no embedded filament slots.
-    if (!info) return bundle;
+    // Geometry-only or process-only 3MFs have no embedded filament slots, but may still embed saved tower coordinates.
+    if (!info) {
+      const projectTowerPosition = await readProjectTowerPosition(inputPath);
+      return projectTowerPosition ? { ...bundle, projectTowerPosition } : bundle;
+    }
     const profilesRoot = activeProfilesRoot ?? detectProfilesRoot(process.env.SLICER_PATH);
     const userRoots = configuredBambuProfileDirs();
     const resolved = resolveProjectFilamentPaths({
