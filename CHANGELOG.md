@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [1.2.117] – 2026-12-30
 
 - Correct design and physics engine errors found in a third audit. Every fix has a regression test with an expected value from a catalogue, data sheet, real slice or hand calculation.
   - A part that rests on something must stay up at the weight of a light everyday slice, not only as solid plastic. The `phone_stand` example used to tip at Bambu Studio's stock settings and has a deeper foot.
@@ -27,6 +27,7 @@
   - Standalone magnetic coupling shares grade temperature ceilings with assembly checks, and local magnet pull readings must match service temperature and cannot override grade limits.
   - Lower slopes no longer hide unrelated overhead cantilevers; bridge direction rows stay paired with their own anchor fraction; `cad_run` body blockers consistently set `ready: false`; `hinged_box` validates `lo >= 0`; scan repair checks coplanarity/adjacent geometry before joining opposite rims; and turntable removal shifts profile sampling to `h - cut` while requiring proximity and footprint overlap.
   - Large multi-hundred-strand bridges sample every clipped interval's midpoint and report `coverage: "partial"` when a region exhausts its sampling budget; `effect_plate_temp` is included in `CONFIG_BLOCK` parsing; H3C High Flow custom filament provenance reads the compiled variant and validates proportionally scaled MVS bounds; incomplete multi-plate or zero-G-code slices fail before entering the cache; standalone processes keep `curr_bed_type` overrides; explicit `arrange: false` fits multi-plate layouts to the target bed; saved multi-plate 3MFs declaring another printer's bed and prime tower (such as X1C projects sliced for H2D or A1 mini) relocate plates and recompute unreachable per-plate tower coordinates; `sliceCacheKey` only hashes file-valued CLI arguments; and Bambu slicing & filament preset discovery include explicit `x2d` and `h2dpro` parity.
+  - 3MF plate discovery, filament assignment, bed-relocation splices, and skip-object parsing now run on streaming W3C XML (`saxes`) with root-namespace validation, full Unicode attribute handling, bounded nesting depth, >128 MiB streaming without tag truncation, accurate root/partial component part-mesh IDs, and single-plate unsliced `plate_1.json` base-filament preservation.
 
 ## [1.2.116] – 2026-12-29
 
