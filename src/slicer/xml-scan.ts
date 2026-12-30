@@ -1,10 +1,11 @@
 /**
- * Spec-compliant, namespace-aware, streaming XML helpers for 3MF models and Bambu Studio / OrcaSlicer
- * metadata files, backed by `saxes` (W3C XML 1.0 + Namespaces in XML 1.0).
+ * Spec-compliant, namespace-aware, depth-bounded, streaming XML helpers for 3MF models and
+ * Bambu Studio / OrcaSlicer metadata files, backed by `saxes` (W3C XML 1.0 + Namespaces in XML 1.0).
  *
- * Handles full Unicode XML names, comments, CDATA, DTD internal subsets, namespace resolution
- * (including distinguishing `xmlns:*` declarations and foreign extension subtrees from 3MF core /
- * production elements), streaming >128 MiB models without truncation, and O(n) position-accurate splicing.
+ * Enforces root-namespace consistency (preventing `<build xmlns="">` resets inside namespaced 3MFs),
+ * distinguishes declared `xmlns:p` bindings from undeclared legacy `p:path` prefixes, handles full
+ * Unicode XML names, comments, CDATA, DTD internal subsets, >128 MiB streaming without truncation,
+ * O(n) single-pass parsing with bounded nesting depth, and O(n) position-accurate ordered splicing.
  */
 import { StringDecoder } from "node:string_decoder";
 import { SaxesParser, type SaxesAttributeNS, type SaxesOptions, type SaxesTagNS } from "saxes";
@@ -14,6 +15,8 @@ export const PRODUCTION_3MF_NS = "http://schemas.microsoft.com/3dmanufacturing/p
 
 const STREAM_CHUNK_BYTES = 1024 * 1024;
 const MAX_MODEL_META_CHARS = 4096;
+/** Deepest valid 3MF / slicer metadata XML is <= 8 levels; bounding depth guarantees O(n) saxes namespace lookup. */
+export const MAX_XML_DEPTH = 64;
 
 export interface XmlSplice {
   start: number;
@@ -102,6 +105,16 @@ function isWs(code: number): boolean {
   return code === 32 || code === 9 || code === 10 || code === 13;
 }
 
+function hasOwnNs(ns: Record<string, string> | undefined, prefix: string): boolean {
+  return Boolean(ns && Object.prototype.hasOwnProperty.call(ns, prefix));
+}
+
+function assertXmlDepth(depth: number): void {
+  if (depth >= MAX_XML_DEPTH) {
+    throw new Error(`XML nesting exceeds the maximum supported depth (${MAX_XML_DEPTH}).`);
+  }
+}
+
 /** Reads ONLY an exact unprefixed XML attribute (never shadowed by `ns:*` or Unicode-prefixed names). */
 export function exactAttr(
   attrs: Record<string, SaxesAttributeNS>,
@@ -125,9 +138,10 @@ export function exactAttr(
  * Resolves a 3MF Production extension `<component>` `path` attribute strictly:
  * 1. Any attribute bound to the 3MF Production namespace (`http://schemas.microsoft.com/3dmanufacturing/production/2015/06`) with local name `path`.
  * 2. An exact unprefixed `path` attribute.
- * 3. Legacy unbound `p:path` ONLY when prefix `p` is undeclared (never `xmlns:path`, never a prefix bound to another URI).
+ * 3. Legacy unbound `p:path` ONLY when prefix `p` is genuinely undeclared in scope (`!pIsDeclared`),
+ *    never `xmlns:path`, and never a declared foreign binding such as `xmlns:p="p"`.
  */
-export function productionPathAttr(attrs: Record<string, SaxesAttributeNS>): string | undefined {
+export function productionPathAttr(attrs: Record<string, SaxesAttributeNS>, pIsDeclared: boolean): string | undefined {
   let unprefixed: string | undefined;
   let unboundP: string | undefined;
   for (const a of Object.values(attrs)) {
@@ -135,8 +149,7 @@ export function productionPathAttr(attrs: Record<string, SaxesAttributeNS>): str
     if (a.uri === PRODUCTION_3MF_NS) return a.value;
     if (a.prefix === "" && a.uri === "") {
       unprefixed ??= a.value;
-    } else if (a.prefix === "p" && a.uri === "p") {
-      // In saxes with xmlns:true, an undeclared prefix sets uri === prefix; a declared non-production URI differs.
+    } else if (!pIsDeclared && a.prefix === "p" && a.uri === "p") {
       unboundP ??= a.value;
     }
   }
@@ -235,6 +248,7 @@ export function replaceXmlAttrValue(tagText: string, attrName: string, newValue:
 /**
  * Streams a 3MF `3D/3dmodel.model` (Buffer of any size or string) through `SaxesParser({ xmlns: true })`
  * without truncation, extracting model metadata, resource objects/components, and direct-child core `<build>` items.
+ * Descendants MUST match the root `<model>`'s namespace (rejecting `<build xmlns="">` resets inside namespaced 3MFs).
  */
 export function parse3mfModel(input: Buffer | string | undefined): Parsed3mfModel {
   const metadata = new Map<string, string>();
@@ -252,7 +266,9 @@ export function parse3mfModel(input: Buffer | string | undefined): Parsed3mfMode
     return { hasModel, hasMesh, hasComponent, hasBuildItem, metadata, objectNames, rootMeshes, components, componentCounts, buildItems };
   }
 
-  const stack: Array<{ local: string; core: boolean }> = [];
+  const stack: Array<{ local: string; core: boolean; declaresP: boolean }> = [];
+  let rootNs: string | undefined;
+  let pBoundCount = 0;
   let activeMetaName: string | undefined;
   let activeMetaText = "";
   let currentObjectId: string | undefined;
@@ -262,13 +278,25 @@ export function parse3mfModel(input: Buffer | string | undefined): Parsed3mfMode
   parser.on("error", () => {});
   parser.on("opentag", (tag: SaxesTagNS) => {
     const depth = stack.length;
-    const core = is3mfCoreNs(tag.uri);
+    assertXmlDepth(depth);
+    const declaresP = hasOwnNs(tag.ns, "p");
+    if (declaresP) pBoundCount++;
+
+    let core = false;
+    if (depth === 0) {
+      if (is3mfCoreNs(tag.uri) && tag.local === "model") {
+        hasModel = true;
+        rootNs = tag.uri;
+        core = true;
+      }
+    } else {
+      core = rootNs !== undefined && tag.uri === rootNs;
+    }
+
     const rootIsModel = depth > 0 && stack[0]!.core && stack[0]!.local === "model";
     const parent = depth > 0 ? stack[depth - 1]! : undefined;
 
-    if (depth === 0) {
-      if (core && tag.local === "model") hasModel = true;
-    } else if (depth === 1 && rootIsModel && core) {
+    if (depth === 1 && rootIsModel && core) {
       if (tag.local === "metadata") {
         const name = exactAttr(tag.attributes, "name");
         if (name !== undefined && !metadata.has(name)) {
@@ -316,7 +344,7 @@ export function parse3mfModel(input: Buffer | string | undefined): Parsed3mfMode
       hasComponent = true;
       const cid = exactAttr(tag.attributes, "objectid");
       if (cid && /^\d+$/.test(cid)) {
-        const cpath = productionPathAttr(tag.attributes)?.replace(/^\/+/, "") || "3D/3dmodel.model";
+        const cpath = productionPathAttr(tag.attributes, pBoundCount > 0)?.replace(/^\/+/, "") || "3D/3dmodel.model";
         let parts = components.get(currentObjectId);
         let counts = componentCounts.get(currentObjectId);
         if (!parts) {
@@ -330,7 +358,7 @@ export function parse3mfModel(input: Buffer | string | undefined): Parsed3mfMode
       }
     }
 
-    stack.push({ local: tag.local, core });
+    stack.push({ local: tag.local, core, declaresP });
   });
 
   const appendMeta = (chunk: string) => {
@@ -352,7 +380,8 @@ export function parse3mfModel(input: Buffer | string | undefined): Parsed3mfMode
     } else if (stack.length === 3) {
       currentObjectId = undefined;
     }
-    stack.pop();
+    const popped = stack.pop();
+    if (popped?.declaresP) pBoundCount--;
   });
 
   feedXml(parser, input);
@@ -366,7 +395,9 @@ export function parse3mfModelGeometry(xml: string): Parsed3mfGeometry {
   let buildItems: Array<{ objectId: string; transform?: string }> = [];
   if (!xml) return { meshes, components, buildItems };
 
-  const stack: Array<{ local: string; core: boolean }> = [];
+  const stack: Array<{ local: string; core: boolean; declaresP: boolean }> = [];
+  let rootNs: string | undefined;
+  let pBoundCount = 0;
   let currentObjectId: string | undefined;
   let currentCoords: number[] | undefined;
   let currentComps: Array<{ objectId: string; path?: string; transform?: string }> | undefined;
@@ -376,7 +407,20 @@ export function parse3mfModelGeometry(xml: string): Parsed3mfGeometry {
   parser.on("error", () => {});
   parser.on("opentag", (tag: SaxesTagNS) => {
     const depth = stack.length;
-    const core = is3mfCoreNs(tag.uri);
+    assertXmlDepth(depth);
+    const declaresP = hasOwnNs(tag.ns, "p");
+    if (declaresP) pBoundCount++;
+
+    let core = false;
+    if (depth === 0) {
+      if (is3mfCoreNs(tag.uri) && tag.local === "model") {
+        rootNs = tag.uri;
+        core = true;
+      }
+    } else {
+      core = rootNs !== undefined && tag.uri === rootNs;
+    }
+
     const rootIsModel = depth > 0 && stack[0]!.core && stack[0]!.local === "model";
     const parent = depth > 0 ? stack[depth - 1]! : undefined;
 
@@ -409,7 +453,7 @@ export function parse3mfModelGeometry(xml: string): Parsed3mfGeometry {
     ) {
       const cid = exactAttr(tag.attributes, "objectid");
       if (cid) {
-        const cpath = productionPathAttr(tag.attributes)?.replace(/^\/+/, "");
+        const cpath = productionPathAttr(tag.attributes, pBoundCount > 0)?.replace(/^\/+/, "");
         currentComps ??= [];
         currentComps.push({
           objectId: cid,
@@ -436,7 +480,7 @@ export function parse3mfModelGeometry(xml: string): Parsed3mfGeometry {
       }
     }
 
-    stack.push({ local: tag.local, core });
+    stack.push({ local: tag.local, core, declaresP });
   });
 
   parser.on("closetag", () => {
@@ -449,7 +493,8 @@ export function parse3mfModelGeometry(xml: string): Parsed3mfGeometry {
       currentCoords = undefined;
       currentComps = undefined;
     }
-    stack.pop();
+    const popped = stack.pop();
+    if (popped?.declaresP) pBoundCount--;
   });
 
   feedXml(parser, xml);
@@ -462,13 +507,25 @@ export function scan3mfMeshTriangles(
   onTriangle: (objectId: string, paintColor: string | undefined) => void,
 ): void {
   const stack: Array<{ local: string; core: boolean }> = [];
+  let rootNs: string | undefined;
   let currentObjectId: string | undefined;
 
   const parser = new SaxesParser({ xmlns: true, position: false });
   parser.on("error", () => {});
   parser.on("opentag", (tag: SaxesTagNS) => {
     const depth = stack.length;
-    const core = is3mfCoreNs(tag.uri);
+    assertXmlDepth(depth);
+
+    let core = false;
+    if (depth === 0) {
+      if (is3mfCoreNs(tag.uri) && tag.local === "model") {
+        rootNs = tag.uri;
+        core = true;
+      }
+    } else {
+      core = rootNs !== undefined && tag.uri === rootNs;
+    }
+
     const rootIsModel = depth > 0 && stack[0]!.core && stack[0]!.local === "model";
     const parent = depth > 0 ? stack[depth - 1]! : undefined;
 
@@ -514,6 +571,7 @@ export function parseModelSettingsConfig(xml: string | undefined): ParsedModelSe
   parser.on("error", () => {});
   parser.on("opentag", (tag: SaxesTagNS) => {
     const depth = stack.length;
+    assertXmlDepth(depth);
     const plain = tag.uri === "";
     const rootIsConfig = depth > 0 && stack[0]!.plain && stack[0]!.local === "config";
 
@@ -592,6 +650,7 @@ export function parseSliceInfoPlates(xml: string | undefined): ParsedSliceInfoPl
   parser.on("error", () => {});
   parser.on("opentag", (tag: SaxesTagNS) => {
     const depth = stack.length;
+    assertXmlDepth(depth);
     const plain = tag.uri === "";
     const local = tag.local.toLowerCase();
     const rootIsConfig = depth > 0 && stack[0]!.plain && stack[0]!.local === "config";
@@ -638,6 +697,7 @@ export function parseLayerConfigRanges(xml: string): Map<number, number[]> {
   parser.on("error", () => {});
   parser.on("opentag", (tag: SaxesTagNS) => {
     const depth = stack.length;
+    assertXmlDepth(depth);
     const plain = tag.uri === "";
     const rootIsObjects = depth > 0 && stack[0]!.plain && stack[0]!.local === "objects";
     if (depth === 1 && rootIsObjects && plain && tag.local === "object") {
@@ -689,6 +749,7 @@ export function parseCustomGcodePerLayer(xml: string): Map<number, number[]> {
   parser.on("error", () => {});
   parser.on("opentag", (tag: SaxesTagNS) => {
     const depth = stack.length;
+    assertXmlDepth(depth);
     const plain = tag.uri === "";
     const rootOk = depth > 0 && stack[0]!.plain && stack[0]!.local === "custom_gcodes_per_layer";
     if (depth === 1 && rootOk && plain && tag.local === "plate") {
@@ -726,6 +787,7 @@ export function locate3mfBuildItems(xml: string): LocatedBuildItem[] {
 
   const stack: Array<{ local: string; core: boolean }> = [];
   const startStack: number[] = [];
+  let rootNs: string | undefined;
   let inRealBuild = false;
 
   const parser = new SaxesParser({ xmlns: true, position: true });
@@ -738,7 +800,18 @@ export function locate3mfBuildItems(xml: string): LocatedBuildItem[] {
     const start = startStack.pop() ?? 0;
     const end = parser.position;
     const depth = stack.length;
-    const core = is3mfCoreNs(tag.uri);
+    assertXmlDepth(depth);
+
+    let core = false;
+    if (depth === 0) {
+      if (is3mfCoreNs(tag.uri) && tag.local === "model") {
+        rootNs = tag.uri;
+        core = true;
+      }
+    } else {
+      core = rootNs !== undefined && tag.uri === rootNs;
+    }
+
     const rootIsModel = depth > 0 && stack[0]!.core && stack[0]!.local === "model";
     const parent = depth > 0 ? stack[depth - 1]! : undefined;
 
@@ -787,6 +860,7 @@ export function locateModelSettingsOrigins(xml: string): LocatedPlateOrigin[] {
     const start = startStack.pop() ?? 0;
     const end = parser.position;
     const depth = stack.length;
+    assertXmlDepth(depth);
     const plain = tag.uri === "";
     const rootIsConfig = depth > 0 && stack[0]!.plain && stack[0]!.local === "config";
 

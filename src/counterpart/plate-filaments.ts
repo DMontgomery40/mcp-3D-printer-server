@@ -243,13 +243,8 @@ export async function studioSettings(zip: ArchiveReader, model: string | Buffer 
   // without Studio settings can instead declare only project-wide feature colours.
   let hasStudioVersion = false;
   if (!Array.isArray(config.filament_settings_id)) {
-    if (typeof model === "string") {
-      hasStudioVersion = model.includes("BambuStudio:3mfVersion") && parse3mfModel(model).metadata.has("BambuStudio:3mfVersion");
-    } else if (Buffer.isBuffer(model)) {
-      hasStudioVersion = model.includes("BambuStudio:3mfVersion") && parse3mfModel(model).metadata.has("BambuStudio:3mfVersion");
-    } else {
-      hasStudioVersion = model.metadata.has("BambuStudio:3mfVersion");
-    }
+    const parsed = typeof model === "string" || Buffer.isBuffer(model) ? parse3mfModel(model) : model;
+    hasStudioVersion = parsed.metadata.has("BambuStudio:3mfVersion");
   }
   const studioProject = Array.isArray(config.filament_settings_id) || hasStudioVersion;
   return { config, studioProject };
@@ -398,8 +393,9 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
         if (["negative_part", "support_blocker", "support_enforcer"].includes(part.subtype)) continue;
         const { effective, overrides } = partFilaments(object, part);
         const label = part.name || object.name;
-        const path = components.get(objectId)?.get(part.id);
-        const paint = path ? painting.get(`${path}#${part.id}`) : undefined;
+        const meshId = part.id || objectId;
+        const path = components.get(objectId)?.get(part.id) ?? (rootMeshes.has(objectId) && meshId === objectId ? ROOT_MODEL : undefined);
+        const paint = path ? painting.get(`${path}#${meshId}`) : undefined;
         // Its mesh is past the read limits: any declared filament may be painted on, so all of them are offered
         // (a spare row, never a missing one), and the plate is marked incomplete.
         // A sliced plate needs no painting: Studio's plate_N.json names its filaments, whatever another plate shares.
@@ -430,11 +426,16 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
     // else filament 1 (ModelVolume::extruder_id's default).
     if (!used.size && (plate.objectIds.some(id => !objects.has(id)) || (!objects.size && buildItems.length)))
       for (const key of FEATURES) add(global(key) > 0 ? global(key) : 1);
-    // Painting on such an object's own mesh prints its painted filaments.
+    // Painting on such an object's own mesh prints its painted filaments (and respects the unread-mesh fallback).
     for (const index of items) {
       const objectId = itemObject[index];
-      if (objectId && !objects.get(objectId)?.parts.length && rootMeshes.has(objectId))
+      if (objectId && buildItems[index]?.printable !== false && !objects.get(objectId)?.parts.length && rootMeshes.has(objectId)) {
+        if (unread.has(ROOT_MODEL) && !plate.slicedFilamentIds) {
+          incomplete.add(plate.number);
+          for (let f = 1; f <= declared; f++) add(f);
+        }
         for (const state of painting.get(`${ROOT_MODEL}#${objectId}`)?.states ?? []) add(state, objects.get(objectId)?.name || undefined);
+      }
     }
     // A mixed filament slot prints as its component filaments (PartPlate.cpp:1437-1449, expand_mixed_filaments in
     // FilamentMixer.cpp:460-478; components are 1-based, comma-separated, FilamentMixer.cpp:165-180).

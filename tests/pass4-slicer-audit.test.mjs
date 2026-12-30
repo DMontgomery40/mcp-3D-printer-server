@@ -18,7 +18,7 @@ import {
 import { compareControls } from '../dist/slicer/compare-controls.js';
 import { chooseClearPrimeTowerPosition, definedPlates, fitPlatesToBed, fittedPlateFootprints, occupiedPlates } from '../dist/slicer/prime-tower-placement.js';
 import { listModelPlates } from '../dist/counterpart/model-plates.js';
-import { readModelObjects } from '../dist/counterpart/plate-filaments.js';
+import { readModelObjects, studioSettings } from '../dist/counterpart/plate-filaments.js';
 import { readProjectTowerPosition } from '../dist/slicer/project-filaments.js';
 import { profileJsonFiles } from '../dist/slicer/profile-files.js';
 import { flattenForCli } from '../dist/slicer/profile-flatten.js';
@@ -915,4 +915,79 @@ test('Pass 4: saxes XML parser handles Unicode-prefixed attrs, foreign ext:build
   const xmlnsListed = await listModelPlates(xmlnsPathFile);
   assert.deepEqual(xmlnsListed.plates[0].filaments.map(f => f.index), [1, 2]);
   assert.equal(xmlnsListed.plates[0].filaments_complete, true);
+});
+
+test('Pass 4: root namespace reset guard, oversized painted root mesh fallback, entity-encoded Studio metadata, declared xmlns:p="p", and bounded nesting depth', async () => {
+  const dir = await trackedMkdtemp(path.join(os.tmpdir(), 'pass4-saxes-r8-'));
+  const box = (id) => `<object id="${id}" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="20" y="0" z="0"/><vertex x="20" y="20" z="0"/><vertex x="0" y="20" z="0"/><vertex x="0" y="0" z="10"/><vertex x="20" y="0" z="10"/><vertex x="20" y="20" z="10"/><vertex x="0" y="20" z="10"/></vertices><triangles><triangle v1="0" v2="2" v3="1"/><triangle v1="4" v2="5" v3="6"/></triangles></mesh></object>`;
+  const twoPlateCfg = '<config><plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="1"/><metadata key="instance_id" value="0"/></model_instance></plate><plate><metadata key="plater_id" value="2"/><model_instance><metadata key="object_id" value="2"/><metadata key="instance_id" value="0"/></model_instance></plate></config>';
+
+  // 1. P1: <build xmlns=""> namespace reset inside a namespaced 3MF must NOT override the real core <build>.
+  const nsResetZip = new JSZip();
+  nsResetZip.file(
+    '3D/3dmodel.model',
+    `<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources>${box(1)}${box(2)}</resources><build><item objectid="1" printable="1"/><item objectid="2" printable="1"/></build><build xmlns=""><item objectid="2" printable="0"/></build></model>`,
+  );
+  nsResetZip.file('Metadata/model_settings.config', twoPlateCfg);
+  const nsResetPath = path.join(dir, 'ns-reset.3mf');
+  await fs.writeFile(nsResetPath, await nsResetZip.generateAsync({ type: 'nodebuffer' }));
+  assert.deepEqual(await occupiedPlates(nsResetPath), [1, 2]);
+
+  // 2. P2: Oversized (>128 MiB) painted root mesh applies unread-mesh fallback under default budget ([1,2], complete:false)
+  //    and reads exact painted filaments under raised budget ([1,2], complete:true).
+  const prefix = `<?xml version="1.0"?><model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="1" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/><vertex x="0" y="0" z="1"/></vertices><triangles>`;
+  const suffix = `<triangle v1="0" v2="1" v3="3" paint_color="8"/></triangles></mesh></object></resources><build><item objectid="1"/></build></model>`;
+  const tri = `<triangle v1="0" v2="1" v3="2"/>`;
+  const padToSplit = 1024 * 1024 - prefix.length - 5;
+  const firstPart = Buffer.from(prefix + ' '.repeat(padToSplit) + tri, 'utf8');
+  const filler = Buffer.alloc(128 * 1024 * 1024, 0x20);
+  const hugePaintedBuf = Buffer.concat([firstPart, filler, Buffer.from(suffix, 'utf8')]);
+  const projJsonBuf = Buffer.from(JSON.stringify({ filament_colour: ['#111111', '#22CC44'], filament_type: ['PLA', 'PLA'] }));
+  const hugeArchive = {
+    names: () => ['3D/3dmodel.model', 'Metadata/project_settings.config'],
+    has: (name) => name === '3D/3dmodel.model' || name === 'Metadata/project_settings.config',
+    sizeOf: (name) => (name === '3D/3dmodel.model' ? hugePaintedBuf.length : name === 'Metadata/project_settings.config' ? projJsonBuf.length : undefined),
+    read: async (name) => (name === '3D/3dmodel.model' ? hugePaintedBuf : name === 'Metadata/project_settings.config' ? projJsonBuf : undefined),
+  };
+  const defListed = await listModelPlates('huge-painted.3mf', { archive: hugeArchive });
+  assert.deepEqual(defListed.plates[0].build_items, [0]);
+  assert.deepEqual(defListed.plates[0].filaments.map(f => f.index), [1, 2]);
+  assert.equal(defListed.plates[0].filaments_complete, false);
+  const fullListed = await listModelPlates('huge-painted.3mf', {
+    archive: hugeArchive,
+    paintLimits: { meshBytes: 256 * 1024 * 1024, totalBytes: 256 * 1024 * 1024 },
+  });
+  assert.deepEqual(fullListed.plates[0].build_items, [0]);
+  assert.deepEqual(fullListed.plates[0].filaments.map(f => f.index), [1, 2]);
+  assert.equal(fullListed.plates[0].filaments_complete, true);
+
+  // 3. P2: Entity-encoded BambuStudio&#58;3mfVersion agrees across string, Buffer, and Parsed3mfModel.
+  const entityModel = `<?xml version="1.0"?><model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><metadata name="Description">${'A'.repeat(65536)}</metadata><metadata name="BambuStudio&#58;3mfVersion">1</metadata><resources>${box(1)}</resources><build><item objectid="1"/></build></model>`;
+  const entityZip = new JSZip();
+  entityZip.file('3D/3dmodel.model', entityModel);
+  entityZip.file('Metadata/project_settings.config', JSON.stringify({ filament_colour: ['#111111', '#22CC44'] }));
+  const strStudio = await studioSettings(entityZip, entityModel);
+  const bufStudio = await studioSettings(entityZip, Buffer.from(entityModel, 'utf8'));
+  assert.equal(strStudio.studioProject, true);
+  assert.equal(bufStudio.studioProject, true);
+
+  // 4. P3: Declared foreign xmlns:p="p" on <component> must NOT be treated as an undeclared legacy 3MF Production prefix.
+  const foreignPZip = new JSZip();
+  foreignPZip.file(
+    '3D/3dmodel.model',
+    `<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="1" type="model"><components><component xmlns:p="p" p:path="/3D/decorative.model" objectid="2"/></components></object><object id="2" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="10" y="0" z="0"/><vertex x="0" y="10" z="0"/><vertex x="0" y="0" z="10"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/><triangle v1="0" v2="1" v3="3" paint_color="8"/></triangles></mesh></object></resources><build><item objectid="1"/></build></model>`,
+  );
+  foreignPZip.file('Metadata/model_settings.config', '<config><object id="1"><metadata key="name" value="RootComp"/><metadata key="extruder" value="1"/><part id="2" subtype="normal_part"/></object><plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="1"/><metadata key="instance_id" value="0"/></model_instance></plate></config>');
+  foreignPZip.file('Metadata/project_settings.config', JSON.stringify({ filament_colour: ['#111111', '#22CC44'], filament_type: ['PLA', 'PLA'] }));
+  const foreignPPath = path.join(dir, 'foreign-p.3mf');
+  await fs.writeFile(foreignPPath, await foreignPZip.generateAsync({ type: 'nodebuffer' }));
+  const foreignPListed = await listModelPlates(foreignPPath);
+  assert.deepEqual(foreignPListed.plates[0].filaments.map(f => f.index), [1, 2]);
+  assert.equal(foreignPListed.plates[0].filaments_complete, true);
+
+  // 5. P3 (Standards): Deeply nested extension elements fail closed immediately at MAX_XML_DEPTH instead of walking quadratic ancestors.
+  const deepXml = `<config>${'<ext:a xmlns:ext="urn:ext">'.repeat(4096)}${'</ext:a>'.repeat(4096)}</config>`;
+  const t0 = performance.now();
+  assert.throws(() => readModelObjects(deepXml), /maximum supported depth/i);
+  assert.ok(performance.now() - t0 < 50, 'depth guard must fail immediately in O(1) time');
 });
