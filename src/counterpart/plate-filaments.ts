@@ -483,8 +483,8 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
   interface LeafMeshRef { path: string; objectId: string }
   interface ResolvedLeaves { leaves: LeafMeshRef[]; unresolved: boolean }
   const resolvedLeafCache = new Map<string, ResolvedLeaves>();
-  const resolveLeaves = async (startPath: string, startObjectId: string): Promise<ResolvedLeaves> => {
-    const cacheKey = `${startPath}#${startObjectId}`;
+  const resolveLeaves = async (startPath: string, startObjectId: string, isComponent: boolean): Promise<ResolvedLeaves> => {
+    const cacheKey = `${isComponent ? "c" : "r"}:${startPath}#${startObjectId}`;
     const cached = resolvedLeafCache.get(cacheKey);
     if (cached) return cached;
     const leaves: LeafMeshRef[] = [];
@@ -506,7 +506,7 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
         unresolved = true;
         return;
       }
-      const hasMesh = depth > 0 ? loaded.nonEmptyMeshes.has(objectId) : loaded.rootMeshes.has(objectId);
+      const hasMesh = (isComponent || depth > 0) ? loaded.nonEmptyMeshes.has(objectId) : loaded.rootMeshes.has(objectId);
       const children = loaded.componentRefs.get(objectId);
       if (!hasMesh && !children?.length) {
         unresolved = true;
@@ -537,7 +537,7 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
     const refs = componentRefs.get(objectId);
     if (refs?.length) {
       for (const ref of refs) {
-        const { leaves } = await resolveLeaves(ref.path, ref.objectId);
+        const { leaves } = await resolveLeaves(ref.path, ref.objectId, true);
         for (const leaf of leaves) paintPaths.add(leaf.path);
       }
     } else if (rootMeshes.has(objectId)) {
@@ -598,7 +598,7 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
         const isComponent = compPath !== undefined;
         const meshId = isComponent ? id : (!objRefs?.length && rootMeshes.has(objectId) ? objectId : id);
         const path = isComponent ? compPath : (!objRefs?.length && rootMeshes.has(objectId) ? ROOT_MODEL : undefined);
-        const leafList = path ? (resolvedLeafCache.get(`${path}#${meshId}`)?.leaves ?? [{ path, objectId: meshId }]) : [];
+        const leafList = path ? (resolvedLeafCache.get(`${isComponent ? "c" : "r"}:${path}#${meshId}`)?.leaves ?? [{ path, objectId: meshId }]) : [];
         const hasPaint = leafList.some(leaf => painting.get(`${leaf.path}#${leaf.objectId}`)?.states.size);
         const placed = compCount ?? (componentCounts.get(objectId)?.get(meshId) ?? 1);
         drawn.push({ object_id: Number(meshId), build_object_id: Number(objectId), ...(path && path !== "3D/3dmodel.model" ? { path: `/${path}` } : {}),
@@ -660,7 +660,7 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
       const objRefs = componentRefs.get(objectId);
       const hasRootMesh = rootMeshes.has(objectId);
       const coveredComponentIds = new Set<string>();
-      const applyPart = async (part: Part, meshPath: string | undefined, meshId: string | undefined) => {
+      const applyPart = async (part: Part, meshPath: string | undefined, meshId: string | undefined, isComponent = false) => {
         const label = part.name || object.name;
         if (part.subtype === "modifier_part") {
           add(intOf(part.settings.get("extruder")), label);
@@ -672,7 +672,7 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
           for (const index of effective) add(index, label);
           return;
         }
-        const resolved = await resolveLeaves(meshPath, meshId);
+        const resolved = await resolveLeaves(meshPath, meshId, isComponent);
         if (resolved.unresolved && part.subtype === "normal_part" && !plate.slicedFilamentIds) {
           incomplete.add(plate.number);
           for (let index = 1; index <= declared; index++) add(index);
@@ -709,12 +709,12 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
           } else if (objRefs?.length) {
             const matchedRefs = objRefs.filter(ref => ref.objectId === part.id);
             if (matchedRefs.length) {
-              for (const ref of matchedRefs) await applyPart(part, ref.path, ref.objectId);
+              for (const ref of matchedRefs) await applyPart(part, ref.path, ref.objectId, true);
             } else {
               await applyPart(part, undefined, undefined);
             }
           } else if (hasRootMesh) {
-            await applyPart(part, ROOT_MODEL, objectId);
+            await applyPart(part, ROOT_MODEL, objectId, false);
           } else {
             await applyPart(part, undefined, undefined);
           }
@@ -722,17 +722,17 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
         // Any component mesh present in 3D/3dmodel.model whose ID was omitted from model_settings.config <part> list.
         if (objRefs?.length) {
           for (const ref of objRefs) {
-            if (!coveredComponentIds.has(ref.objectId)) await applyPart({ ...noPart, id: ref.objectId }, ref.path, ref.objectId);
+            if (!coveredComponentIds.has(ref.objectId)) await applyPart({ ...noPart, id: ref.objectId }, ref.path, ref.objectId, true);
           }
         } else if (hasRootMesh && !hasNormalPart) {
-          await applyPart(noPart, ROOT_MODEL, objectId);
+          await applyPart(noPart, ROOT_MODEL, objectId, false);
         }
       } else if (objRefs?.length) {
         for (const ref of objRefs) {
-          await applyPart({ ...noPart, id: ref.objectId }, ref.path, ref.objectId);
+          await applyPart({ ...noPart, id: ref.objectId }, ref.path, ref.objectId, true);
         }
       } else {
-        await applyPart(noPart, hasRootMesh ? ROOT_MODEL : undefined, hasRootMesh ? objectId : undefined);
+        await applyPart(noPart, hasRootMesh ? ROOT_MODEL : undefined, hasRootMesh ? objectId : undefined, false);
       }
       for (const extruder of rangeExtruders.get(objectId) ?? []) add(extruder, object.name);
       // Support and raft as the slice resolves them: each setting the object's own, else the project's, one key at a
@@ -765,15 +765,15 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
       if (unconfiguredHandled.has(objectId)) continue;
       unconfiguredHandled.add(objectId);
       const objRefs = componentRefs.get(objectId);
-      const refs: Array<[string, string]> = objRefs?.length
-        ? objRefs.map(ref => [ref.path, ref.objectId])
-        : rootMeshes.has(objectId) ? [[ROOT_MODEL, objectId]] : [];
+      const refs: Array<[string, string, boolean]> = objRefs?.length
+        ? objRefs.map(ref => [ref.path, ref.objectId, true])
+        : rootMeshes.has(objectId) ? [[ROOT_MODEL, objectId, false]] : [];
       const baseLabel = modelNames.get(objectId);
       if (!refs.length) {
         for (const key of FEATURES) add(global(key) > 0 ? global(key) : 1, baseLabel);
       } else {
-        for (const [meshPath, meshId] of refs) {
-          const resolved = await resolveLeaves(meshPath, meshId);
+        for (const [meshPath, meshId, isComp] of refs) {
+          const resolved = await resolveLeaves(meshPath, meshId, isComp);
           if (resolved.unresolved && !plate.slicedFilamentIds) {
             incomplete.add(plate.number);
             for (let f = 1; f <= declared; f++) add(f);

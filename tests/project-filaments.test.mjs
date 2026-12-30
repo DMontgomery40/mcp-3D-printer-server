@@ -1086,13 +1086,30 @@ test('hardening: distinct TPU hardnesses, filled vs unfilled, support, Tier 3 sp
       /slot 3.*TPU/i,
     );
 
-    // 21. Missing, empty, wrong-object-ID, empty <mesh/>, and empty <triangles/> nested sub-models fail closed.
+    // 21. Missing, empty, wrong-object-ID, empty <mesh/>, and empty <triangles/> component sub-models (both nested and direct) fail closed.
+    for (const direct of [false, true]) {
     for (const defect of ['missing', 'empty', 'wrong_id', 'empty_mesh', 'empty_triangles']) {
-      const badNestedPath = path.join(root, `bad-nested-${defect}.3mf`);
+      const badNestedPath = path.join(root, `bad-${direct ? 'direct' : 'nested'}-${defect}.3mf`);
       const badNestedZip = new JSZip();
-      badNestedZip.file(
-        '3D/3dmodel.model',
-        `<?xml version="1.0" encoding="UTF-8"?>
+      if (direct) {
+        badNestedZip.file(
+          '3D/3dmodel.model',
+          `<?xml version="1.0" encoding="UTF-8"?>
+<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06">
+  <metadata name="BambuStudio:3mfVersion">1</metadata>
+  <resources>
+    <object id="4" type="model"><components>
+      <component p:path="/3D/Objects/body.model" objectid="10"/>
+      <component p:path="/3D/Objects/leaf.model" objectid="20"/>
+    </components></object>
+  </resources>
+  <build><item objectid="4"/></build>
+</model>`,
+        );
+      } else {
+        badNestedZip.file(
+          '3D/3dmodel.model',
+          `<?xml version="1.0" encoding="UTF-8"?>
 <model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06">
   <metadata name="BambuStudio:3mfVersion">1</metadata>
   <resources>
@@ -1103,15 +1120,16 @@ test('hardening: distinct TPU hardnesses, filled vs unfilled, support, Tier 3 sp
   </resources>
   <build><item objectid="4"/></build>
 </model>`,
-      );
-      badNestedZip.file('3D/Objects/body.model', meshStub('10'));
-      badNestedZip.file(
-        '3D/Objects/asm.model',
-        `<?xml version="1.0" encoding="UTF-8"?>
+        );
+        badNestedZip.file(
+          '3D/Objects/asm.model',
+          `<?xml version="1.0" encoding="UTF-8"?>
 <model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06">
   <resources><object id="11" type="model"><components><component p:path="/3D/Objects/leaf.model" objectid="20"/></components></object></resources>
 </model>`,
-      );
+        );
+      }
+      badNestedZip.file('3D/Objects/body.model', meshStub('10'));
       if (defect === 'empty') {
         badNestedZip.file('3D/Objects/leaf.model', '<?xml version="1.0" encoding="UTF-8"?><model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources/></model>');
       } else if (defect === 'wrong_id') {
@@ -1139,12 +1157,13 @@ test('hardening: distinct TPU hardnesses, filled vs unfilled, support, Tier 3 sp
       );
       await fs.writeFile(badNestedPath, await badNestedZip.generateAsync({ type: 'nodebuffer' }));
       const badListed = await listModelPlates(badNestedPath);
-      assert.equal(badListed.plates[0].filaments_complete, false, `${defect}: expected incomplete`);
-      assert.deepEqual(badListed.plates[0].filaments.map((f) => f.index), [1, 2, 3], `${defect}: expected all declared slots`);
+      assert.equal(badListed.plates[0].filaments_complete, false, `${direct ? 'direct' : 'nested'}/${defect}: expected incomplete`);
+      assert.deepEqual(badListed.plates[0].filaments.map((f) => f.index), [1, 2, 3], `${direct ? 'direct' : 'nested'}/${defect}: expected all declared slots`);
       await assert.rejects(
         () => assertSlicedMaterialsMatchProject(badNestedPath, allPlaOut, 1, false),
         /slot 3.*TPU/i,
       );
+    }
     }
 
     // 22. Shared declared-slot count includes filament_settings_id and singular filament_id even when filament_type has 1 entry.
