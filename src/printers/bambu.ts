@@ -87,6 +87,7 @@ export interface BambuPrintOptionsInternal extends CallerPrintOptions {
   useAMS?: boolean;
   plateIndex?: number;
   bedType?: string;
+  bedTypeSource?: string;
   bedLeveling?: boolean;
   flowCalibration?: boolean;
   vibrationCalibration?: boolean;
@@ -98,6 +99,19 @@ export interface BambuPrintOptionsInternal extends CallerPrintOptions {
   amsSlots?: number[];
   md5?: string;
   expectedPeaks?: ExpectedPeakTemperatures;
+}
+
+export function resolveTimelapse(arg: unknown, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (arg !== undefined) {
+    if (typeof arg !== "boolean") throw new Error("timelapse must be a boolean.");
+    return arg;
+  }
+  const raw = env.BAMBU_DEFAULT_TIMELAPSE?.trim();
+  if (!raw) return false;
+  const normalized = raw.toLowerCase();
+  if (["1", "true", "yes", "on"].includes(normalized)) return true;
+  if (["0", "false", "no", "off"].includes(normalized)) return false;
+  throw new Error(`Invalid BAMBU_DEFAULT_TIMELAPSE "${raw}". Use true or false.`);
 }
 
 export type BambuSafetyOptions = PrintSafetyOptions;
@@ -809,7 +823,7 @@ export class BambuImplementation extends PrinterImplementation {
     const model = normalizeModel(options.bambuModel)!;
     // Inspect the private snapshot: these exact bytes are uploaded below.
     const inspection = await inspectPrintFile(options.filePath, {
-      model, nozzleDiameters: options.nozzleDiameters, plateIndex: options.plateIndex ?? 0, bedType: options.bedType,
+      model, nozzleDiameters: options.nozzleDiameters, plateIndex: options.plateIndex ?? 0, bedType: options.bedType, bedTypeSource: options.bedTypeSource,
     });
     if (inspection.manufacturing_report?.verdict === "refused") {
       throw new Error(inspection.manufacturing_report.summary || "Refused to print: sliced file contains an isolated floating extrusion.");
@@ -927,6 +941,7 @@ export class BambuImplementation extends PrinterImplementation {
       md5,
       sha256: inspection.sha256,
       amsMapping,
+      timelapse: Boolean(options.timelapse),
       peakTemperatures: {
         nozzle: inspection.maxNozzleTemperature,
         bed: inspection.maxBedTemperature,
