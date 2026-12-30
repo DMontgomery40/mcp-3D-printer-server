@@ -52,7 +52,7 @@ def _int(value):
 class Part:
     """A model part of a 3MF object: its mesh in the object's frame (component transform applied)."""
 
-    def __init__(self, object_id, part_id, path, name, filament, mesh, painted, local):
+    def __init__(self, object_id, part_id, path, name, filament, mesh, painted, local, unit_scale=1.0):
         self.object_id = object_id
         self.id = part_id
         self.path = path
@@ -61,6 +61,7 @@ class Part:
         self.mesh = mesh
         self.painted = painted
         self._local = local  # component transform: mesh coordinates -> object frame
+        self._unit_scale = unit_scale  # source model document unit -> mm scale
         self.plain = False  # the object is this one mesh, without parts (a plain 3MF): it cannot be edited
 
     def __repr__(self):
@@ -178,7 +179,8 @@ def _read(path, sliced=False):
                 target = next((o for o in part_doc.iter(CORE + 'object') if o.get('id') == part_id), None)
                 if target is None:
                     raise ValueError(f'Component {part_id} of object {object_id} is missing from {path}.')
-                mesh, painted = mesh_of(target, unit_scale(part_doc))
+                part_scale = unit_scale(part_doc)
+                mesh, painted = mesh_of(target, part_scale)
                 if mesh is None:
                     raise ValueError('CAD inspection of nested or empty 3MF components is not supported; '
                                      'use a project whose object components directly contain meshes.')
@@ -191,11 +193,11 @@ def _read(path, sliced=False):
                 # A new part inherits this base colour even before the edit is written.
                 volume = 0 if studio and len(volumes) == 1 else _int(part_meta.get('extruder'))
                 parts.append(Part(int(object_id), int(part_id), '/' + path, part_meta.get('name') or meta.get('name', ''),
-                                  volume or object_filament, mesh, painted, local))
+                                  volume or object_filament, mesh, painted, local, part_scale))
         else:
             mesh, painted = mesh_of(element, root_scale)
             if mesh is not None:
-                part = Part(int(object_id), int(object_id), '/' + ROOT_MODEL, meta.get('name', ''), object_filament, mesh, painted, np.eye(4))
+                part = Part(int(object_id), int(object_id), '/' + ROOT_MODEL, meta.get('name', ''), object_filament, mesh, painted, np.eye(4), root_scale)
                 part.plain = True
                 parts.append(part)
         if root_scale != 1.0:
@@ -318,7 +320,8 @@ class Project3mf:
         part = self._base_part(part)
         self._count()
         self._edits.append({'op': 'replace_part', 'object_id': part.object_id, 'part_id': part.id, 'path': part.path,
-                            'geometry': _geometry(geometry, f'Replacement for {part.name!r}'), 'local': part._local})
+                            'geometry': _geometry(geometry, f'Replacement for {part.name!r}'), 'local': part._local,
+                            'unit_scale': part._unit_scale})
         return self
 
     def set_part(self, part, *, name=None, filament=None):
@@ -435,13 +438,18 @@ def export(project, out, mode):
         edits = []
         replaced = {}
         for edit in project._edits:
-            entry = {k: v for k, v in edit.items() if k not in ('geometry', 'local')}
+            entry = {k: v for k, v in edit.items() if k not in ('geometry', 'local', 'unit_scale')}
             if edit['op'] == 'add_part':
                 entry['stl'], mesh = stl(edit['geometry'])
                 replaced.setdefault((None, edit['object_id'], 'new'), []).append(mesh)
             elif edit['op'] == 'replace_part':
-                # The replacement is drawn in the object's frame; the file keeps the part's component transform.
-                entry['stl'], mesh = stl(edit['geometry'], np.linalg.inv(edit['local']))
+                # The replacement is drawn in mm in the object's frame; the file keeps the part's component transform
+                # and its original model document unit attribute.
+                inv_local = np.linalg.inv(edit['local'])
+                scale = edit.get('unit_scale', 1.0)
+                if scale != 1.0:
+                    inv_local = np.diag([1.0 / scale, 1.0 / scale, 1.0 / scale, 1.0]) @ inv_local
+                entry['stl'], mesh = stl(edit['geometry'], inv_local)
                 # A part is its (model file, object, part id): two model files may reuse an object id. The mesh is kept
                 # in its file's coordinates: an object that places it twice shows it under each component transform.
                 replaced[(edit['path'], edit['object_id'], edit['part_id'])] = mesh
@@ -452,7 +460,14 @@ def export(project, out, mode):
             meshes = []
             for part in obj.parts:
                 fresh = replaced.get((part.path, obj.id, part.id))
-                meshes.append(part.mesh if fresh is None else fresh.copy().apply_transform(part._local))
+                if fresh is None:
+                    meshes.append(part.mesh)
+                else:
+                    restored = fresh.copy()
+                    if part._unit_scale != 1.0:
+                        restored.apply_scale(part._unit_scale)
+                    restored.apply_transform(part._local)
+                    meshes.append(restored)
             meshes += replaced.get((None, obj.id, 'new'), [])
             meshes = _fused(meshes)
             for placement in obj.placements:

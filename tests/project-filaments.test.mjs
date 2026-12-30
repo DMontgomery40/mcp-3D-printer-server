@@ -841,6 +841,150 @@ test('hardening: distinct TPU hardnesses, filled vs unfilled, support, Tier 3 sp
     const listed = await listModelPlates(disabledUnconfPath);
     assert.deepEqual(listed.plates[0].filaments.map((f) => f.index), []);
     assert.deepEqual(listed.plates[1].filaments.map((f) => f.index), [1, 2, 3]);
+
+    // 17. Nested components (both root-only and external sub-model) preserve painted TPU (paint_color="0C" -> state 3).
+    for (const external of [false, true]) {
+      const nestedPath = path.join(root, `nested-painted-${external ? 'ext' : 'root'}.3mf`);
+      const nestedZip = new JSZip();
+      if (external) {
+        nestedZip.file(
+          '3D/3dmodel.model',
+          `<?xml version="1.0" encoding="UTF-8"?>
+<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06">
+  <metadata name="BambuStudio:3mfVersion">1</metadata>
+  <resources>
+    <object id="4" type="model"><components>
+      <component p:path="/3D/Objects/body.model" objectid="10"/>
+      <component p:path="/3D/Objects/asm.model" objectid="11"/>
+    </components></object>
+  </resources>
+  <build><item objectid="4"/></build>
+</model>`,
+        );
+        nestedZip.file(
+          '3D/Objects/body.model',
+          `<?xml version="1.0" encoding="UTF-8"?>
+<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources><object id="10" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object></resources>
+</model>`,
+        );
+        nestedZip.file(
+          '3D/Objects/asm.model',
+          `<?xml version="1.0" encoding="UTF-8"?>
+<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06">
+  <resources><object id="11" type="model"><components><component p:path="/3D/Objects/leaf.model" objectid="20"/></components></object></resources>
+</model>`,
+        );
+        nestedZip.file(
+          '3D/Objects/leaf.model',
+          `<?xml version="1.0" encoding="UTF-8"?>
+<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources><object id="20" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2" paint_color="0C"/></triangles></mesh></object></resources>
+</model>`,
+        );
+      } else {
+        nestedZip.file(
+          '3D/3dmodel.model',
+          `<?xml version="1.0" encoding="UTF-8"?>
+<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <metadata name="BambuStudio:3mfVersion">1</metadata>
+  <resources>
+    <object id="10" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object>
+    <object id="20" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2" paint_color="0C"/></triangles></mesh></object>
+    <object id="11" type="model"><components><component objectid="20"/></components></object>
+    <object id="4" type="model"><components><component objectid="10"/><component objectid="11"/></components></object>
+  </resources>
+  <build><item objectid="4"/></build>
+</model>`,
+        );
+      }
+      nestedZip.file(
+        'Metadata/project_settings.config',
+        JSON.stringify({
+          filament_settings_id: ['Bambu PLA Basic @BBL H3C', 'Bambu PETG Translucent @BBL H3C', 'Bambu TPU 85A @BBL H3C'],
+          filament_type: ['PLA', 'PETG', 'TPU'],
+          filament_ids: ['GFA00', 'GFG01', 'GFU04'],
+        }),
+      );
+      nestedZip.file(
+        'Metadata/model_settings.config',
+        `<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <object id="4"><metadata key="extruder" value="1"/></object>
+  <plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="4"/></model_instance></plate>
+</config>`,
+      );
+      await fs.writeFile(nestedPath, await nestedZip.generateAsync({ type: 'nodebuffer' }));
+      const nestedInfo = await inspectProjectFilaments(nestedPath, 1);
+      assert.deepEqual([...(nestedInfo?.usedSlots ?? [])].sort((a, b) => a - b), [1, 3]);
+      assert.equal(isHeterogeneousProject(nestedInfo.slots, nestedInfo.usedSlots), true);
+      await assert.rejects(
+        () => assertSlicedMaterialsMatchProject(nestedPath, allPlaOut, 1, false),
+        /slot 3.*TPU/i,
+      );
+      const nestedListed = await listModelPlates(nestedPath);
+      assert.deepEqual(nestedListed.plates[0].filaments.map((f) => f.index), [1, 3]);
+      assert.equal(nestedListed.plates[0].filaments_complete, true);
+    }
+
+    // 18. Cross-file colliding component object_id exports unique, stable part IDs ("1/3" and "1/3/2") in partMeshes.
+    const { partMeshes } = await import(pathToFileURL(path.join(distDir, 'counterpart/part-meshes.js')).href);
+    const outDir = path.join(root, 'part-meshes-out');
+    await fs.mkdir(outDir, { recursive: true });
+    const exportedCollide = await partMeshes({ three_mf_path: path.join(root, 'collide-fwd.3mf'), out_dir: outDir });
+    assert.deepEqual(exportedCollide.parts.map((p) => p.id), ['1/3', '1/3/2']);
+    assert.equal(exportedCollide.skipped?.length ?? 0, 0);
+
+    // 19. Cross-plate partial instance_id: plate 1 has unspecified TPU copy, plate 2 explicitly owns printable copy 1,
+    // while copy 0 is disabled. Plate 1 must only keep [1] and build_items [0, 1] without stealing copy 1 from plate 2.
+    const crossPlateInst = path.join(root, 'cross-plate-partial-inst.3mf');
+    const crossPlateZip = new JSZip();
+    crossPlateZip.file(
+      '3D/3dmodel.model',
+      `<?xml version="1.0" encoding="UTF-8"?>
+<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <metadata name="BambuStudio:3mfVersion">1</metadata>
+  <resources>
+    <object id="1" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object>
+    <object id="2" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object>
+  </resources>
+  <build><item objectid="1" printable="1"/><item objectid="2" printable="0"/><item objectid="2" printable="1"/></build>
+</model>`,
+    );
+    crossPlateZip.file(
+      'Metadata/project_settings.config',
+      JSON.stringify({
+        filament_settings_id: ['Bambu PLA Basic @BBL H3C', 'Bambu PETG Translucent @BBL H3C', 'Bambu TPU 85A @BBL H3C'],
+        filament_type: ['PLA', 'PETG', 'TPU'],
+        filament_ids: ['GFA00', 'GFG01', 'GFU04'],
+      }),
+    );
+    crossPlateZip.file(
+      'Metadata/model_settings.config',
+      `<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <object id="1"><metadata key="extruder" value="1"/></object>
+  <object id="2"><metadata key="extruder" value="3"/></object>
+  <plate>
+    <metadata key="plater_id" value="1"/>
+    <model_instance><metadata key="object_id" value="1"/><metadata key="instance_id" value="0"/></model_instance>
+    <model_instance><metadata key="object_id" value="2"/></model_instance>
+  </plate>
+  <plate>
+    <metadata key="plater_id" value="2"/>
+    <model_instance><metadata key="object_id" value="2"/><metadata key="instance_id" value="1"/></model_instance>
+  </plate>
+</config>`,
+    );
+    await fs.writeFile(crossPlateInst, await crossPlateZip.generateAsync({ type: 'nodebuffer' }));
+    const cp1Info = await inspectProjectFilaments(crossPlateInst, 1);
+    assert.deepEqual([...(cp1Info?.usedSlots ?? [])].sort((a, b) => a - b), [1]);
+    const cpListed = await listModelPlates(crossPlateInst);
+    assert.deepEqual(cpListed.plates.map((p) => p.build_items), [[0, 1], [2]]);
+    assert.deepEqual(cpListed.plates[0].filaments.map((f) => f.index), [1]);
+    assert.deepEqual(cpListed.plates[1].filaments.map((f) => f.index), [3]);
+    const cpExport = await partMeshes({ three_mf_path: crossPlateInst, out_dir: outDir });
+    assert.deepEqual(cpExport.parts.map((p) => p.id), ['1/1', '3/2']);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
