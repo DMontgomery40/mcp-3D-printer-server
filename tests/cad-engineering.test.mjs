@@ -130,7 +130,7 @@ test("Tensile estimates retain the original area, strain, branch, grade and prin
     points:[{strain_pct:4,stress_mpa:2},{strain_pct:10,stress_mpa:5}]};
   near((await stress("custom",6,{branch})).force_n[0],30);
   assert.equal((await stress("custom",11,{branch})).status,"unknown");
-  await assert.rejects(stress("custom",6,{branch:{...branch,points:branch.points.toReversed()}}));
+  await assert.rejects(stress("custom",6,{branch:{...branch,points:[...branch.points].reverse()}}));
   await assert.rejects(run({lab:{action:"observe",test:"tension",readings:"5 20 12 2\n7 17 12 2"}}));
 });
 
