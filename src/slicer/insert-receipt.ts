@@ -327,7 +327,7 @@ export async function retainAssembly<T extends Output>(
     }
     plate=plates[0];
   }
-  const targetPlate=allPlates?1:plate!;
+  const targetPlate=archive?plate!:(allPlates?1:plate!);
   if(!Number.isSafeInteger(targetPlate)||targetPlate<1||targetPlate>256)
     return invalid("belongs to a different plate or version");
   const sites=seats.filter(s=>s.plate===targetPlate);

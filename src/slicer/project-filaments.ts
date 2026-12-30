@@ -315,9 +315,9 @@ function resolveSlotProfile(slot: ProjectFilamentSlot, installed: InstalledFilam
     ?? labelledProduct(slot.type, all) ?? labelledProduct(slot.settingsId, all);
   const modelTag = modelTagFromPreset(printerPreset);
   const rank = (list: InstalledFilament[], preferUser = false) => [...list].sort((a, b) => {
-    if (preferUser && a.isUser !== b.isUser) return a.isUser ? -1 : 1;
     const ds = printerMatchScore(b, printerPreset, modelTag) - printerMatchScore(a, printerPreset, modelTag);
     if (ds !== 0) return ds;
+    if (preferUser && a.isUser !== b.isUser) return a.isUser ? -1 : 1;
     const aGen = /^generic\b/i.test(a.baseName) ? 1 : 0, bGen = /^generic\b/i.test(b.baseName) ? 1 : 0;
     return aGen !== bGen ? aGen - bGen : a.name.localeCompare(b.name);
   });

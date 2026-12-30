@@ -349,6 +349,15 @@ test("all-plates fit-after receipt binds every sliced plate (including non-seque
       () => retainAssembly({ path: fDuring }, src, undefined, [makeSampleSite()], makeSampleAssembly()),
       /one plate at a time/
     );
+
+    // 6. All-plates archive producing only a later plate (e.g. plate 1 empty/skipped, only plate 2 sliced) preserves plate 2.
+    const fOnlyP2 = path.join(dir, "all-only-p2.3mf");
+    await fs.writeFile(fOnlyP2, await makeMultiPlate3mf([2]));
+    const resOnlyP2 = await retainAssembly({ path: fOnlyP2 }, src, 0, [], fitAfterPair(2, 2));
+    assert.equal(resOnlyP2.insert_plan?.plate, 2);
+    const bytesOnlyP2 = await fs.readFile(fOnlyP2);
+    assert.equal((await readAssembly(bytesOnlyP2, 2))?.plate, 2);
+    await assert.rejects(() => readAssembly(bytesOnlyP2, 1), /different plate or version/);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }

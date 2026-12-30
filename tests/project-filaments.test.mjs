@@ -367,6 +367,43 @@ test('hardening: distinct TPU hardnesses, filled vs unfilled, support, Tier 3 sp
     const processOnly = path.join(root, 'process-only.3mf');
     await write3mf(processOnly, { layer_height: '0.16', wall_loops: '3' });
     assert.equal(await inspectProjectFilaments(processOnly, 1), undefined);
+
+    // 7. Printer compatibility ranks ahead of user-preset preference (an A1 user preset never beats a compatible H3C bundled preset).
+    const crossSysDir = path.join(root, 'cross-sys');
+    const crossUserDir = path.join(root, 'cross-user');
+    const crossSys = await seedFilamentDir(crossSysDir, {
+      'Bambu PLA Basic @BBL H3C.json': {
+        name: 'Bambu PLA Basic @BBL H3C',
+        filament_type: ['PLA'],
+        filament_id: 'GFA00',
+        filament_diameter: ['1.75'],
+        compatible_printers: ['Bambu Lab H3C 0.4 nozzle'],
+      },
+    });
+    await seedFilamentDir(crossUserDir, {
+      'Bambu PLA Basic @BBL A1.json': {
+        name: 'Bambu PLA Basic @BBL A1',
+        filament_type: ['PLA'],
+        filament_id: 'GFA00',
+        filament_diameter: ['1.75'],
+        compatible_printers: ['Bambu Lab A1 0.4 nozzle'],
+      },
+    });
+    const cross3mf = path.join(root, 'cross-printer-user.3mf');
+    await write3mf(cross3mf, {
+      filament_settings_id: ['Bambu PLA Basic @BBL H3C'],
+      filament_type: ['PLA'],
+      filament_ids: ['GFA00'],
+    });
+    const crossRes = resolveProjectFilamentPaths({
+      info: (await inspectProjectFilaments(cross3mf, 1)),
+      filamentPaths: [sys['Generic PETG @BBL H3C.json']],
+      explicitFilaments: false,
+      printerPreset: 'Bambu Lab H3C 0.4 nozzle',
+      systemDirs: [crossSysDir],
+      userDirs: [crossUserDir],
+    });
+    assert.deepEqual(crossRes.filamentPaths, [crossSys['Bambu PLA Basic @BBL H3C.json']]);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
