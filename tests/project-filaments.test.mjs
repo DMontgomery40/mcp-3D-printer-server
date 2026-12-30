@@ -436,6 +436,91 @@ test('hardening: distinct TPU hardnesses, filled vs unfilled, support, Tier 3 sp
       usr['Bambu PLA Basic @BBL H3C.json'],
       sys['Bambu TPU 85A @BBL H3C.json'],
     ]);
+
+    // 9. Single-volume Studio 3MF: conflicting stale part extruder=1 on a TPU object (object extruder=3)
+    // must follow Studio bbs_3mf.cpp semantics and preserve slot 3 (plus implicit slot 1 on an unassigned object).
+    const studioConflict = path.join(root, 'studio-single-volume-conflict.3mf');
+    const studioZip = new JSZip();
+    studioZip.file(
+      '3D/3dmodel.model',
+      `<?xml version="1.0" encoding="UTF-8"?>
+<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06">
+  <metadata name="BambuStudio:3mfVersion">1</metadata>
+  <resources>
+    <object id="1" type="model"><components><component p:path="/3D/Objects/o1.model" objectid="101"/></components></object>
+    <object id="2" type="model"><components><component p:path="/3D/Objects/o2.model" objectid="102"/></components></object>
+    <object id="3" type="model"><components><component p:path="/3D/Objects/o3.model" objectid="103"/></components></object>
+  </resources>
+  <build><item objectid="1"/><item objectid="2"/><item objectid="3"/></build>
+</model>`,
+    );
+    studioZip.file(
+      'Metadata/project_settings.config',
+      JSON.stringify({
+        filament_settings_id: ['Bambu PLA Basic @BBL H3C', 'Bambu PETG Translucent @BBL H3C', 'Bambu TPU 85A @BBL H3C'],
+        filament_type: ['PLA', 'PETG', 'TPU'],
+        filament_ids: ['GFA00', 'GFG01', 'GFU04'],
+      }),
+    );
+    studioZip.file(
+      'Metadata/model_settings.config',
+      `<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <object id="1"><part id="101" subtype="normal_part"><metadata key="extruder" value="0"/></part></object>
+  <object id="2"><metadata key="extruder" value="3"/><part id="102" subtype="normal_part"><metadata key="extruder" value="1"/></part></object>
+  <object id="3"><metadata key="extruder" value="2"/><part id="103" subtype="normal_part"><metadata key="extruder" value="2"/></part></object>
+  <plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="1"/></model_instance><model_instance><metadata key="object_id" value="2"/></model_instance></plate>
+  <plate><metadata key="plater_id" value="2"/><model_instance><metadata key="object_id" value="3"/></model_instance></plate>
+</config>`,
+    );
+    await fs.writeFile(studioConflict, await studioZip.generateAsync({ type: 'nodebuffer' }));
+    const conflictInfo = await inspectProjectFilaments(studioConflict, 1);
+    assert.deepEqual([...(conflictInfo?.usedSlots ?? [])].sort((a, b) => a - b), [1, 3]);
+    assert.equal(isHeterogeneousProject(conflictInfo.slots, conflictInfo.usedSlots), true);
+    // Missing TPU profile must reject instead of silently substituting PLA.
+    const plaOnlyDir = path.join(root, 'pla-only-sys');
+    const plaOnly = await seedFilamentDir(plaOnlyDir, {
+      'Bambu PLA Basic @BBL H3C.json': {
+        name: 'Bambu PLA Basic @BBL H3C',
+        filament_type: ['PLA'],
+        filament_id: 'GFA00',
+        filament_diameter: ['1.75'],
+      },
+    });
+    assert.throws(
+      () => resolveProjectFilamentPaths({
+        info: conflictInfo,
+        filamentPaths: [plaOnly['Bambu PLA Basic @BBL H3C.json']],
+        explicitFilaments: false,
+        printerPreset: 'Bambu Lab H3C 0.4 nozzle',
+        systemDirs: [plaOnlyDir],
+        userDirs: [],
+      }),
+      /slot 3|TPU/i,
+    );
+    // Explicit single PLA override must also reject on the heterogeneous plate.
+    assert.throws(
+      () => resolveProjectFilamentPaths({
+        info: conflictInfo,
+        filamentPaths: [plaOnly['Bambu PLA Basic @BBL H3C.json']],
+        explicitFilaments: true,
+        printerPreset: 'Bambu Lab H3C 0.4 nozzle',
+        systemDirs: [sysDir],
+        userDirs: [userDir],
+      }),
+      /expects 3 filament profiles|heterogeneous|distinct materials/i,
+    );
+    // All-PLA sliced output must be rejected by assertSlicedMaterialsMatchProject.
+    const allPlaOut = path.join(root, 'studio-all-pla-out.3mf');
+    await write3mf(allPlaOut, {
+      filament_settings_id: ['Bambu PLA Basic @BBL H3C', 'Bambu PLA Basic @BBL H3C', 'Bambu PLA Basic @BBL H3C'],
+      filament_type: ['PLA', 'PLA', 'PLA'],
+      filament_ids: ['GFA00', 'GFA00', 'GFA00'],
+    });
+    await assert.rejects(
+      () => assertSlicedMaterialsMatchProject(studioConflict, allPlaOut, 1, false),
+      /slot 3.*TPU/i,
+    );
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

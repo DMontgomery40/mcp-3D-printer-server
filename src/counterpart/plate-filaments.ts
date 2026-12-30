@@ -107,11 +107,50 @@ export function readModelObjects(settings: string): ObjectEntry[] {
 }
 
 /** An integer setting (Studio stores "0"/"1"/"3" strings; a project list keeps its first value). */
-function intOf(value: unknown): number | undefined {
+export function intOf(value: unknown): number | undefined {
   const first = Array.isArray(value) ? value[0] : value;
   if (typeof first === "number" && Number.isInteger(first)) return first;
   if (typeof first !== "string" || !/^\s*-?\d+\s*$/.test(first)) return undefined;
   return Number(first);
+}
+
+const FEATURE_FILAMENT_KEYS = ["wall_filament", "sparse_infill_filament", "solid_infill_filament"] as const;
+
+/**
+ * Resolves the effective filament slot(s) for a printable part/object using Bambu Studio's
+ * `bbs_3mf.cpp` single-volume import semantics and `PrintObject::region_config_from_model_volume`
+ * feature overrides. Shared by plate listing and project-filament validation.
+ */
+export function resolvePartFilaments(
+  object: ObjectEntry,
+  part: Part,
+  opts: {
+    studioProject: boolean;
+    componentCounts: Map<string, Map<string, number>>;
+    rootMeshes: Set<string>;
+    config: Record<string, unknown>;
+    valid: (index: number | undefined) => index is number;
+  },
+): { effective: number[]; overrides: (number | undefined)[]; swatch: number } {
+  // bbs_3mf.cpp drops the volume extruder for a single volume. Count actual
+  // components, since an assembly can place one mesh more than once.
+  // Preserve part assignments in plain files without Studio project metadata.
+  const counts = opts.componentCounts.get(object.id);
+  const single = counts ? counts.size === 1 && counts.get(part.id) === 1 : opts.rootMeshes.has(object.id);
+  const volume = opts.studioProject && single ? undefined : intOf(part.settings.get("extruder"));
+  const assigned = volume || intOf(object.settings.get("extruder")) || (opts.studioProject ? 1 : 0);
+  const base = opts.valid(assigned) ? assigned : 0;
+  // PrintObject::region_config_from_model_volume resolves each feature
+  // separately. An explicit zero at part level cancels an object override.
+  const overrides = FEATURE_FILAMENT_KEYS.map(key => intOf(part.settings.get(key)) ?? intOf(object.settings.get(key)));
+  const effective = FEATURE_FILAMENT_KEYS.map((key, i) => {
+    const choice = overrides[i];
+    const g = intOf(opts.config[key]) ?? 0;
+    return opts.valid(choice) ? choice : base || (opts.valid(g) ? g : 1);
+  });
+  // A single swatch cannot describe multiple features. Preserve the assigned
+  // colour if it prints, otherwise show the wall instead of an unused spool.
+  return { effective, overrides, swatch: effective.includes(base) ? base : effective[0] };
 }
 function boolOf(value: unknown): boolean | undefined {
   const first = Array.isArray(value) ? value[0] : value;
@@ -312,28 +351,11 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
   const incomplete = new Set<number>();
 
   const global = (key: string) => intOf(config[key]) ?? 0;
-  const FEATURES = ["wall_filament", "sparse_infill_filament", "solid_infill_filament"] as const;
+  const FEATURES = FEATURE_FILAMENT_KEYS;
   const noPart: Part = { id: "", subtype: "normal_part", name: "", settings: new Map() };
 
   function partFilaments(object: ObjectEntry, part: Part) {
-    // bbs_3mf.cpp drops the volume extruder for a single volume. Count actual
-    // components, since an assembly can place one mesh more than once.
-    // Preserve part assignments in plain files without Studio project metadata.
-    const counts = componentCounts.get(object.id);
-    const single = counts ? counts.size === 1 && counts.get(part.id) === 1 : rootMeshes.has(object.id);
-    const volume = studioProject && single ? undefined : intOf(part.settings.get("extruder"));
-    const assigned = volume || intOf(object.settings.get("extruder")) || (studioProject ? 1 : 0);
-    const base = valid(assigned) ? assigned : 0;
-    // PrintObject::region_config_from_model_volume resolves each feature
-    // separately. An explicit zero at part level cancels an object override.
-    const overrides = FEATURES.map(key => intOf(part.settings.get(key)) ?? intOf(object.settings.get(key)));
-    const effective = FEATURES.map((key, i) => {
-      const choice = overrides[i];
-      return valid(choice) ? choice : base || (valid(global(key)) ? global(key) : 1);
-    });
-    // A single swatch cannot describe multiple features. Preserve the assigned
-    // colour if it prints, otherwise show the wall instead of an unused spool.
-    return { effective, overrides, swatch: effective.includes(base) ? base : effective[0] };
+    return resolvePartFilaments(object, part, { studioProject, componentCounts, rootMeshes, config, valid });
   }
 
   const result = new Map<number, PlateFilament[]>();
