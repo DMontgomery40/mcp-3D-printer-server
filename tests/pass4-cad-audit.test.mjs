@@ -403,3 +403,39 @@ test("final and persisted readiness agree on body blockers while a seated stack 
     }
   }
 });
+
+test("screw pull-out finds worst diagonal 3D shock on a four-fastener bolt group", runtime, () => py(`
+import numpy as np, purpose
+tri = np.array([
+    [[-25, -25, 0], [25, -25, 0], [25, 25, 0]],
+    [[-25, -25, 0], [25, 25, 0], [-25, 25, 0]],
+], dtype=float)
+p = {'normal': np.array([0., 0., -1.]), 'flat': 1.0, 'centroid': np.array([0., 0., 0.]), 'tri': tri}
+points = [np.array([x, y, 0.]) for x in (-20., 20.) for y in (-20., 20.)]
+g_info = {'area': 2500., 'centroid': np.array([0., 0., 0.]), 'normal': np.array([0., 0., -1.]),
+          'tri': tri, 'flat': 1.0, 'bonds': [], 'static_mu': 0.4,
+          'rim': np.array([[-25, -25], [25, -25], [25, 25], [-25, 25]], float)}
+c = purpose._Contact(g_info, 'screw', [('mass', 1000.0, np.array([0., 0., 10.]))])
+down = np.array([0., 0., -purpose.G])
+u_diag = np.array([0.5, 0.5, 1.0]); u_diag /= np.linalg.norm(u_diag)
+p_diag = purpose._pull_out(p, points, *c.weigh(down + 10.0 * purpose.G * u_diag))
+_, p_worst = purpose._worst_screw_shock(p, points, c, down, 10.0)
+assert p_worst is not None and p_worst >= p_diag - 1e-3, (p_worst, p_diag)
+assert p_worst > 27.5, p_worst
+`));
+
+test("vehicle-mounted holders keep vehicle shock even when payload shares vehicle words", runtime, () => py(`
+import purpose
+cases = [
+    ("Car door holder for car keys", [{"body": "car keys", "mass_g": 45}], [{"body": "door", "by": "screw"}], True),
+    ("Car seat organizer for car charger", [{"body": "car charger", "mass_g": 80}], [{"body": "seat", "by": "screw"}], True),
+    ("Holder mounted in car for car keys", [{"body": "car keys", "mass_g": 45}], [{"body": "wall", "by": "screw"}], True),
+    ("Garage wall rack for bike frame", [{"body": "bike frame", "mass_g": 2000}], [{"body": "wall", "by": "screw"}], False),
+    ("Desk tray for car keys", [{"body": "car keys", "mass_g": 45}], [{"body": "desk", "by": "rests"}], False),
+    ("Display stand for toy car door", [{"body": "toy car door", "mass_g": 30}], [{"body": "shelf", "by": "rests"}], False),
+]
+for desc, holds, mounts, want in cases:
+    result = purpose.compile_purpose({'for': desc, 'modelled_on': 'holder', 'holds': holds, 'mounts': mounts})
+    assert result['environment'] == ('vehicle' if want else 'indoor'), (desc, result)
+    assert result['jolt_g'] == (1.5 if want else 0), (desc, result)
+`));

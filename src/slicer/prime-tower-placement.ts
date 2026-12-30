@@ -121,6 +121,16 @@ function parseModelXml(xml: string): ParsedModel {
   return { meshes, components, buildItems };
 }
 
+function metadataValue(xml: string, keyName: string): string | undefined {
+  const re = /<metadata\b([^>]*)\/?>/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(xml)) !== null) {
+    const attrs = m[1]!;
+    if (readAttr(attrs, "key") === keyName) return readAttr(attrs, "value");
+  }
+  return undefined;
+}
+
 function plateInfoFromConfig(xml: string, plate: number): { ids: Set<string>; originX: number; originY: number } | undefined {
   const plateRe = /<plate\b[^>]*>([\s\S]*?)<\/plate>/g;
   let m: RegExpExecArray | null;
@@ -128,18 +138,18 @@ function plateInfoFromConfig(xml: string, plate: number): { ids: Set<string>; or
   while ((m = plateRe.exec(xml)) !== null) {
     foundAny = true;
     const body = m[1]!;
-    const idMatch = body.match(/<metadata\b[^>]*key\s*=\s*"plater_id"[^>]*value\s*=\s*"(\d+)"/);
-    if (idMatch && Number(idMatch[1]) === plate) {
+    const platerId = Number(metadataValue(body, "plater_id"));
+    if (Number.isInteger(platerId) && platerId === plate) {
       const ids = new Set<string>();
       const instRe = /<model_instance\b[^>]*>([\s\S]*?)<\/model_instance>/g;
       let im: RegExpExecArray | null;
       while ((im = instRe.exec(body)) !== null) {
-        const oid = im[1]!.match(/<metadata\b[^>]*key\s*=\s*"object_id"[^>]*value\s*=\s*"([^"]+)"/)?.[1];
+        const oid = metadataValue(im[1]!, "object_id");
         if (oid) ids.add(oid);
       }
       // Bambu Studio lays out Plate >= 2 at plate_origin offset in model space.
-      const ox = Number(body.match(/<metadata\b[^>]*key\s*=\s*"plate_origin_x"[^>]*value\s*=\s*"([^"]+)"/)?.[1] ?? 0);
-      const oy = Number(body.match(/<metadata\b[^>]*key\s*=\s*"plate_origin_y"[^>]*value\s*=\s*"([^"]+)"/)?.[1] ?? 0);
+      const ox = Number(metadataValue(body, "plate_origin_x") ?? 0);
+      const oy = Number(metadataValue(body, "plate_origin_y") ?? 0);
       return { ids, originX: Number.isFinite(ox) ? ox : 0, originY: Number.isFinite(oy) ? oy : 0 };
     }
   }
@@ -153,20 +163,49 @@ export async function definedPlates(threeMfPath: string): Promise<number> {
   return (settings?.toString("utf8").match(/<plate\b/g) ?? []).length;
 }
 
-/** 1-based plate numbers declared in Metadata/model_settings.config that hold at least one object. */
-export async function occupiedPlates(threeMfPath: string): Promise<number[]> {
+/** 1-based plate numbers declared in Metadata/model_settings.config that hold at least one printable non-skipped object. */
+export async function occupiedPlates(threeMfPath: string, skipObjects?: string): Promise<number[]> {
   if (!/\.3mf$/i.test(threeMfPath)) return [];
   const { archive } = await inspectSafe3mfFile(threeMfPath);
   const xml = (await archive.read("Metadata/model_settings.config"))?.toString("utf8");
   if (!xml) return [];
+  const skipSet = new Set(
+    (skipObjects ?? "")
+      .split(/[,;\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean),
+  );
+  const nonPrintableObjects = new Set<string>();
+  const objRe = /<object\b([^>]*)>([\s\S]*?)<\/object>/g;
+  let om: RegExpExecArray | null;
+  while ((om = objRe.exec(xml)) !== null) {
+    const id = readAttr(om[1]!, "id");
+    if (id && metadataValue(om[2]!, "printable") === "0") nonPrintableObjects.add(id);
+  }
   const plates: number[] = [];
   const plateRe = /<plate\b[^>]*>([\s\S]*?)<\/plate>/g;
   let m: RegExpExecArray | null;
   while ((m = plateRe.exec(xml)) !== null) {
     const body = m[1]!;
-    const id = Number(body.match(/<metadata\b[^>]*key\s*=\s*"plater_id"[^>]*value\s*=\s*"(\d+)"/)?.[1]);
+    const id = Number(metadataValue(body, "plater_id"));
     if (!Number.isInteger(id) || id < 1) continue;
-    if (/<model_instance\b/i.test(body)) plates.push(id);
+    const instRe = /<model_instance\b[^>]*>([\s\S]*?)<\/model_instance>/g;
+    let im: RegExpExecArray | null;
+    let hasActiveInstance = false;
+    while ((im = instRe.exec(body)) !== null) {
+      const instBody = im[1]!;
+      if (metadataValue(instBody, "printable") === "0") continue;
+      const objectId = metadataValue(instBody, "object_id");
+      if (objectId && nonPrintableObjects.has(objectId)) continue;
+      if (skipSet.size > 0) {
+        const identifyId = metadataValue(instBody, "identify_id");
+        const skipKey = identifyId ?? objectId;
+        if (skipKey && skipSet.has(skipKey)) continue;
+      }
+      hasActiveInstance = true;
+      break;
+    }
+    if (hasActiveInstance) plates.push(id);
   }
   return [...new Set(plates)].sort((a, b) => a - b);
 }
@@ -494,22 +533,28 @@ function towerBoundsForMachine(
   return { rawReach, legal, towerW, towerD, brim, excludes };
 }
 
-/** Whether a saved prime tower origin (x, y) fits inside this machine's bed and shared nozzle reach. */
+/** Whether a saved prime tower origin (x, y) fits inside this machine's bed, shared nozzle reach, and clears fitted plate models. */
 export function isTowerPositionReachable(
   machineFlat: Record<string, unknown>,
   processFlat: Record<string, unknown>,
   x: number,
   y: number,
+  footprints: PlateRect[] = [],
 ): boolean {
   if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
   const bounds = towerBoundsForMachine(machineFlat, processFlat);
   if (!bounds) return true;
-  const { rawReach, towerW, towerD, excludes } = bounds;
+  const { rawReach, towerW, towerD, brim, excludes } = bounds;
   if (x < rawReach.minX || x + towerW > rawReach.maxX || y < rawReach.minY || y + towerD > rawReach.maxY) {
     return false;
   }
   const rect: PlateRect = { minX: x, maxX: x + towerW, minY: y, maxY: y + towerD };
-  return excludes.every((ex) => boxSeparation(rect, ex) > 0);
+  if (!excludes.every((ex) => boxSeparation(rect, ex) > 0)) return false;
+  if (footprints.length) {
+    const withBrim: PlateRect = { minX: x - brim, maxX: x + towerW + brim, minY: y - brim, maxY: y + towerD + brim };
+    if (!footprints.every((fp) => boxSeparation(withBrim, fp) > 0)) return false;
+  }
+  return true;
 }
 
 /**

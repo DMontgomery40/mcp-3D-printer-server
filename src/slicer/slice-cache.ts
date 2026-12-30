@@ -29,6 +29,8 @@ export interface SlicerRun {
   locations?: string[];
   /** Controlled staged profile directories (e.g. Orca BBL.opc --datadir) hashed by sorted file contents. */
   stagedDirs?: string[];
+  /** Explicit input file paths (such as positional models) that must always be hashed by contents. */
+  inputs?: string[];
 }
 
 export interface SliceRecipe {
@@ -262,6 +264,7 @@ async function keyOf(run: SlicerRun): Promise<{ key: string; scope: "local" | "s
   const outputs = run.outputs.map(output => path.resolve(output));
   const places = [...outputs, ...(run.locations ?? []).map(location => path.resolve(location))];
   const stagedDirs = (run.stagedDirs ?? []).map(dir => path.resolve(dir));
+  const explicitInputs = new Set((run.inputs ?? []).map(input => path.resolve(input)));
   const fileHashes = new Map<string, Promise<string>>();
   const hashOnce = (resolved: string) => {
     let pending = fileHashes.get(resolved);
@@ -305,7 +308,7 @@ async function keyOf(run: SlicerRun): Promise<{ key: string; scope: "local" | "s
     "--allow-mix-temp", "--min-save", "--skip-modified-gcodes", "--load-defaultfila",
     "--dont-arrange", "--external-perimeters-first", "--no-external-perimeters-first",
     "--ironing", "--no-ironing", "--support-material", "--no-support-material",
-    "--export-gcode", "-g", "-v",
+    "--binary-gcode", "--no-binary-gcode", "--export-gcode", "-g", "-v",
   ]);
   const resolvedArgs = await Promise.all(run.args.map(async (arg, index) => {
     const option = run.args[index - 1];
@@ -324,8 +327,9 @@ async function keyOf(run: SlicerRun): Promise<{ key: string; scope: "local" | "s
       if (parts.some(value => value === undefined)) return undefined;
       return parts.join(";");
     }
-    // Only hash known file-valued option arguments or positional inputs (not scalar flag values like --slice 1).
-    const isFileArg = FILE_VALUE_OPTIONS.has(option) ||
+    // Only hash explicit inputs, known file-valued option arguments, or positional inputs (not scalar flag values like --slice 1).
+    const isFileArg = explicitInputs.has(path.resolve(arg)) ||
+      FILE_VALUE_OPTIONS.has(option) ||
       (!option && arg !== "slice") ||
       (option !== undefined && (!option.startsWith("-") || BOOLEAN_FLAGS.has(option)));
     if (!isFileArg) return arg;

@@ -56,7 +56,7 @@ test("Pass 2: stabilizing gravity is never amplified by safety_factor > 1 on mag
           name: "lid_catch",
           between: ["base", "lid"],
           by: "magnet",
-          safety_factor: 2,
+          factor: 2,
           opening_n: 4,
           layout: {
             gap_mm: 0.4,
@@ -77,6 +77,7 @@ test("Pass 2: stabilizing gravity is never amplified by safety_factor > 1 on mag
   resolveConnections(out);
   assert.equal(out.ready, false, JSON.stringify(out.purpose.connections[0].response));
   assert.equal(out.purpose.connections[0].response.modes.tensile, "fail");
+  assert.equal(out.purpose.connections[0].response.opening_demand_n, 8);
 });
 
 test("Pass 2: materials.json densities and abrasive 0.2 mm nozzle exclusions are accurate", () => {

@@ -849,6 +849,15 @@ function optionalBambuModelHint(value: unknown, serial: string, configured?: str
   return requested ? validateBambuModel(requested) : undefined;
 }
 
+/** Read-only preset discovery accepts every Bambu model supported for slicing (including x2d and h2dpro). */
+function optionalSliceBambuModelHint(value: unknown, serial: string, configured?: string): string | undefined {
+  if (value !== undefined && typeof value !== "string") throw new Error("bambu_model must be a string.");
+  const name = statusOnlyPrinterName(serial, configured);
+  if (name) throw new Error(`Bambu Lab ${name} feeds are unavailable for slicing. Check get_printer_status for the printer's report.`);
+  const requested = (value?.trim() || configured || "").trim().toLowerCase();
+  return requested ? validateSliceBambuModel(requested) : undefined;
+}
+
 function resolveBedTypeWithSource(bedType: string | undefined): { bedType: string; source: string } {
   const explicit = bedType?.trim();
   const envBed = process.env.BED_TYPE?.trim();
@@ -2426,6 +2435,11 @@ class ThreeDPrinterMCPServer {
               type: "object",
               properties: {
                 ...PRINTER_TARGET_PROPERTIES,
+                bambu_model: {
+                  type: "string",
+                  enum: [...SLICE_BAMBU_MODELS],
+                  description: "Bambu printer model for filament preset discovery (e.g. x1c, h2d, x2d, h2dpro).",
+                },
                 nozzle_diameter: { type: "string", description: "Nozzle diameter in mm (default NOZZLE_DIAMETER or 0.4)." },
                 material: { type: "string", maxLength: 48, description: "Filter by material family (e.g. PLA, PETG, TPU)." },
                 query: { type: "string", maxLength: 120, description: "Filter presets by name, vendor, material or opacity." },
@@ -3635,7 +3649,9 @@ class ThreeDPrinterMCPServer {
               ? undefined
               : detectProfilesRoot(slicerPath, slicerType === "bambustudio" ? "bambustudio" : "orcaslicer");
             const bambu = type.toLowerCase() === "bambu";
-            const presetModel = bambu ? optionalBambuModelHint(args?.bambu_model, bambuSerial, configuredModel) : undefined;
+            const presetModel = (bambu || args?.bambu_model !== undefined)
+              ? optionalSliceBambuModelHint(args?.bambu_model, bambuSerial, bambu ? configuredModel : undefined)
+              : undefined;
             return structured(discoverFilamentPresets({
               profilesRoot,
               slicerType,

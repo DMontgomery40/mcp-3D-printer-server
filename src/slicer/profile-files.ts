@@ -8,7 +8,8 @@ export function profileJsonFiles(directory: string): string[] {
     if (lstatSync(directory).isSymbolicLink()) return [];
     entries = readdirSync(directory, { withFileTypes: true });
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'EACCES' || code === 'EPERM') return [];
     throw error;
   }
   entries.sort((a, b) => a.name.localeCompare(b.name));

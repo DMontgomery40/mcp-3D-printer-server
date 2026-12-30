@@ -748,6 +748,7 @@ export async function assertSlicedProjectOutput(
   outputPath: string,
   wanted?: number,
   expectedOccupiedPlates?: number[],
+  skipObjects?: string,
 ): Promise<string[]> {
   const JSZip = (await import("jszip")).default;
   let zip: InstanceType<typeof JSZip>;
@@ -777,7 +778,7 @@ export async function assertSlicedProjectOutput(
     throw new Error(`The slicer wrote no G-code for plate ${wanted}. Check that the plate exists and that its objects lie inside this printer's bed.`);
   }
   if (!wanted) {
-    const required = expectedOccupiedPlates?.length ? expectedOccupiedPlates : await occupiedPlates(outputPath);
+    const required = expectedOccupiedPlates !== undefined ? expectedOccupiedPlates : await occupiedPlates(outputPath, skipObjects);
     const missing = required.filter(p => !written.includes(p));
     if (missing.length) {
       throw new Error(

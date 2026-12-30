@@ -176,9 +176,7 @@ async function buildNameIndex(
     ...kinds.map(sub => path.join(profilesRoot, vendor, sub)),
     ...userProfileRoots.flatMap(root => kinds.filter(sub => sub !== "machine").map(sub => path.join(root, sub))),
   ];
-  const filePaths = directories.flatMap(dir => {
-    try { return profileJsonFiles(dir); } catch { return []; }
-  });
+  const filePaths = directories.flatMap(dir => profileJsonFiles(dir));
   const CHUNK_SIZE = 64;
   for (let start = 0; start < filePaths.length; start += CHUNK_SIZE) {
     const batch = filePaths.slice(start, start + CHUNK_SIZE);
@@ -961,11 +959,11 @@ export async function flattenForCli(opts: FlattenOptions): Promise<FlattenedProf
   let changedTower = false;
   for (let i = 0; i < plateCount; i++) {
     const sx = savedX[i], sy = savedY[i];
-    if (sx !== undefined && sy !== undefined && isTowerPositionReachable(machineFlat, processFlat, sx, sy)) {
+    const footprints = byPlate[i] ?? [];
+    if (sx !== undefined && sy !== undefined && isTowerPositionReachable(machineFlat, processFlat, sx, sy, footprints)) {
       towers.push({ x: sx, y: sy });
       continue;
     }
-    const footprints = byPlate[i] ?? [];
     const computed =
       chooseClearPrimeTowerPosition(machineFlat, withoutTower, footprints, filamentFlats.length) ??
       towerForAllNozzles(machineFlat, withoutTower);

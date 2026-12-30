@@ -3,7 +3,10 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import JSZip from 'jszip';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 import { analyzeSlicedGcode } from '../dist/slicer/manufacturing-check.js';
 import { compileCustomFilamentProfile } from '../dist/slicer/filament-presets.js';
@@ -14,10 +17,13 @@ import {
 } from '../dist/slicer/bambu-cli.js';
 import { compareControls } from '../dist/slicer/compare-controls.js';
 import { chooseClearPrimeTowerPosition, definedPlates, occupiedPlates } from '../dist/slicer/prime-tower-placement.js';
+import { profileJsonFiles } from '../dist/slicer/profile-files.js';
 import { flattenForCli } from '../dist/slicer/profile-flatten.js';
 import { sliceCacheKey } from '../dist/slicer/slice-cache.js';
 import { identityFixture } from './support/cache-executable.mjs';
 import { trackedMkdtemp } from './support/temp.mjs';
+
+const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 
 function buildMultiStrandBridgeGcode(strandCount, spanMm = 30) {
   const lines = [
@@ -330,20 +336,36 @@ test('Pass 4: saved X1C (15,220) prime tower is recomputed per plate for H2D whi
   assert.equal(p.wipe_tower_y.length, 2);
   for (const x of p.wipe_tower_x) assert.ok(Number(x) >= 40, `expected H2D tower x >= 40, got ${x}`);
 
-  // Valid authored coordinate on plate 1 + missing plate 2: plate 1 stays 160/100, plate 2 is recomputed >= 40.
+  // Clear authored coordinate on plate 1 + missing plate 2: plate 1 stays 240/240, plate 2 is recomputed >= 40.
   const partial = await flattenForCli({
     machineLeaf: 'Bambu Lab H2D 0.4 nozzle',
     processLeaf: '0.20mm Standard @BBL H2D',
     filamentLeaves: ['Generic PLA @BBL H2D', 'Generic PLA @BBL H2D'],
     profilesRoot: profiles,
     tempDir: path.join(root, 'out-partial'),
-    projectTowerPosition: { wipe_tower_x: ['160'], wipe_tower_y: ['100'] },
+    projectTowerPosition: { wipe_tower_x: ['240'], wipe_tower_y: ['240'] },
     plateFootprints: async () => [[part], [part]],
   });
   const p2 = JSON.parse(await fs.readFile(partial.processPath, 'utf8'));
-  assert.equal(p2.wipe_tower_x[0], '160');
-  assert.equal(p2.wipe_tower_y[0], '100');
+  assert.equal(p2.wipe_tower_x[0], '240');
+  assert.equal(p2.wipe_tower_y[0], '240');
   assert.ok(Number(p2.wipe_tower_x[1]) >= 40);
+
+  // Saved tower colliding with a relocated H2D model ([137,187] x [122,172]) must be recomputed clear of the solid + brim.
+  const relocatedPart = { minX: 137, maxX: 187, minY: 122, maxY: 172 };
+  const colliding = await flattenForCli({
+    machineLeaf: 'Bambu Lab H2D 0.4 nozzle',
+    processLeaf: '0.20mm Standard @BBL H2D',
+    filamentLeaves: ['Generic PLA @BBL H2D', 'Generic PLA @BBL H2D'],
+    profilesRoot: profiles,
+    tempDir: path.join(root, 'out-colliding'),
+    projectTowerPosition: { wipe_tower_x: ['155'], wipe_tower_y: ['130'] },
+    plateFootprints: async () => [[relocatedPart]],
+  });
+  const p3 = JSON.parse(await fs.readFile(colliding.processPath, 'utf8'));
+  const tx = Number(p3.wipe_tower_x[0]), ty = Number(p3.wipe_tower_y[0]);
+  assert.ok(tx !== 155 || ty !== 130, `expected colliding saved tower (155,130) to move, got (${tx},${ty})`);
+  assert.ok(tx + 38 < relocatedPart.minX || tx - 3 > relocatedPart.maxX || ty + 38 < relocatedPart.minY || ty - 3 > relocatedPart.maxY);
 
   // Direct chooseClearPrimeTowerPosition on H2D must never return undefined when default x=15 is outside nozzle reach.
   const h2dMachine = {
@@ -396,4 +418,123 @@ test('Pass 4: generic server compiles X2D filament profiles against X2D leaf rat
     { slicerType: 'bambustudio', profilesRoot, model: 'x2d', nozzleDiameter: '0.4', tempDir: path.join(root, 'out') },
   );
   assert.equal(compiled.baseLeafName, 'Bambu PLA Basic @BBL X2D');
+});
+
+test('Pass 4: sliceCacheKey hashes PrusaSlicer model bytes after --no-binary-gcode when pathname stays constant', async () => {
+  const dir = await trackedMkdtemp(path.join(os.tmpdir(), 'pass4-prusa-cache-'));
+  const exec = await identityFixture(dir);
+  const model = path.join(dir, 'part.stl');
+  const out = path.join(dir, 'out.gcode');
+  await fs.writeFile(model, 'solid a\nendsolid a\n');
+  const k1 = await sliceCacheKey({ command: exec, args: ['--slice', '--output', out, '--no-binary-gcode', model], outputs: [out] });
+  await fs.writeFile(model, 'solid b\nendsolid b\n');
+  const k2 = await sliceCacheKey({ command: exec, args: ['--slice', '--output', out, '--no-binary-gcode', model], outputs: [out] });
+  assert.ok(k1 && k2);
+  assert.notEqual(k1, k2);
+  const k3 = await sliceCacheKey({ command: exec, args: ['--slice', '--custom-flag', model], inputs: [model], outputs: [out] });
+  await fs.writeFile(model, 'solid c\nendsolid c\n');
+  const k4 = await sliceCacheKey({ command: exec, args: ['--slice', '--custom-flag', model], inputs: [model], outputs: [out] });
+  assert.ok(k3 && k4);
+  assert.notEqual(k3, k4);
+});
+
+test('Pass 4: occupiedPlates handles reversed XML attributes and partial skip_objects in assertSlicedProjectOutput', async () => {
+  const dir = await trackedMkdtemp(path.join(os.tmpdir(), 'pass4-skip-plates-'));
+  const srcZip = new JSZip();
+  srcZip.file('Metadata/model_settings.config', '<config><plate><metadata value="1" key="plater_id"/><model_instance><metadata value="1" key="object_id"/><metadata value="11" key="identify_id"/></model_instance><model_instance><metadata value="1" key="object_id"/><metadata value="12" key="identify_id"/></model_instance></plate><plate><metadata value="2" key="plater_id"/><model_instance><metadata value="2" key="object_id"/><metadata value="21" key="identify_id"/></model_instance></plate></config>');
+  const src = path.join(dir, 'src.3mf');
+  await fs.writeFile(src, await srcZip.generateAsync({ type: 'nodebuffer' }));
+  assert.deepEqual(await occupiedPlates(src), [1, 2]);
+  assert.deepEqual(await occupiedPlates(src, '11'), [1, 2]);
+  assert.deepEqual(await occupiedPlates(src, '11,12'), [2]);
+  assert.deepEqual(await occupiedPlates(src, '21'), [1]);
+
+  const partialZip = new JSZip();
+  partialZip.file('Metadata/plate_1.gcode', '; plate 1\nG1 X10 Y10 E1\n');
+  const partialOut = path.join(dir, 'partial.3mf');
+  await fs.writeFile(partialOut, await partialZip.generateAsync({ type: 'nodebuffer' }));
+  const required = await occupiedPlates(src, '11');
+  await assert.rejects(assertSlicedProjectOutput(partialOut, undefined, required, '11'), /plate 2/i);
+  // Skipping all objects on plate 2 allows plate-1-only output.
+  const onlyPlate1 = await occupiedPlates(src, '21');
+  assert.deepEqual(await assertSlicedProjectOutput(partialOut, undefined, onlyPlate1, '21'), ['Metadata/plate_1.gcode']);
+});
+
+test('Pass 4: public counterpart_filament_presets supports explicit and configured x2d and h2dpro while hardware writes remain restricted', async (t) => {
+  const dir = await trackedMkdtemp(path.join(os.tmpdir(), 'pass4-x2d-handler-'));
+  const profiles = path.join(dir, 'BambuStudio.app', 'Contents', 'Resources', 'profiles');
+  const filDir = path.join(profiles, 'BBL', 'filament');
+  const bin = path.join(dir, 'BambuStudio.app', 'Contents', 'MacOS', 'BambuStudio');
+  await fs.mkdir(filDir, { recursive: true });
+  await fs.mkdir(path.dirname(bin), { recursive: true });
+  await fs.writeFile(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  await fs.writeFile(path.join(filDir, 'Bambu PLA Basic @BBL X2D.json'), JSON.stringify({
+    type: 'filament', from: 'system', instantiation: 'true',
+    name: 'Bambu PLA Basic @BBL X2D', filament_id: 'GFA00', filament_type: ['PLA'],
+    compatible_printers: ['Bambu Lab X2D 0.4 nozzle'], nozzle_temperature: ['220'],
+  }));
+  await fs.writeFile(path.join(filDir, 'Bambu PLA Basic @BBL H2D Pro.json'), JSON.stringify({
+    type: 'filament', from: 'system', instantiation: 'true',
+    name: 'Bambu PLA Basic @BBL H2D Pro', filament_id: 'GFA00', filament_type: ['PLA'],
+    compatible_printers: ['Bambu Lab H2D Pro 0.4 nozzle'], nozzle_temperature: ['220'],
+  }));
+
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [path.join(repoRoot, 'dist/index.js')],
+    env: {
+      ...process.env,
+      PRINTER_TYPE: 'bambu',
+      BAMBU_MODEL: 'x2d',
+      SLICER_TYPE: 'bambustudio',
+      SLICER_PATH: bin,
+      BAMBU_PROFILES_ROOT: profiles,
+      TEMP_DIR: path.join(dir, 'temp'),
+      PRINTER_HOST: '127.0.0.1',
+      BAMBU_SERIAL: '20P00A000000000',
+      BAMBU_TOKEN: '12345678',
+    },
+  });
+  const client = new Client({ name: 'pass4-x2d-presets', version: '1.0.0' });
+  await client.connect(transport);
+  t.after(() => client.close().catch(() => {}));
+
+  const listed = await client.listTools();
+  const presetTool = listed.tools.find(tool => tool.name === 'counterpart_filament_presets');
+  assert.ok(presetTool?.inputSchema?.properties?.bambu_model?.enum?.includes('x2d'));
+  assert.ok(presetTool?.inputSchema?.properties?.bambu_model?.enum?.includes('h2dpro'));
+
+  // Configured BAMBU_MODEL=x2d works without passing bambu_model.
+  const configuredReply = await client.callTool({ name: 'counterpart_filament_presets', arguments: { material: 'PLA' } });
+  assert.ok(!configuredReply.isError, JSON.stringify(configuredReply));
+  assert.ok(configuredReply.structuredContent?.presets?.some(p => p.displayName === 'Bambu PLA Basic'));
+
+  // Explicit h2dpro works too.
+  const h2dProReply = await client.callTool({ name: 'counterpart_filament_presets', arguments: { bambu_model: 'h2dpro', material: 'PLA' } });
+  assert.ok(!h2dProReply.isError, JSON.stringify(h2dProReply));
+  assert.ok(h2dProReply.structuredContent?.presets?.some(p => p.displayName === 'Bambu PLA Basic'));
+
+  // Hardware write tool still refuses X2D serial / unsupported model.
+  const writeReply = await client.callTool({ name: 'set_ams_slot', arguments: { slot: 0, material: 'PLA', color: '#FFFFFF' } });
+  assert.ok(writeReply.isError);
+});
+
+test('Pass 4: profileJsonFiles skips an unreadable subdirectory without discarding readable siblings', async (t) => {
+  if (process.platform === 'win32' || process.getuid?.() === 0) {
+    t.skip('requires non-root POSIX permissions');
+    return;
+  }
+  const dir = await trackedMkdtemp(path.join(os.tmpdir(), 'pass4-eacces-'));
+  const okFile = path.join(dir, 'good.json');
+  const blocked = path.join(dir, 'locked');
+  await fs.writeFile(okFile, '{"name":"good"}');
+  await fs.mkdir(blocked);
+  await fs.writeFile(path.join(blocked, 'hidden.json'), '{"name":"hidden"}');
+  await fs.chmod(blocked, 0o000);
+  try {
+    const found = profileJsonFiles(dir);
+    assert.deepEqual(found, [okFile]);
+  } finally {
+    await fs.chmod(blocked, 0o755);
+  }
 });

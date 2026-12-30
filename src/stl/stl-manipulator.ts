@@ -1362,6 +1362,7 @@ export class STLManipulator extends EventEmitter {
       const outputFileName = path.basename(stlFilePath, '.stl') + '.gcode';
       let outputFilePath = this.operationOutputPath(operationId, outputFileName);
       let args: string[] = [];
+      let cacheInputPath = stlFilePath;
       let bambuExport: { producedPath: string; finalPath: string; expectedOccupied?: number[] } | undefined;
 
       if (progressCallback) progressCallback(0, `Starting slicing with ${slicerType}...`);
@@ -1415,8 +1416,9 @@ export class STLManipulator extends EventEmitter {
           const inputPath = cliInput.meshTransformed
             ? await this.transformMeshForCli(stlFilePath, options, bambuOutputDir)
             : is3mf ? await sanitizePartialStudio3mf(placedPath, bambuOutputDir) : stlFilePath;
-          const expectedOccupied = !options.slicePlate && keepsPlateLayout(options, cliInput) && !options.skipObjects
-            ? await occupiedPlates(placedPath)
+          cacheInputPath = inputPath;
+          const expectedOccupied = !options.slicePlate && keepsPlateLayout(options, cliInput)
+            ? await occupiedPlates(placedPath, options.skipObjects)
             : undefined;
           args = [...buildBambuCliArgs(bundle, bambuOutputDir, exportName, options, cliInput), inputPath];
           bambuExport = {
@@ -1508,8 +1510,8 @@ export class STLManipulator extends EventEmitter {
       // still runs on it (slice-cache.ts). The CLI routes write into a folder of their own; the others one file.
       const stream = new CliNotices();
       const cacheRun = bambuOutputDir && bambuExport
-        ? {command:slicerPath,args,notices:stream.items,outputs:[bambuExport.producedPath,path.join(bambuOutputDir,"result.json")],locations:[bambuOutputDir]}
-        : {command:slicerPath,args,notices:stream.items,outputs:[orcaOutputDir ?? outputFilePath]};
+        ? {command:slicerPath,args,notices:stream.items,inputs:[cacheInputPath],outputs:[bambuExport.producedPath,path.join(bambuOutputDir,"result.json")],locations:[bambuOutputDir]}
+        : {command:slicerPath,args,notices:stream.items,inputs:[cacheInputPath],outputs:[orcaOutputDir ?? outputFilePath]};
       const cacheKey = await sliceCacheKey(cacheRun, bambuOptions?.probe);
       const restored = !!cacheKey && await restoreSlice(cacheKey, cacheRun);
       if (!restored&&bambuOptions?.cacheOnly)throw new SliceCacheMiss();
@@ -1574,7 +1576,7 @@ export class STLManipulator extends EventEmitter {
             throw new Error(`Slicer exited successfully but did not write ${bambuExport.producedPath}.`);
           }
           await normalize3mfMetadata(bambuExport.producedPath);
-          await assertSlicedProjectOutput(bambuExport.producedPath, bambuOptions?.slicePlate, bambuExport.expectedOccupied);
+          await assertSlicedProjectOutput(bambuExport.producedPath, bambuOptions?.slicePlate, bambuExport.expectedOccupied, bambuOptions?.skipObjects);
           const explicitPerSlot = Boolean(bambuOptions?.loadFilaments && bambuOptions.loadFilaments.split(';').map(s => s.trim()).filter(Boolean).length > 1);
           await assertSlicedMaterialsMatchProject(bambuOptions?.originalFilamentProject ?? stlFilePath, bambuExport.producedPath, bambuOptions?.slicePlate, explicitPerSlot);
           // An older Studio can ignore a rack argument and still exit successfully.

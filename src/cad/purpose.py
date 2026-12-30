@@ -408,10 +408,17 @@ def compile_purpose(p):
     toy = lambda said: TOY.sub(' ', said.replace('_', ' '))
     prose = toy(text + ' ' + str(p.get('modelled_on') or ''))
     on = named('mounts')
-    carried = {w.rstrip('s') for n in named('holds') for w in re.findall(r'\w+', n.lower())}
-    aboard = any(m['ride'].lower().rstrip('s') not in carried for m in ABOARD.finditer(toy(text)))
+    held_words = [{w.rstrip('s') for w in re.findall(r'\w+', n.lower())} for n in named('holds')]
+    carried = set().union(*held_words) if held_words else set()
+    def _surface_carried(match):
+        surf_words = {w.rstrip('s') for w in re.findall(r'\w+', match.group(0).lower())}
+        return bool(surf_words) and any(surf_words <= hw for hw in held_words)
+    def _aboard_match(match):
+        prep = match.group(0).split()[0].lower()
+        return True if prep not in ('for', 'of') else match['ride'].lower().rstrip('s') not in carried
+    aboard = any(_aboard_match(m) for m in ABOARD.finditer(toy(text)))
     moving = (any(VEHICLE.search(toy(n)) for n in on) or aboard or
-              any(m['ride'].lower().rstrip('s') not in carried for m in VEHICLE_SURFACE.finditer(toy(text))) or
+              any(not _surface_carried(m) for m in VEHICLE_SURFACE.finditer(toy(text))) or
               bool(VEHICLE.search(prose)) and not (on and all(STATIC.search(n) for n in on)))
     # "Display stand" and "monitor riser" say what the part does. Only a held body, or a word for a handheld screen, is one.
     shown = any(SCREEN.search(n) for n in named('holds')) or bool(HANDHELD.search(words))
@@ -942,6 +949,111 @@ def _pull_out(p, points, F, M):
     heavy = 1e4
     pulls, _ = nnls(np.vstack([heavy * balance * scale[:, None], np.eye(len(pins), len(x))]), np.concatenate([heavy * load * scale / size, np.zeros(len(pins))]))
     return float(pulls[:len(pins)].max()) * size
+
+
+def _worst_screw_shock(p, points, c, down, jolt_g):
+    """Find the worst shock direction on S^2 for individual fastener pull-out using the exact bolt layout and bearing hull."""
+    from scipy.optimize import linprog, nnls
+    from shapely.geometry import MultiPoint
+    n, at = p['normal'] / max(p['flat'], 1e-9), p['centroid']
+    e1, e2 = _across(n)
+    rel = p['tri'].reshape(-1, 3) - at
+    hull = MultiPoint(np.stack([rel @ e1, rel @ e2], axis=1)).convex_hull
+    rim = np.array(hull.exterior.coords)[:-1] if hasattr(hull, 'exterior') else np.array(hull.coords)
+    pins = np.array([[(q - at) @ e1, (q - at) @ e2] for q in points])
+    x, y = np.concatenate([pins[:, 0], rim[:, 0]]), np.concatenate([pins[:, 1], rim[:, 1]])
+    sign = np.concatenate([np.ones(len(pins)), -np.ones(len(rim))])
+    turn = np.stack([np.cross(a * e1 + b * e2, n) for a, b in zip(x, y)])
+    balance = np.stack([sign, sign * (turn @ e1), sign * (turn @ e2)])
+    arm = max(float(np.abs(rel).max()), 1.)
+    scale = np.array([1., 1 / arm, 1 / arm])
+    heavy = 1e4
+    A_aug = np.vstack([heavy * balance * scale[:, None], np.eye(len(pins), len(x))])
+    z_pins = np.zeros(len(pins))
+    F0, M0 = c.weigh(down)
+    # Shock adds a = jolt_g * G * u, contributing linear wrench (F_u, M_u) = jolt_g * G * c.mass * (u, c.arm x u)
+    mag = jolt_g * G * c.mass
+
+    def eval_dir(u):
+        F = F0 + mag * u
+        M = M0 + mag * np.cross(c.arm, u)
+        load = -np.array([F @ n, M @ e1, M @ e2])
+        size = max(float(np.abs(load * scale).max()), 1e-9)
+        pulls, _ = nnls(A_aug, np.concatenate([heavy * load * scale / size, z_pins]))
+        res = float(np.linalg.norm((balance @ pulls * size - load) * scale)) / size
+        if res > 1e-3:
+            if linprog(np.zeros(len(x)), A_eq=balance, b_eq=load, bounds=(0, None), method='highs').status != 0:
+                return None
+        return float(pulls[:len(pins)].max()) * size
+
+    candidates = [n, -n, e1, -e1, e2, -e2]
+    # Analytical directions maximizing tension + overturning about each rim vertex and fastener axis.
+    for px, py in pins:
+        for rx, ry in rim:
+            dx, dy = px - rx, py - ry
+            d2 = dx * dx + dy * dy
+            if d2 < 1e-9:
+                continue
+            # Moment axis in bearing plane orthogonal to (dx, dy) is (-dy, dx): turning about rim opens the fastener.
+            # Linear functional L = (F.n) + (M . (rx*e2 - ry*e1 + ...)) -> directional gradient in u:
+            m_vec = (-dy * e1 + dx * e2) / math.sqrt(d2)
+            for alpha in (0.0, 1.0 / max(math.sqrt(d2), 1.0), 2.0 / max(math.sqrt(d2), 1.0)):
+                w = alpha * n + np.cross(m_vec, c.arm)
+                u = _unit(w)
+                if u is not None:
+                    candidates.extend([u, -u])
+    # Deterministic 64-point Fibonacci sphere covering all octants and diagonals.
+    golden = math.pi * (3.0 - math.sqrt(5.0))
+    for k in range(64):
+        z = 1.0 - 2.0 * (k + 0.5) / 64.0
+        r = math.sqrt(max(0.0, 1.0 - z * z))
+        theta = golden * k
+        candidates.append(np.array([r * math.cos(theta), r * math.sin(theta), z]))
+
+    scored = []
+    for u in candidates:
+        val = eval_dir(u)
+        if val is None:
+            exact = _pull_out(p, points, *c.weigh(down + jolt_g * G * u))
+            if exact is None:
+                return (f'gravity + {jolt_g:g} g from the direction that pulls hardest on a screw', None)
+            val = exact
+        scored.append((val, u))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    # Pick top 4 well-separated directions and polish on the unit sphere tangent plane.
+    seeds = []
+    for val, u in scored:
+        if all(abs(float(u @ s)) < 0.92 for _, s in seeds):
+            seeds.append((val, u))
+            if len(seeds) >= 4:
+                break
+    best_val, best_u = seeds[0]
+    compass = [(math.cos(a), math.sin(a)) for a in (k * math.pi / 4.0 for k in range(8))]
+    for val, u in seeds:
+        cur_val, cur_u = val, u
+        for step in (0.35, 0.14, 0.05, 0.015, 0.004, 0.001):
+            t1, t2 = _across(cur_u)
+            improved = True
+            while improved:
+                improved = False
+                for ca, sa in compass:
+                    nxt = _unit(cur_u + step * (ca * t1 + sa * t2))
+                    if nxt is None:
+                        continue
+                    nv = eval_dir(nxt)
+                    if nv is None:
+                        exact = _pull_out(p, points, *c.weigh(down + jolt_g * G * nxt))
+                        if exact is None:
+                            return (f'gravity + {jolt_g:g} g from the direction that pulls hardest on a screw', None)
+                        nv = exact
+                    if nv > cur_val + 1e-6:
+                        cur_val, cur_u = nv, nxt
+                        t1, t2 = _across(cur_u)
+                        improved = True
+        if cur_val > best_val:
+            best_val, best_u = cur_val, cur_u
+    exact_best = _pull_out(p, points, *c.weigh(down + jolt_g * G * best_u))
+    return (f'gravity + {jolt_g:g} g from the direction that pulls hardest on a screw', exact_best)
 
 
 def _lies(body, under, reach=TOUCH_MM):
@@ -3545,6 +3657,8 @@ def evaluate(use_step, compiled, built=None, pieces=None, evidence=None, run=Non
                     c = _Contact(group([(m, p)]), kind, weights(some))
                     pulls.extend((case['case'], _pull_out(p, points, *load))
                                  for case, load in load_cases(c, press_targets(some), []))
+                    if jolt_g > 0:
+                        pulls.append(_worst_screw_shock(p, points, c, down, jolt_g))
                 label, pull = max(pulls, key=lambda q: math.inf if q[1] is None else q[1])
                 gravity = max((force for case, force in pulls if case == 'gravity' and force is not None), default=None)
                 count = f'{len(points)} fastening point{"s" if len(points) > 1 else ""}'
