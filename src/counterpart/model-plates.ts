@@ -8,7 +8,7 @@
  * is one plate. Only bounded metadata is read; nothing is extracted or run.
  */
 import { inspectSafe3mfFile, type Safe3mfInspector } from "../safety/archive.js";
-import { extractXmlElements, readMetadataMap, readMetadataValues, readXmlAttr, scan3mfModelBuffer } from "../slicer/xml-scan.js";
+import { parse3mfModel, parseModelSettingsConfig } from "../slicer/xml-scan.js";
 import { PAINT_LIMITS, plateFilaments, type PaintLimits, type PlateFilament, type PlateLayout, type PlatePart } from "./plate-filaments.js";
 
 export interface ModelPlate {
@@ -66,9 +66,7 @@ const MAX_THUMBNAIL_BYTES = 2 * 1024 * 1024;
 const MAX_PLATES = 1000;
 const MAX_INSTANCES_PER_PLATE = 1000;
 
-const words = (value: string) => value
-  .replace(/&(?:amp|lt|gt|quot|apos);/g, entity => ({ "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&apos;": "'" }[entity]!))
-  .replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 256);
+const words = (value: string) => value.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 256);
 
 export async function listModelPlates(filePath: string, options: { thumbnails?: boolean; paintLimits?: PaintLimits; archive?: Safe3mfInspector } = {}): Promise<ModelPlates> {
   const archive = options.archive ?? (await inspectSafe3mfFile(filePath)).archive;
@@ -81,52 +79,47 @@ export async function listModelPlates(filePath: string, options: { thumbnails?: 
     if (bytes.length > MAX_METADATA_BYTES) throw new Error(`${name} is too large to read.`);
     return bytes.toString("utf8");
   };
-  // The model file can hold the whole mesh (a plain 3MF): lexically scanned as bytes, never made one string.
+  // The model file can hold the whole mesh (a plain 3MF): streamed in 1 MiB chunks without truncation or full-file string conversion.
   const modelBytes = await archive.read("3D/3dmodel.model");
-  const modelScan = scan3mfModelBuffer(modelBytes);
-  if (!modelScan.hasModel) throw new Error("That file is not a 3MF model.");
-  const head = modelBytes?.subarray(0, 1024 * 1024).toString("utf8") ?? "";
+  const parsedModel = parse3mfModel(modelBytes);
+  if (!parsedModel.hasModel) throw new Error("That file is not a 3MF model.");
   const result: ModelPlates = { plate_count: 0, plates: [], project_filaments: [] };
-  const metadata = new Map<string, string>();
-  for (const el of extractXmlElements(head, "metadata")) {
-    const name = readXmlAttr(el.attrsText, "name");
-    if (name && !metadata.has(name)) metadata.set(name, words(el.body));
-  }
-  if (metadata.get("Title")) result.title = metadata.get("Title");
-  if (metadata.get("Designer")) result.designer = metadata.get("Designer");
-  if (metadata.get("License")) result.licence = metadata.get("License");
+  const title = parsedModel.metadata.get("Title");
+  const designer = parsedModel.metadata.get("Designer");
+  const licence = parsedModel.metadata.get("License");
+  if (title && words(title)) result.title = words(title);
+  if (designer && words(designer)) result.designer = words(designer);
+  if (licence && words(licence)) result.licence = words(licence);
 
   const settings = await text("Metadata/model_settings.config");
-  const objects = new Map(extractXmlElements(settings, "object").flatMap(obj => {
-    const id = readXmlAttr(obj.attrsText, "id");
-    if (!id || !/^\d+$/.test(id)) return [];
-    const name = readMetadataMap(obj.body).get("name");
-    return [[id, words(name ?? "")] as const];
+  const parsedSettings = parseModelSettingsConfig(settings);
+  const objects = new Map(parsedSettings.objects.flatMap(obj => {
+    if (!obj.id || !/^\d+$/.test(obj.id)) return [];
+    return [[obj.id, words(obj.settings.get("name") ?? "")] as const];
   }));
   const plates = new Map<number, ModelPlate>();
   const layouts = new Map<number, PlateLayout>();
   // A plate number out of range is skipped, as a slicer would not show it.
   const valid = (number: number) => Number.isSafeInteger(number) && number >= 1 && number <= MAX_PLATES;
-  for (const plateEl of extractXmlElements(settings, "plate")) {
-    const plateMeta = readMetadataMap(plateEl.body);
-    const idRaw = plateMeta.get("plater_id");
+  for (const plateEl of parsedSettings.plates) {
+    const idRaw = plateEl.metadata.get("plater_id");
     if (!idRaw || !/^\d+$/.test(idRaw)) continue;
     const number = Number(idRaw);
     if (!valid(number)) continue;
-    const name = plateMeta.get("plater_name");
-    const instanceEls = extractXmlElements(plateEl.body, "model_instance");
-    const instances = instanceEls.flatMap(instance => {
-      const m = readMetadataMap(instance.body);
+    const name = plateEl.metadata.get("plater_name");
+    const instances = plateEl.instances.flatMap(m => {
       const object = m.get("object_id");
       const identifyRaw = m.get("identify_id");
       const identify = identifyRaw && /^\d+$/.test(identifyRaw) ? Number(identifyRaw) : NaN;
       return object !== undefined && /^\d+$/.test(object) && Number.isSafeInteger(identify) && identify > 0
         ? [{ identify_id: identify, name: objects.get(object) ?? "" }] : [];
     }).slice(0, MAX_INSTANCES_PER_PLATE);
-    const objectIds = readMetadataValues(plateEl.body, "object_id").filter(v => /^\d+$/.test(v));
+    const objectIds = plateEl.instances.flatMap(m => {
+      const oid = m.get("object_id");
+      return oid && /^\d+$/.test(oid) ? [oid] : [];
+    });
     layouts.set(number, { number, objectIds,
-      instances: instanceEls.flatMap(instance => {
-        const m = readMetadataMap(instance.body);
+      instances: plateEl.instances.flatMap(m => {
         const objectId = m.get("object_id");
         const instanceRaw = m.get("instance_id");
         const instanceId = instanceRaw && /^\d+$/.test(instanceRaw) ? Number(instanceRaw) : 0;
@@ -163,19 +156,17 @@ export async function listModelPlates(filePath: string, options: { thumbnails?: 
   if (!result.plates.length) {
     result.plates.push({ index: 0, name: "Plate 1", objects: [], instances: [], sliced: false, filaments: [], filaments_complete: true, build_items: [], parts: [] });
     // Without plates every object is on the one plate.
-    layouts.set(1, { number: 1, allItems: true, objectIds: extractXmlElements(settings, "object").flatMap(obj => { const id = readXmlAttr(obj.attrsText, "id"); return id && /^\d+$/.test(id) ? [id] : []; }) });
+    layouts.set(1, { number: 1, allItems: true, objectIds: parsedSettings.objects.flatMap(obj => obj.id && /^\d+$/.test(obj.id) ? [obj.id] : []) });
   }
-  const geometry = modelScan.hasBuildItem && (modelScan.hasMesh || modelScan.hasComponent);
+  const geometry = parsedModel.hasBuildItem && (parsedModel.hasMesh || parsedModel.hasComponent);
   if (!geometry) {
     // A sliced-only file (previews and G-code, no model): only its sliced plates can print.
     result.plates = result.plates.filter(plate => plate.sliced);
     if (!result.plates.length) throw new Error("This 3MF has previews and settings but no model or printable plate.");
   }
   // A slice's G-code without its plate_N.json gives no filament list: the derivation stands.
-  // A model file too large to read whole: its resources come first and its lexically scanned <build> last.
-  const modelText = !modelBytes ? "" : modelBytes.length <= 128 * 1024 * 1024 ? modelBytes.toString("utf8")
-    : `${head}${modelScan.lastBuild ? `<build${modelScan.lastBuild.attrsText}>${modelScan.lastBuild.body}</build>` : ""}`;
-  const filaments = await plateFilaments(archive, settings, modelText,
+  // Reuse the already-streamed Parsed3mfModel so >128 MiB models never truncate across chunk boundaries.
+  const filaments = await plateFilaments(archive, settings, parsedModel,
     result.plates.map(plate => layouts.get(plate.index + 1) ?? { number: plate.index + 1, objectIds: [] }), options.paintLimits ?? PAINT_LIMITS);
   for (const plate of result.plates) {
     plate.filaments = filaments.plates.get(plate.index + 1) ?? [];

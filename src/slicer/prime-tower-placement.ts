@@ -7,13 +7,12 @@ import { MACHINE_LIMITS } from "../safety/limits.js";
 import { plateOrigin } from "./plate-frame.js";
 import {
   applyXmlSplices,
-  extractBuildElementFromModelBytes,
-  extractXmlElements,
-  parseXmlAttrs,
-  readMetadataMap,
-  readXmlAttr,
+  locate3mfBuildItems,
+  locateModelSettingsOrigins,
+  parse3mfModel,
+  parse3mfModelGeometry,
+  parseModelSettingsConfig,
   replaceXmlAttrValue,
-  scanXmlTags,
   type XmlSplice,
 } from "./xml-scan.js";
 
@@ -75,72 +74,39 @@ interface ParsedModel {
 }
 
 function parseModelXml(xml: string): ParsedModel {
-  const meshes = new Map<string, number[]>();
+  const parsed = parse3mfModelGeometry(xml);
   const components = new Map<string, Array<{ objectId: string; path?: string; transform: Mat34 }>>();
-  const buildItems: Array<{ objectId: string; transform: Mat34 }> = [];
-
-  for (const obj of extractXmlElements(xml, "object")) {
-    const id = readXmlAttr(obj.attrsText, "id");
-    if (!id) continue;
-    const coords: number[] = [];
-    const comps: Array<{ objectId: string; path?: string; transform: Mat34 }> = [];
-    for (const tag of scanXmlTags(obj.body)) {
-      if (tag.kind === "close") continue;
-      if (tag.localName === "vertex") {
-        const attrs = parseXmlAttrs(tag.attrsText);
-        const x = Number(attrs.get("x"));
-        const y = Number(attrs.get("y"));
-        const z = Number(attrs.get("z"));
-        if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
-          coords.push(x, y, z);
-        }
-      } else if (tag.localName === "component") {
-        const attrs = parseXmlAttrs(tag.attrsText, { namespaceFallback: ["path"] });
-        const cid = attrs.get("objectid");
-        if (!cid) continue;
-        const cpath = attrs.get("path")?.replace(/^\/+/, "");
-        comps.push({ objectId: cid, ...(cpath ? { path: cpath } : {}), transform: parseTransform(attrs.get("transform")) });
-      }
-    }
-    if (coords.length) meshes.set(id, coords);
-    if (comps.length) components.set(id, comps);
+  for (const [id, comps] of parsed.components) {
+    components.set(
+      id,
+      comps.map((c) => ({ objectId: c.objectId, ...(c.path ? { path: c.path } : {}), transform: parseTransform(c.transform) })),
+    );
   }
-
-  const builds = extractXmlElements(xml, "build");
-  const buildEl = builds.length ? builds[builds.length - 1] : undefined;
-  if (buildEl) {
-    for (const tag of scanXmlTags(buildEl.body)) {
-      if (tag.kind === "close" || tag.localName !== "item") continue;
-      const attrs = parseXmlAttrs(tag.attrsText);
-      const printable = attrs.get("printable");
-      if (printable === "0" || printable?.toLowerCase() === "false") continue;
-      const oid = attrs.get("objectid");
-      if (!oid) continue;
-      buildItems.push({ objectId: oid, transform: parseTransform(attrs.get("transform")) });
-    }
-  }
-  return { meshes, components, buildItems };
+  const buildItems = parsed.buildItems.map((item) => ({
+    objectId: item.objectId,
+    transform: parseTransform(item.transform),
+  }));
+  return { meshes: parsed.meshes, components, buildItems };
 }
 
 function plateInfoFromConfig(
   xml: string,
   plate: number,
 ): { ids: Set<string>; originX?: number; originY?: number } | undefined {
-  const plateEls = extractXmlElements(xml, "plate");
-  if (!plateEls.length) return undefined;
-  for (const plateEl of plateEls) {
-    const meta = readMetadataMap(plateEl.body);
-    const platerId = Number(meta.get("plater_id"));
+  const { plates } = parseModelSettingsConfig(xml);
+  if (!plates.length) return undefined;
+  for (const plateEl of plates) {
+    const platerId = Number(plateEl.metadata.get("plater_id"));
     if (Number.isInteger(platerId) && platerId === plate) {
       const ids = new Set<string>();
-      for (const inst of extractXmlElements(plateEl.body, "model_instance")) {
-        const oid = readMetadataMap(inst.body).get("object_id");
+      for (const inst of plateEl.instances) {
+        const oid = inst.get("object_id");
         if (oid) ids.add(oid);
       }
       // Bambu Studio lays out Plate >= 2 at plate_origin offset in model space.
       // Resolve each axis independently so declaring only one axis keeps the other axis's grid default.
-      const rawOx = meta.get("plate_origin_x");
-      const rawOy = meta.get("plate_origin_y");
+      const rawOx = plateEl.metadata.get("plate_origin_x");
+      const rawOy = plateEl.metadata.get("plate_origin_y");
       const ox = rawOx !== undefined ? Number(rawOx) : undefined;
       const oy = rawOy !== undefined ? Number(rawOy) : undefined;
       return {
@@ -156,18 +122,11 @@ function plateInfoFromConfig(
 /** Per-copy printable flags from root 3D/3dmodel.model <build><item .../>, in build order per objectid. */
 function buildItemPrintableFlags(modelBytes: Buffer | undefined): Map<string, boolean[]> {
   const flags = new Map<string, boolean[]>();
-  const buildEl = extractBuildElementFromModelBytes(modelBytes);
-  if (!buildEl) return flags;
-  for (const tag of scanXmlTags(buildEl.body)) {
-    if (tag.kind === "close" || tag.localName !== "item") continue;
-    const attrs = parseXmlAttrs(tag.attrsText);
-    const oid = attrs.get("objectid");
-    if (!oid) continue;
-    const rawPrintable = attrs.get("printable");
-    const printable = rawPrintable !== "0" && rawPrintable?.toLowerCase() !== "false";
-    const list = flags.get(oid) ?? [];
-    list.push(printable);
-    flags.set(oid, list);
+  const parsed = parse3mfModel(modelBytes);
+  for (const item of parsed.buildItems) {
+    const list = flags.get(item.objectId) ?? [];
+    list.push(item.printable);
+    flags.set(item.objectId, list);
   }
   return flags;
 }
@@ -176,7 +135,7 @@ function buildItemPrintableFlags(modelBytes: Buffer | undefined): Map<string, bo
 export async function definedPlates(threeMfPath: string): Promise<number> {
   const { archive } = await inspectSafe3mfFile(threeMfPath);
   const settings = await archive.read("Metadata/model_settings.config");
-  return extractXmlElements(settings?.toString("utf8") ?? "", "plate").length;
+  return parseModelSettingsConfig(settings?.toString("utf8")).plates.length;
 }
 
 /** 1-based plate numbers declared in Metadata/model_settings.config that hold at least one printable non-skipped object. */
@@ -193,18 +152,17 @@ export async function occupiedPlates(threeMfPath: string, skipObjects?: string):
       .map((s) => s.trim())
       .filter(Boolean),
   );
+  const parsedSettings = parseModelSettingsConfig(rawXml);
   const nonPrintableObjects = new Set<string>();
-  for (const obj of extractXmlElements(rawXml, "object")) {
-    const id = readXmlAttr(obj.attrsText, "id");
-    if (id && readMetadataMap(obj.body).get("printable") === "0") nonPrintableObjects.add(id);
+  for (const obj of parsedSettings.objects) {
+    if (obj.id && obj.settings.get("printable") === "0") nonPrintableObjects.add(obj.id);
   }
   const plates: number[] = [];
-  for (const plateEl of extractXmlElements(rawXml, "plate")) {
-    const id = Number(readMetadataMap(plateEl.body).get("plater_id"));
+  for (const plateEl of parsedSettings.plates) {
+    const id = Number(plateEl.metadata.get("plater_id"));
     if (!Number.isInteger(id) || id < 1) continue;
     let hasActiveInstance = false;
-    for (const inst of extractXmlElements(plateEl.body, "model_instance")) {
-      const meta = readMetadataMap(inst.body);
+    for (const meta of plateEl.instances) {
       if (meta.get("printable") === "0") continue;
       const objectId = meta.get("object_id");
       if (objectId && nonPrintableObjects.has(objectId)) continue;
@@ -325,7 +283,7 @@ export async function fitPlatesToBed(threeMfPath: string, printableArea: unknown
   }
   const settings = await read("Metadata/model_settings.config"), model = await read("3D/3dmodel.model");
   if (!settings || !model) return threeMfPath;
-  const plates = extractXmlElements(settings, "plate").length, plateOf = new Map<string, number>();
+  const plates = parseModelSettingsConfig(settings).plates.length, plateOf = new Map<string, number>();
   const explicitOrigins = new Map<number, { x?: number; y?: number }>();
   for (let plate = 1; plate <= plates; plate++) {
     const info = plateInfoFromConfig(settings, plate);
@@ -380,49 +338,34 @@ export async function fitPlatesToBed(threeMfPath: string, printableArea: unknown
     from = fits[0].size;
   }
   const itemSplices: XmlSplice[] = [];
-  const buildEls = extractXmlElements(model, "build");
-  const buildEl = buildEls.length ? buildEls[buildEls.length - 1] : undefined;
-  if (buildEl) {
-    for (const tag of scanXmlTags(buildEl.body)) {
-      if (tag.kind === "close" || tag.localName !== "item") continue;
-      const attrs = parseXmlAttrs(tag.attrsText);
-      const plate = plateOf.get(attrs.get("objectid") ?? "");
-      if (!plate) continue;
-      const [x, y] = sourceOriginFor(plate, from), [toX, toY] = plateOrigin(plate, plates, bed);
-      const m = [...parseTransform(attrs.get("transform"))];
-      m[9] += toX + (target.minX + target.maxX) / 2 - x - from[0] / 2;
-      m[10] += toY + (target.minY + target.maxY) / 2 - y - from[1] / 2;
-      const transform = m.map(v => Number(v.toFixed(6))).join(" ");
-      const absStart = buildEl.bodyStart + tag.start;
-      const absEnd = buildEl.bodyStart + tag.end;
-      const rawTag = model.slice(absStart, absEnd);
-      const replacement = attrs.has("transform")
-        ? replaceXmlAttrValue(rawTag, "transform", transform)
-        : rawTag.replace(/\s*\/?>$/, end => ` transform="${transform}"${end.trim()}`);
-      itemSplices.push({ start: absStart, end: absEnd, text: replacement });
-    }
+  for (const item of locate3mfBuildItems(model)) {
+    const plate = plateOf.get(item.objectId ?? "");
+    if (!plate) continue;
+    const [x, y] = sourceOriginFor(plate, from), [toX, toY] = plateOrigin(plate, plates, bed);
+    const m = [...parseTransform(item.transform)];
+    m[9] += toX + (target.minX + target.maxX) / 2 - x - from[0] / 2;
+    m[10] += toY + (target.minY + target.maxY) / 2 - y - from[1] / 2;
+    const transform = m.map(v => Number(v.toFixed(6))).join(" ");
+    const rawTag = model.slice(item.start, item.end);
+    const replacement = item.hasTransform
+      ? replaceXmlAttrValue(rawTag, "transform", transform)
+      : rawTag.replace(/\s*\/?>$/, end => ` transform="${transform}"${end.trim()}`);
+    itemSplices.push({ start: item.start, end: item.end, text: replacement });
   }
   const moved = applyXmlSplices(model, itemSplices);
   zip.file("3D/3dmodel.model", moved, { createFolders: false });
   if (explicitOrigins.size > 0) {
     // Keep explicit plate_origin_x / plate_origin_y synchronized with the relocated target grid
-    // using real lexical XML tags so comments (including <!-- </plate> -->) and paired tags stay intact.
-    const splices: XmlSplice[] = [];
-    for (const plateEl of extractXmlElements(settings, "plate")) {
-      const pid = Number(readMetadataMap(plateEl.body).get("plater_id"));
-      if (!Number.isInteger(pid) || pid < 1) continue;
-      const [toX, toY] = plateOrigin(pid, plates, bed);
-      for (const tag of scanXmlTags(plateEl.body)) {
-        if (tag.kind === "close" || tag.localName !== "metadata") continue;
-        const key = readXmlAttr(tag.attrsText, "key");
-        if (key === "plate_origin_x" || key === "plate_origin_y") {
-          const absStart = plateEl.bodyStart + tag.start;
-          const absEnd = plateEl.bodyStart + tag.end;
-          const nextVal = String(Number((key === "plate_origin_x" ? toX : toY).toFixed(6)));
-          splices.push({ start: absStart, end: absEnd, text: replaceXmlAttrValue(settings.slice(absStart, absEnd), "value", nextVal) });
-        }
-      }
-    }
+    // via SaxesParser exact tag spans so comments, DTDs, Unicode attrs, and paired tags stay intact.
+    const splices: XmlSplice[] = locateModelSettingsOrigins(settings).map((origin) => {
+      const [toX, toY] = plateOrigin(origin.platerId, plates, bed);
+      const nextVal = String(Number((origin.key === "plate_origin_x" ? toX : toY).toFixed(6)));
+      return {
+        start: origin.start,
+        end: origin.end,
+        text: replaceXmlAttrValue(settings.slice(origin.start, origin.end), "value", nextVal),
+      };
+    });
     if (splices.length) {
       zip.file("Metadata/model_settings.config", applyXmlSplices(settings, splices), { createFolders: false });
     }
@@ -463,7 +406,7 @@ async function footprintsOnPlate(zip: JSZip, items: Awaited<ReturnType<typeof it
     if (cfgKey) {
       const cfgXml = await zip.files[cfgKey]!.async("string");
       const info = plateInfoFromConfig(cfgXml, plate);
-      plates = extractXmlElements(cfgXml, "plate").length;
+      plates = parseModelSettingsConfig(cfgXml).plates.length;
       if (info) {
         allowedIds = info.ids;
         explicitOriginX = info.originX;

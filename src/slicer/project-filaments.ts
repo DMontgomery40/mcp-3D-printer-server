@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { readSafe3mfArchive } from "../safety/archive.js";
 import { readModelObjects } from "../counterpart/plate-filaments.js";
-import { extractXmlElements, readMetadataMap, readMetadataValues } from "./xml-scan.js";
+import { parseModelSettingsConfig } from "./xml-scan.js";
 import { catalog } from "../cad/grade-book.js";
 import { expandedResin, familyIncludes, key, proposalMaterial } from "../cad/grade-labels.js";
 import { identity, product } from "../cad/estimate.js";
@@ -128,10 +128,10 @@ export function isHeterogeneousProject(slots: ProjectFilamentSlot[], usedSlots?:
 function extractUsedSlots(xml: string, plate?: number): Set<number> | undefined {
   let allowedIds: Set<string> | undefined;
   if (plate && plate > 0) {
-    for (const plateEl of extractXmlElements(xml, "plate")) {
-      const pid = readMetadataMap(plateEl.body).get("plater_id");
+    for (const plateEl of parseModelSettingsConfig(xml).plates) {
+      const pid = plateEl.metadata.get("plater_id");
       if (pid && /^\d+$/.test(pid) && Number(pid) === plate) {
-        allowedIds = new Set(readMetadataValues(plateEl.body, "object_id"));
+        allowedIds = new Set(plateEl.instances.flatMap((m) => { const oid = m.get("object_id"); return oid ? [oid] : []; }));
         break;
       }
     }

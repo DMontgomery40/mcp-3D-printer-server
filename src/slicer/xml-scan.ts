@@ -1,30 +1,19 @@
 /**
- * Lightweight, comment-aware, quote-aware, DTD-aware XML lexical scanner for 3MF metadata files.
- * Avoids regex pitfalls such as `>` inside attribute values, single-quoted attributes,
- * commented-out elements (`<!-- </plate> -->`, `<!-- </resources><build> -->`), DTD internal
- * subsets (`<!DOCTYPE ... [ <!ENTITY ...> ]>`), namespaced attribute shadowing, and self-closing
- * sibling tags (`<part/>` followed by `<part>...</part>`).
+ * Spec-compliant, namespace-aware, streaming XML helpers for 3MF models and Bambu Studio / OrcaSlicer
+ * metadata files, backed by `saxes` (W3C XML 1.0 + Namespaces in XML 1.0).
+ *
+ * Handles full Unicode XML names, comments, CDATA, DTD internal subsets, namespace resolution
+ * (including distinguishing `xmlns:*` declarations and foreign extension subtrees from 3MF core /
+ * production elements), streaming >128 MiB models without truncation, and O(n) position-accurate splicing.
  */
+import { StringDecoder } from "node:string_decoder";
+import { SaxesParser, type SaxesAttributeNS, type SaxesOptions, type SaxesTagNS } from "saxes";
 
-export interface XmlTag {
-  kind: "open" | "self-close" | "close";
-  name: string;
-  localName: string;
-  attrsText: string;
-  start: number;
-  end: number;
-}
+export const CORE_3MF_NS = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02";
+export const PRODUCTION_3MF_NS = "http://schemas.microsoft.com/3dmanufacturing/production/2015/06";
 
-export interface XmlElement {
-  name: string;
-  localName: string;
-  attrsText: string;
-  body: string;
-  bodyStart: number;
-  selfClosing: boolean;
-  start: number;
-  end: number;
-}
+const STREAM_CHUNK_BYTES = 1024 * 1024;
+const MAX_MODEL_META_CHARS = 4096;
 
 export interface XmlSplice {
   start: number;
@@ -32,32 +21,159 @@ export interface XmlSplice {
   text: string;
 }
 
-export interface ParseXmlAttrsOptions {
-  caseInsensitive?: boolean;
-  /**
-   * Local attribute names allowed to fall back to a namespace-prefixed attribute (e.g. `p:path` -> `path`)
-   * ONLY when no exact unprefixed attribute is present. Exact attributes always take precedence.
-   */
-  namespaceFallback?: readonly string[];
+export interface Parsed3mfBuildItem {
+  objectId: string;
+  printable: boolean;
+  transform?: string;
 }
 
-export interface ModelBufferScan {
+export interface Parsed3mfModel {
   hasModel: boolean;
   hasMesh: boolean;
   hasComponent: boolean;
   hasBuildItem: boolean;
-  /** The last real (uncommented) top-level `<build>` element in the model buffer. */
-  lastBuild?: XmlElement;
+  /** First direct-child `<metadata name="...">text</metadata>` values under root `<model>`. */
+  metadata: Map<string, string>;
+  /** Root `<object>` `name` attributes under `<model>/<resources>`. */
+  objectNames: Map<string, string>;
+  /** Root `<object>` IDs containing a direct `<mesh>` under `<model>/<resources>`. */
+  rootMeshes: Set<string>;
+  /** Per root `<object>` ID: component `objectid` -> normalized model path. */
+  components: Map<string, Map<string, string>>;
+  /** Per root `<object>` ID: component `objectid` -> occurrence count. */
+  componentCounts: Map<string, Map<string, number>>;
+  /** Direct `<item>` children from the last real direct-child core-3MF `<build>` under root `<model>`. */
+  buildItems: Parsed3mfBuildItem[];
 }
 
-export function stripXmlComments(xml: string): string {
-  return xml.includes("<!--") ? xml.replace(/<!--[\s\S]*?-->/g, "") : xml;
+export interface Parsed3mfGeometry {
+  meshes: Map<string, number[]>;
+  components: Map<string, Array<{ objectId: string; path?: string; transform?: string }>>;
+  buildItems: Array<{ objectId: string; transform?: string }>;
 }
 
-/** Applies non-overlapping string splices in O(n) time by collecting retained spans and joining once. */
+export interface ParsedModelSettingsPart {
+  id: string;
+  subtype: string;
+  settings: Map<string, string>;
+}
+
+export interface ParsedModelSettingsObject {
+  id: string;
+  settings: Map<string, string>;
+  parts: ParsedModelSettingsPart[];
+}
+
+export interface ParsedModelSettingsPlate {
+  metadata: Map<string, string>;
+  instances: Map<string, string>[];
+}
+
+export interface ParsedModelSettings {
+  objects: ParsedModelSettingsObject[];
+  plates: ParsedModelSettingsPlate[];
+}
+
+export interface ParsedSliceInfoPlate {
+  metadata: Map<string, string>;
+  activeObjectCount: number;
+}
+
+export interface LocatedBuildItem {
+  start: number;
+  end: number;
+  objectId?: string;
+  transform?: string;
+  hasTransform: boolean;
+}
+
+export interface LocatedPlateOrigin {
+  platerId: number;
+  key: "plate_origin_x" | "plate_origin_y";
+  start: number;
+  end: number;
+}
+
+function is3mfCoreNs(uri: string): boolean {
+  return uri === "" || uri === CORE_3MF_NS;
+}
+
+function isWs(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 13;
+}
+
+/** Reads ONLY an exact unprefixed XML attribute (never shadowed by `ns:*` or Unicode-prefixed names). */
+export function exactAttr(
+  attrs: Record<string, SaxesAttributeNS>,
+  name: string,
+  caseInsensitive = false,
+): string | undefined {
+  if (!caseInsensitive) {
+    const a = attrs[name];
+    return a && a.prefix === "" && a.uri === "" ? a.value : undefined;
+  }
+  const target = name.toLowerCase();
+  for (const a of Object.values(attrs)) {
+    if (a.prefix === "" && a.uri === "" && a.local.toLowerCase() === target) {
+      return a.value;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Resolves a 3MF Production extension `<component>` `path` attribute strictly:
+ * 1. Any attribute bound to the 3MF Production namespace (`http://schemas.microsoft.com/3dmanufacturing/production/2015/06`) with local name `path`.
+ * 2. An exact unprefixed `path` attribute.
+ * 3. Legacy unbound `p:path` ONLY when prefix `p` is undeclared (never `xmlns:path`, never a prefix bound to another URI).
+ */
+export function productionPathAttr(attrs: Record<string, SaxesAttributeNS>): string | undefined {
+  let unprefixed: string | undefined;
+  let unboundP: string | undefined;
+  for (const a of Object.values(attrs)) {
+    if (a.local !== "path") continue;
+    if (a.uri === PRODUCTION_3MF_NS) return a.value;
+    if (a.prefix === "" && a.uri === "") {
+      unprefixed ??= a.value;
+    } else if (a.prefix === "p" && a.uri === "p") {
+      // In saxes with xmlns:true, an undeclared prefix sets uri === prefix; a declared non-production URI differs.
+      unboundP ??= a.value;
+    }
+  }
+  return unprefixed ?? unboundP;
+}
+
+function feedXml(parser: SaxesParser<SaxesOptions>, input: string | Buffer): void {
+  if (typeof input === "string") {
+    if (input.length) parser.write(input);
+    parser.close();
+    return;
+  }
+  if (!input.length) {
+    parser.close();
+    return;
+  }
+  const decoder = new StringDecoder("utf8");
+  for (let offset = 0; offset < input.length; offset += STREAM_CHUNK_BYTES) {
+    const chunk = decoder.write(input.subarray(offset, Math.min(offset + STREAM_CHUNK_BYTES, input.length)));
+    if (chunk) parser.write(chunk);
+  }
+  const tail = decoder.end();
+  if (tail) parser.write(tail);
+  parser.close();
+}
+
+/** Applies non-overlapping string splices in O(n) time when already ordered, collecting retained spans and joining once. */
 export function applyXmlSplices(xml: string, splices: readonly XmlSplice[]): string {
   if (!splices.length) return xml;
-  const ordered = splices.length > 1 ? [...splices].sort((a, b) => a.start - b.start) : splices;
+  let isSorted = true;
+  for (let i = 1; i < splices.length; i++) {
+    if (splices[i]!.start < splices[i - 1]!.start) {
+      isSorted = false;
+      break;
+    }
+  }
+  const ordered = isSorted ? splices : [...splices].sort((a, b) => a.start - b.start);
   const chunks: string[] = [];
   let cursor = 0;
   for (const s of ordered) {
@@ -70,280 +186,36 @@ export function applyXmlSplices(xml: string, splices: readonly XmlSplice[]): str
   return chunks.join("");
 }
 
-function isNameChar(code: number): boolean {
-  return (
-    (code >= 65 && code <= 90) || // A-Z
-    (code >= 97 && code <= 122) || // a-z
-    (code >= 48 && code <= 57) || // 0-9
-    code === 95 || // _
-    code === 45 || // -
-    code === 46 || // .
-    code === 58 // :
-  );
-}
-
-function isNameStart(code: number): boolean {
-  return (
-    (code >= 65 && code <= 90) ||
-    (code >= 97 && code <= 122) ||
-    code === 95 ||
-    code === 58
-  );
-}
-
-function isWs(code: number): boolean {
-  return code === 32 || code === 9 || code === 10 || code === 13;
-}
-
 /**
- * Skips an XML declaration (`<!DOCTYPE ...>`, `<!ENTITY ...>`, etc.) starting at `lt`,
- * honoring quoted strings, comments inside DTD subsets, and `[ ... ]` internal DTD subsets.
+ * Replaces the quoted value of an exact unprefixed attribute inside an opening or self-closing XML tag,
+ * preserving full Unicode attribute names, quote style, and tag structure (paired or self-closing).
  */
-function skipXmlDeclaration(xml: string, lt: number): number {
-  const n = xml.length;
-  let p = lt + 2;
-  let bracketDepth = 0;
-  let quote = 0;
-  while (p < n) {
-    const ch = xml.charCodeAt(p);
-    if (quote !== 0) {
-      if (ch === quote) quote = 0;
-      p++;
-      continue;
-    }
-    if (ch === 60 && xml.startsWith("<!--", p)) {
-      const end = xml.indexOf("-->", p + 4);
-      if (end === -1) return n;
-      p = end + 3;
-      continue;
-    }
-    if (ch === 60 && xml.startsWith("<?", p)) {
-      const end = xml.indexOf("?>", p + 2);
-      if (end === -1) return n;
-      p = end + 2;
-      continue;
-    }
-    if (ch === 34 || ch === 39) {
-      quote = ch;
-    } else if (ch === 91) {
-      bracketDepth++;
-    } else if (ch === 93) {
-      if (bracketDepth > 0) bracketDepth--;
-    } else if (ch === 62 && bracketDepth === 0) {
-      return p + 1;
-    }
-    p++;
-  }
-  return n;
-}
-
-function skipXmlDeclarationBuf(buf: Buffer, lt: number): number {
-  const n = buf.length;
-  let p = lt + 2;
-  let bracketDepth = 0;
-  let quote = 0;
-  while (p < n) {
-    const ch = buf[p]!;
-    if (quote !== 0) {
-      if (ch === quote) quote = 0;
-      p++;
-      continue;
-    }
-    if (ch === 60 && p + 3 < n && buf[p + 1] === 33 && buf[p + 2] === 45 && buf[p + 3] === 45) {
-      const end = buf.indexOf("-->", p + 4);
-      if (end === -1) return n;
-      p = end + 3;
-      continue;
-    }
-    if (ch === 60 && p + 1 < n && buf[p + 1] === 63) {
-      const end = buf.indexOf("?>", p + 2);
-      if (end === -1) return n;
-      p = end + 2;
-      continue;
-    }
-    if (ch === 34 || ch === 39) {
-      quote = ch;
-    } else if (ch === 91) {
-      bracketDepth++;
-    } else if (ch === 93) {
-      if (bracketDepth > 0) bracketDepth--;
-    } else if (ch === 62 && bracketDepth === 0) {
-      return p + 1;
-    }
-    p++;
-  }
-  return n;
-}
-
-/** Scans real XML open, self-closing, and close tags, skipping comments, CDATA, PIs, and declarations/DTD subsets. */
-export function scanXmlTags(xml: string): XmlTag[] {
-  const tags: XmlTag[] = [];
-  const n = xml.length;
-  let i = 0;
-  while (i < n) {
-    const lt = xml.indexOf("<", i);
-    if (lt === -1) break;
-    if (xml.startsWith("<!--", lt)) {
-      const end = xml.indexOf("-->", lt + 4);
-      i = end === -1 ? n : end + 3;
-      continue;
-    }
-    if (xml.startsWith("<![CDATA[", lt)) {
-      const end = xml.indexOf("]]>", lt + 9);
-      i = end === -1 ? n : end + 3;
-      continue;
-    }
-    if (xml.startsWith("<?", lt)) {
-      const end = xml.indexOf("?>", lt + 2);
-      i = end === -1 ? n : end + 2;
-      continue;
-    }
-    if (xml.startsWith("<!", lt)) {
-      i = skipXmlDeclaration(xml, lt);
-      continue;
-    }
-    if (xml.charCodeAt(lt + 1) === 47) {
-      // Closing tag </name>
-      const gt = xml.indexOf(">", lt + 2);
-      if (gt === -1) break;
-      const rawName = xml.slice(lt + 2, gt).trim();
-      const colon = rawName.indexOf(":");
-      tags.push({
-        kind: "close",
-        name: rawName,
-        localName: colon >= 0 ? rawName.slice(colon + 1) : rawName,
-        attrsText: "",
-        start: lt,
-        end: gt + 1,
-      });
-      i = gt + 1;
-      continue;
-    }
-    if (lt + 1 >= n || !isNameStart(xml.charCodeAt(lt + 1))) {
-      i = lt + 1;
-      continue;
-    }
-    let nameEnd = lt + 2;
-    while (nameEnd < n && isNameChar(xml.charCodeAt(nameEnd))) nameEnd++;
-    const rawName = xml.slice(lt + 1, nameEnd);
-    const colon = rawName.indexOf(":");
-    const localName = colon >= 0 ? rawName.slice(colon + 1) : rawName;
-
-    let p = nameEnd;
-    let quote = 0;
-    while (p < n) {
-      const ch = xml.charCodeAt(p);
-      if (quote === 0) {
-        if (ch === 34 || ch === 39) quote = ch;
-        else if (ch === 62) break;
-      } else if (ch === quote) {
-        quote = 0;
-      }
-      p++;
-    }
-    if (p >= n) break;
-    let tail = p - 1;
-    while (tail >= nameEnd && isWs(xml.charCodeAt(tail))) tail--;
-    const selfClosing = tail >= nameEnd && xml.charCodeAt(tail) === 47;
-    const attrsText = xml.slice(nameEnd, selfClosing ? tail : p);
-    tags.push({
-      kind: selfClosing ? "self-close" : "open",
-      name: rawName,
-      localName,
-      attrsText,
-      start: lt,
-      end: p + 1,
-    });
-    i = p + 1;
-  }
-  return tags;
-}
-
-/**
- * Lexically parses an XML attribute string into exact-name lookups (handles single/double quotes,
- * arbitrary whitespace around `=`, and `>` inside values).
- * Exact attribute names ALWAYS take precedence over namespace-prefixed attributes, and local-name
- * namespace fallback is opt-in per attribute via `namespaceFallback` (e.g. `p:path` -> `path`).
- */
-export function parseXmlAttrs(
-  attrsText: string,
-  options: boolean | ParseXmlAttrsOptions = false,
-): Map<string, string> {
-  const caseInsensitive = typeof options === "boolean" ? options : (options.caseInsensitive ?? false);
-  const rawFallback = typeof options === "boolean" ? undefined : options.namespaceFallback;
-  const fallbackSet = rawFallback?.length
-    ? new Set(caseInsensitive ? rawFallback.map((k) => k.toLowerCase()) : rawFallback)
-    : undefined;
-  const exact = new Map<string, string>();
-  const nsFallback = fallbackSet ? new Map<string, string>() : undefined;
-  const n = attrsText.length;
-  let i = 0;
-  while (i < n) {
-    while (i < n && isWs(attrsText.charCodeAt(i))) i++;
-    if (i >= n) break;
-    const nameStart = i;
-    while (i < n && isNameChar(attrsText.charCodeAt(i))) i++;
-    if (i === nameStart) {
-      i++;
-      continue;
-    }
-    const rawName = attrsText.slice(nameStart, i);
-    while (i < n && isWs(attrsText.charCodeAt(i))) i++;
-    if (i >= n || attrsText.charCodeAt(i) !== 61) continue; // '='
-    i++;
-    while (i < n && isWs(attrsText.charCodeAt(i))) i++;
-    if (i >= n) break;
-    const q = attrsText.charCodeAt(i);
-    if (q !== 34 && q !== 39) continue;
-    const valStart = i + 1;
-    const valEnd = attrsText.indexOf(String.fromCharCode(q), valStart);
-    if (valEnd === -1) break;
-    const val = attrsText.slice(valStart, valEnd);
-    const key = caseInsensitive ? rawName.toLowerCase() : rawName;
-    if (!exact.has(key)) exact.set(key, val);
-    if (fallbackSet && nsFallback) {
-      const colon = key.indexOf(":");
-      if (colon >= 0) {
-        const local = key.slice(colon + 1);
-        if (fallbackSet.has(local) && !nsFallback.has(local)) nsFallback.set(local, val);
-      }
-    }
-    i = valEnd + 1;
-  }
-  if (nsFallback) {
-    for (const [local, val] of nsFallback) {
-      if (!exact.has(local)) exact.set(local, val);
-    }
-  }
-  return exact;
-}
-
-export function readXmlAttr(
-  attrsText: string,
-  name: string,
-  options: boolean | ParseXmlAttrsOptions = false,
-): string | undefined {
-  const caseInsensitive = typeof options === "boolean" ? options : (options.caseInsensitive ?? false);
-  return parseXmlAttrs(attrsText, options).get(caseInsensitive ? name.toLowerCase() : name);
-}
-
-/** Replaces the quoted value of an exact attribute in an opening or self-closing XML tag while preserving tag structure and quote style. */
 export function replaceXmlAttrValue(tagText: string, attrName: string, newValue: string): string {
   const n = tagText.length;
   let i = 1;
-  while (i < n && isNameChar(tagText.charCodeAt(i))) i++;
+  while (i < n && !isWs(tagText.charCodeAt(i)) && tagText.charCodeAt(i) !== 62 && tagText.charCodeAt(i) !== 47) {
+    i++;
+  }
   while (i < n) {
     while (i < n && isWs(tagText.charCodeAt(i))) i++;
     if (i >= n || tagText.charCodeAt(i) === 62 || tagText.charCodeAt(i) === 47) break;
     const nameStart = i;
-    while (i < n && isNameChar(tagText.charCodeAt(i))) i++;
+    while (
+      i < n &&
+      !isWs(tagText.charCodeAt(i)) &&
+      tagText.charCodeAt(i) !== 61 &&
+      tagText.charCodeAt(i) !== 62 &&
+      tagText.charCodeAt(i) !== 47
+    ) {
+      i++;
+    }
     if (i === nameStart) {
       i++;
       continue;
     }
     const rawName = tagText.slice(nameStart, i);
     while (i < n && isWs(tagText.charCodeAt(i))) i++;
-    if (i >= n || tagText.charCodeAt(i) !== 61) continue;
+    if (i >= n || tagText.charCodeAt(i) !== 61) continue; // '='
     i++;
     while (i < n && isWs(tagText.charCodeAt(i))) i++;
     if (i >= n) break;
@@ -360,271 +232,592 @@ export function replaceXmlAttrValue(tagText: string, attrName: string, newValue:
   return tagText;
 }
 
-/** Extracts top-level (non-nested) elements matching `localName`, handling both self-closing and paired forms while ignoring comments and DTDs. */
-export function extractXmlElements(xml: string, localName: string, caseInsensitive = false): XmlElement[] {
-  const target = caseInsensitive ? localName.toLowerCase() : localName;
-  const elements: XmlElement[] = [];
-  const tags = scanXmlTags(xml);
-  let openTag: XmlTag | undefined;
-  let depth = 0;
-  for (const tag of tags) {
-    const tagLocal = caseInsensitive ? tag.localName.toLowerCase() : tag.localName;
-    if (tagLocal !== target) continue;
-    if (tag.kind === "self-close") {
-      if (depth === 0) {
-        elements.push({
-          name: tag.name,
-          localName: tag.localName,
-          attrsText: tag.attrsText,
-          body: "",
-          bodyStart: tag.end,
-          selfClosing: true,
-          start: tag.start,
-          end: tag.end,
-        });
-      }
-    } else if (tag.kind === "open") {
-      if (depth === 0) openTag = tag;
-      depth++;
-    } else if (tag.kind === "close" && depth > 0) {
-      depth--;
-      if (depth === 0 && openTag) {
-        elements.push({
-          name: openTag.name,
-          localName: openTag.localName,
-          attrsText: openTag.attrsText,
-          body: xml.slice(openTag.end, tag.start),
-          bodyStart: openTag.end,
-          selfClosing: false,
-          start: openTag.start,
-          end: tag.end,
-        });
-        openTag = undefined;
-      }
-    }
-  }
-  return elements;
-}
-
-/** Collects `<metadata key="..." value="..."/>` values inside an XML block, skipping comments/DTDs and handling arbitrary attribute order and `>` in values. */
-export function readMetadataMap(block: string, caseInsensitive = false): Map<string, string> {
-  const map = new Map<string, string>();
-  for (const tag of scanXmlTags(block)) {
-    if (tag.kind === "close") continue;
-    if ((caseInsensitive ? tag.localName.toLowerCase() : tag.localName) !== "metadata") continue;
-    const attrs = parseXmlAttrs(tag.attrsText, caseInsensitive);
-    const key = attrs.get("key");
-    const val = attrs.get("value");
-    if (key !== undefined && val !== undefined) {
-      const k = caseInsensitive ? key.toLowerCase() : key;
-      if (!map.has(k)) map.set(k, val);
-    }
-  }
-  return map;
-}
-
-/** Collects all values for a repeated `<metadata key="..." value="..."/>` key inside an XML block. */
-export function readMetadataValues(block: string, keyName: string, caseInsensitive = false): string[] {
-  const target = caseInsensitive ? keyName.toLowerCase() : keyName;
-  const out: string[] = [];
-  for (const tag of scanXmlTags(block)) {
-    if (tag.kind === "close") continue;
-    if ((caseInsensitive ? tag.localName.toLowerCase() : tag.localName) !== "metadata") continue;
-    const attrs = parseXmlAttrs(tag.attrsText, caseInsensitive);
-    const key = attrs.get("key");
-    const val = attrs.get("value");
-    if (key !== undefined && val !== undefined && (caseInsensitive ? key.toLowerCase() : key) === target) {
-      out.push(val);
-    }
-  }
-  return out;
-}
-
-function bufAsciiEquals(buf: Buffer, start: number, end: number, expected: string): boolean {
-  if (end - start !== expected.length) return false;
-  for (let i = 0; i < expected.length; i++) {
-    if (buf[start + i] !== expected.charCodeAt(i)) return false;
-  }
-  return true;
-}
-
-const CDATA_OPEN = Buffer.from("<![CDATA[");
-
 /**
- * Lexically scans a raw 3MF `3D/3dmodel.model` UTF-8 buffer from byte 0 in O(n) time without
- * converting huge meshes to JS strings, preserving exact comment, CDATA, and DTD lexical state.
+ * Streams a 3MF `3D/3dmodel.model` (Buffer of any size or string) through `SaxesParser({ xmlns: true })`
+ * without truncation, extracting model metadata, resource objects/components, and direct-child core `<build>` items.
  */
-export function scan3mfModelBuffer(modelBytes: Buffer | undefined): ModelBufferScan {
-  if (!modelBytes || !modelBytes.length) {
-    return { hasModel: false, hasMesh: false, hasComponent: false, hasBuildItem: false };
-  }
-  const buf = modelBytes;
-  const n = buf.length;
-  let i = 0;
+export function parse3mfModel(input: Buffer | string | undefined): Parsed3mfModel {
+  const metadata = new Map<string, string>();
+  const objectNames = new Map<string, string>();
+  const rootMeshes = new Set<string>();
+  const components = new Map<string, Map<string, string>>();
+  const componentCounts = new Map<string, Map<string, number>>();
   let hasModel = false;
   let hasMesh = false;
   let hasComponent = false;
   let hasBuildItem = false;
-  let buildDepth = 0;
-  let openBuild:
-    | { start: number; nameStart: number; nameEnd: number; attrsStart: number; attrsEnd: number; bodyStart: number }
-    | undefined;
-  let lastBuildRange:
-    | {
-        start: number;
-        end: number;
-        nameStart: number;
-        nameEnd: number;
-        attrsStart: number;
-        attrsEnd: number;
-        bodyStart: number;
-        bodyEnd: number;
-        selfClosing: boolean;
-      }
-    | undefined;
+  let buildItems: Parsed3mfBuildItem[] = [];
 
-  while (i < n) {
-    const lt = buf.indexOf(0x3c, i); // '<'
-    if (lt === -1) break;
-    const next = lt + 1 < n ? buf[lt + 1]! : 0;
-    if (next === 33) {
-      // '!' -> comment, CDATA, or DTD/declaration
-      if (lt + 3 < n && buf[lt + 2] === 45 && buf[lt + 3] === 45) {
-        const end = buf.indexOf("-->", lt + 4);
-        i = end === -1 ? n : end + 3;
-        continue;
+  if (!input || (typeof input === "string" ? !input.length : !input.length)) {
+    return { hasModel, hasMesh, hasComponent, hasBuildItem, metadata, objectNames, rootMeshes, components, componentCounts, buildItems };
+  }
+
+  const stack: Array<{ local: string; core: boolean }> = [];
+  let activeMetaName: string | undefined;
+  let activeMetaText = "";
+  let currentObjectId: string | undefined;
+  let inRealBuild = false;
+
+  const parser = new SaxesParser({ xmlns: true, position: false });
+  parser.on("error", () => {});
+  parser.on("opentag", (tag: SaxesTagNS) => {
+    const depth = stack.length;
+    const core = is3mfCoreNs(tag.uri);
+    const rootIsModel = depth > 0 && stack[0]!.core && stack[0]!.local === "model";
+    const parent = depth > 0 ? stack[depth - 1]! : undefined;
+
+    if (depth === 0) {
+      if (core && tag.local === "model") hasModel = true;
+    } else if (depth === 1 && rootIsModel && core) {
+      if (tag.local === "metadata") {
+        const name = exactAttr(tag.attributes, "name");
+        if (name !== undefined && !metadata.has(name)) {
+          activeMetaName = name;
+          activeMetaText = "";
+        }
+      } else if (tag.local === "build") {
+        inRealBuild = true;
+        hasBuildItem = false;
+        buildItems = [];
       }
-      if (lt + 8 < n && buf[lt + 2] === 91 && buf.subarray(lt, lt + 9).equals(CDATA_OPEN)) {
-        const end = buf.indexOf("]]>", lt + 9);
-        i = end === -1 ? n : end + 3;
-        continue;
-      }
-      i = skipXmlDeclarationBuf(buf, lt);
-      continue;
-    }
-    if (next === 63) {
-      // '<?' processing instruction
-      const end = buf.indexOf("?>", lt + 2);
-      i = end === -1 ? n : end + 2;
-      continue;
-    }
-    if (next === 47) {
-      // '</name>' closing tag
-      const gt = buf.indexOf(0x3e, lt + 2); // '>'
-      if (gt === -1) break;
-      let ns = lt + 2;
-      let ne = gt;
-      while (ns < ne && isWs(buf[ns]!)) ns++;
-      while (ne > ns && isWs(buf[ne - 1]!)) ne--;
-      let localStart = ns;
-      for (let k = ns; k < ne; k++) {
-        if (buf[k] === 58) {
-          localStart = k + 1;
-          break;
+    } else if (depth === 2 && rootIsModel && core && parent?.core) {
+      if (parent.local === "resources" && tag.local === "object") {
+        const id = exactAttr(tag.attributes, "id");
+        currentObjectId = id && /^\d+$/.test(id) ? id : undefined;
+        if (currentObjectId) {
+          const nm = exactAttr(tag.attributes, "name");
+          if (nm) objectNames.set(currentObjectId, nm);
+        }
+      } else if (inRealBuild && parent.local === "build" && tag.local === "item") {
+        hasBuildItem = true;
+        const oid = exactAttr(tag.attributes, "objectid");
+        if (oid) {
+          const rawPrintable = exactAttr(tag.attributes, "printable")?.toLowerCase();
+          const printable = rawPrintable !== "0" && rawPrintable !== "false";
+          const transform = exactAttr(tag.attributes, "transform");
+          buildItems.push({ objectId: oid, printable, ...(transform !== undefined ? { transform } : {}) });
         }
       }
-      if (buildDepth > 0 && bufAsciiEquals(buf, localStart, ne, "build")) {
-        buildDepth--;
-        if (buildDepth === 0 && openBuild) {
-          lastBuildRange = { ...openBuild, bodyEnd: lt, end: gt + 1, selfClosing: false };
-          openBuild = undefined;
-        }
+    } else if (depth === 3 && currentObjectId && core && parent?.core && parent.local === "object") {
+      if (tag.local === "mesh") {
+        hasMesh = true;
+        rootMeshes.add(currentObjectId);
       }
-      i = gt + 1;
-      continue;
-    }
-    if (lt + 1 >= n || !isNameStart(next)) {
-      i = lt + 1;
-      continue;
-    }
-    let nameEnd = lt + 2;
-    let localStart = lt + 1;
-    let seenColon = next === 58;
-    if (seenColon) localStart = lt + 2;
-    while (nameEnd < n && isNameChar(buf[nameEnd]!)) {
-      if (!seenColon && buf[nameEnd] === 58) {
-        seenColon = true;
-        localStart = nameEnd + 1;
-      }
-      nameEnd++;
-    }
-    let p = nameEnd;
-    let quote = 0;
-    while (p < n) {
-      const ch = buf[p]!;
-      if (quote === 0) {
-        if (ch === 34 || ch === 39) quote = ch;
-        else if (ch === 62) break;
-      } else if (ch === quote) {
-        quote = 0;
-      }
-      p++;
-    }
-    if (p >= n) break;
-    let tail = p - 1;
-    while (tail >= nameEnd && isWs(buf[tail]!)) tail--;
-    const selfClosing = tail >= nameEnd && buf[tail] === 47;
-
-    const localLen = nameEnd - localStart;
-    if (localLen === 5 && bufAsciiEquals(buf, localStart, nameEnd, "model")) {
-      hasModel = true;
-    } else if (localLen === 4 && bufAsciiEquals(buf, localStart, nameEnd, "mesh")) {
-      hasMesh = true;
-    } else if (localLen === 9 && bufAsciiEquals(buf, localStart, nameEnd, "component")) {
+    } else if (
+      depth === 4 &&
+      currentObjectId &&
+      core &&
+      parent?.core &&
+      parent.local === "components" &&
+      stack[2]!.core &&
+      stack[2]!.local === "object" &&
+      tag.local === "component"
+    ) {
       hasComponent = true;
-    } else if (localLen === 4 && buildDepth > 0 && bufAsciiEquals(buf, localStart, nameEnd, "item")) {
-      hasBuildItem = true;
-    } else if (localLen === 5 && bufAsciiEquals(buf, localStart, nameEnd, "build")) {
-      if (selfClosing) {
-        if (buildDepth === 0) {
-          lastBuildRange = {
-            start: lt,
-            end: p + 1,
-            nameStart: lt + 1,
-            nameEnd,
-            attrsStart: nameEnd,
-            attrsEnd: tail,
-            bodyStart: p + 1,
-            bodyEnd: p + 1,
-            selfClosing: true,
-          };
+      const cid = exactAttr(tag.attributes, "objectid");
+      if (cid && /^\d+$/.test(cid)) {
+        const cpath = productionPathAttr(tag.attributes)?.replace(/^\/+/, "") || "3D/3dmodel.model";
+        let parts = components.get(currentObjectId);
+        let counts = componentCounts.get(currentObjectId);
+        if (!parts) {
+          parts = new Map();
+          counts = new Map();
+          components.set(currentObjectId, parts);
+          componentCounts.set(currentObjectId, counts);
         }
-      } else {
-        if (buildDepth === 0) {
-          openBuild = {
-            start: lt,
-            nameStart: lt + 1,
-            nameEnd,
-            attrsStart: nameEnd,
-            attrsEnd: p,
-            bodyStart: p + 1,
-          };
-        }
-        buildDepth++;
+        parts.set(cid, cpath);
+        counts!.set(cid, (counts!.get(cid) ?? 0) + 1);
       }
     }
-    i = p + 1;
-  }
 
-  let lastBuild: XmlElement | undefined;
-  if (lastBuildRange) {
-    const rawName = buf.subarray(lastBuildRange.nameStart, lastBuildRange.nameEnd).toString("utf8");
-    const colon = rawName.indexOf(":");
-    lastBuild = {
-      name: rawName,
-      localName: colon >= 0 ? rawName.slice(colon + 1) : rawName,
-      attrsText: buf.subarray(lastBuildRange.attrsStart, lastBuildRange.attrsEnd).toString("utf8"),
-      body: lastBuildRange.selfClosing ? "" : buf.subarray(lastBuildRange.bodyStart, lastBuildRange.bodyEnd).toString("utf8"),
-      bodyStart: lastBuildRange.bodyStart,
-      selfClosing: lastBuildRange.selfClosing,
-      start: lastBuildRange.start,
-      end: lastBuildRange.end,
-    };
-  }
-  return { hasModel, hasMesh, hasComponent, hasBuildItem, lastBuild };
+    stack.push({ local: tag.local, core });
+  });
+
+  const appendMeta = (chunk: string) => {
+    if (activeMetaName !== undefined && stack.length === 2 && activeMetaText.length < MAX_MODEL_META_CHARS) {
+      activeMetaText += chunk.slice(0, MAX_MODEL_META_CHARS - activeMetaText.length);
+    }
+  };
+  parser.on("text", appendMeta);
+  parser.on("cdata", appendMeta);
+
+  parser.on("closetag", () => {
+    if (stack.length === 2) {
+      if (activeMetaName !== undefined) {
+        metadata.set(activeMetaName, activeMetaText);
+        activeMetaName = undefined;
+        activeMetaText = "";
+      }
+      if (inRealBuild) inRealBuild = false;
+    } else if (stack.length === 3) {
+      currentObjectId = undefined;
+    }
+    stack.pop();
+  });
+
+  feedXml(parser, input);
+  return { hasModel, hasMesh, hasComponent, hasBuildItem, metadata, objectNames, rootMeshes, components, componentCounts, buildItems };
 }
 
-/** Extracts the last real (uncommented) `<build>...</build>` element from a 3MF model buffer while preserving full lexical context. */
-export function extractBuildElementFromModelBytes(modelBytes: Buffer | undefined): XmlElement | undefined {
-  return scan3mfModelBuffer(modelBytes).lastBuild;
+/** Parses mesh vertex coordinates, component references, and printable core `<build>` items from a 3MF model file. */
+export function parse3mfModelGeometry(xml: string): Parsed3mfGeometry {
+  const meshes = new Map<string, number[]>();
+  const components = new Map<string, Array<{ objectId: string; path?: string; transform?: string }>>();
+  let buildItems: Array<{ objectId: string; transform?: string }> = [];
+  if (!xml) return { meshes, components, buildItems };
+
+  const stack: Array<{ local: string; core: boolean }> = [];
+  let currentObjectId: string | undefined;
+  let currentCoords: number[] | undefined;
+  let currentComps: Array<{ objectId: string; path?: string; transform?: string }> | undefined;
+  let inRealBuild = false;
+
+  const parser = new SaxesParser({ xmlns: true, position: false });
+  parser.on("error", () => {});
+  parser.on("opentag", (tag: SaxesTagNS) => {
+    const depth = stack.length;
+    const core = is3mfCoreNs(tag.uri);
+    const rootIsModel = depth > 0 && stack[0]!.core && stack[0]!.local === "model";
+    const parent = depth > 0 ? stack[depth - 1]! : undefined;
+
+    if (depth === 1 && rootIsModel && core && tag.local === "build") {
+      inRealBuild = true;
+      buildItems = [];
+    } else if (depth === 2 && rootIsModel && core && parent?.core) {
+      if (parent.local === "resources" && tag.local === "object") {
+        currentObjectId = exactAttr(tag.attributes, "id");
+        currentCoords = undefined;
+        currentComps = undefined;
+      } else if (inRealBuild && parent.local === "build" && tag.local === "item") {
+        const rawPrintable = exactAttr(tag.attributes, "printable")?.toLowerCase();
+        if (rawPrintable !== "0" && rawPrintable !== "false") {
+          const oid = exactAttr(tag.attributes, "objectid");
+          if (oid) {
+            buildItems.push({ objectId: oid, transform: exactAttr(tag.attributes, "transform") });
+          }
+        }
+      }
+    } else if (
+      depth === 4 &&
+      currentObjectId &&
+      core &&
+      parent?.core &&
+      parent.local === "components" &&
+      stack[2]!.core &&
+      stack[2]!.local === "object" &&
+      tag.local === "component"
+    ) {
+      const cid = exactAttr(tag.attributes, "objectid");
+      if (cid) {
+        const cpath = productionPathAttr(tag.attributes)?.replace(/^\/+/, "");
+        currentComps ??= [];
+        currentComps.push({
+          objectId: cid,
+          ...(cpath ? { path: cpath } : {}),
+          transform: exactAttr(tag.attributes, "transform"),
+        });
+      }
+    } else if (
+      depth === 5 &&
+      currentObjectId &&
+      core &&
+      parent?.core &&
+      parent.local === "vertices" &&
+      stack[3]!.core &&
+      stack[3]!.local === "mesh" &&
+      tag.local === "vertex"
+    ) {
+      const x = Number(exactAttr(tag.attributes, "x"));
+      const y = Number(exactAttr(tag.attributes, "y"));
+      const z = Number(exactAttr(tag.attributes, "z"));
+      if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
+        currentCoords ??= [];
+        currentCoords.push(x, y, z);
+      }
+    }
+
+    stack.push({ local: tag.local, core });
+  });
+
+  parser.on("closetag", () => {
+    if (stack.length === 2 && inRealBuild) {
+      inRealBuild = false;
+    } else if (stack.length === 3 && currentObjectId) {
+      if (currentCoords?.length) meshes.set(currentObjectId, currentCoords);
+      if (currentComps?.length) components.set(currentObjectId, currentComps);
+      currentObjectId = undefined;
+      currentCoords = undefined;
+      currentComps = undefined;
+    }
+    stack.pop();
+  });
+
+  feedXml(parser, xml);
+  return { meshes, components, buildItems };
+}
+
+/** Streams a 3MF mesh file and visits each `<triangle>` under `<model>/<resources>/<object>/<mesh>/<triangles>`. */
+export function scan3mfMeshTriangles(
+  input: Buffer | string,
+  onTriangle: (objectId: string, paintColor: string | undefined) => void,
+): void {
+  const stack: Array<{ local: string; core: boolean }> = [];
+  let currentObjectId: string | undefined;
+
+  const parser = new SaxesParser({ xmlns: true, position: false });
+  parser.on("error", () => {});
+  parser.on("opentag", (tag: SaxesTagNS) => {
+    const depth = stack.length;
+    const core = is3mfCoreNs(tag.uri);
+    const rootIsModel = depth > 0 && stack[0]!.core && stack[0]!.local === "model";
+    const parent = depth > 0 ? stack[depth - 1]! : undefined;
+
+    if (depth === 2 && rootIsModel && core && parent?.core && parent.local === "resources" && tag.local === "object") {
+      const oid = exactAttr(tag.attributes, "id");
+      currentObjectId = oid && /^\d+$/.test(oid) ? oid : undefined;
+    } else if (
+      depth === 5 &&
+      currentObjectId &&
+      core &&
+      parent?.core &&
+      parent.local === "triangles" &&
+      stack[3]!.core &&
+      stack[3]!.local === "mesh" &&
+      tag.local === "triangle"
+    ) {
+      onTriangle(currentObjectId, exactAttr(tag.attributes, "paint_color"));
+    }
+
+    stack.push({ local: tag.local, core });
+  });
+  parser.on("closetag", () => {
+    if (stack.length === 3) currentObjectId = undefined;
+    stack.pop();
+  });
+
+  feedXml(parser, input);
+}
+
+/** Single-pass O(n) parser for Bambu Studio / OrcaSlicer `Metadata/model_settings.config`. */
+export function parseModelSettingsConfig(xml: string | undefined): ParsedModelSettings {
+  const objects: ParsedModelSettingsObject[] = [];
+  const plates: ParsedModelSettingsPlate[] = [];
+  if (!xml) return { objects, plates };
+
+  const stack: Array<{ local: string; plain: boolean }> = [];
+  let currentObject: ParsedModelSettingsObject | undefined;
+  let currentPart: ParsedModelSettingsPart | undefined;
+  let currentPlate: ParsedModelSettingsPlate | undefined;
+  let currentInstance: Map<string, string> | undefined;
+
+  const parser = new SaxesParser({ xmlns: true, position: false });
+  parser.on("error", () => {});
+  parser.on("opentag", (tag: SaxesTagNS) => {
+    const depth = stack.length;
+    const plain = tag.uri === "";
+    const rootIsConfig = depth > 0 && stack[0]!.plain && stack[0]!.local === "config";
+
+    if (depth === 1 && rootIsConfig && plain) {
+      if (tag.local === "object") {
+        currentObject = { id: exactAttr(tag.attributes, "id") ?? "", settings: new Map(), parts: [] };
+        objects.push(currentObject);
+      } else if (tag.local === "plate") {
+        currentPlate = { metadata: new Map(), instances: [] };
+        plates.push(currentPlate);
+      }
+    } else if (depth === 2 && plain) {
+      if (currentObject) {
+        if (tag.local === "metadata") {
+          const k = exactAttr(tag.attributes, "key");
+          const v = exactAttr(tag.attributes, "value");
+          if (k !== undefined && v !== undefined && !currentObject.settings.has(k)) {
+            currentObject.settings.set(k, v);
+          }
+        } else if (tag.local === "part") {
+          currentPart = {
+            id: exactAttr(tag.attributes, "id") ?? "",
+            subtype: exactAttr(tag.attributes, "subtype") ?? "normal_part",
+            settings: new Map(),
+          };
+          currentObject.parts.push(currentPart);
+        }
+      } else if (currentPlate) {
+        if (tag.local === "metadata") {
+          const k = exactAttr(tag.attributes, "key");
+          const v = exactAttr(tag.attributes, "value");
+          if (k !== undefined && v !== undefined && !currentPlate.metadata.has(k)) {
+            currentPlate.metadata.set(k, v);
+          }
+        } else if (tag.local === "model_instance") {
+          currentInstance = new Map();
+          currentPlate.instances.push(currentInstance);
+        }
+      }
+    } else if (depth === 3 && plain && tag.local === "metadata") {
+      const k = exactAttr(tag.attributes, "key");
+      const v = exactAttr(tag.attributes, "value");
+      if (k !== undefined && v !== undefined) {
+        if (currentPart && !currentPart.settings.has(k)) currentPart.settings.set(k, v);
+        else if (currentInstance && !currentInstance.has(k)) currentInstance.set(k, v);
+      }
+    }
+
+    stack.push({ local: tag.local, plain });
+  });
+
+  parser.on("closetag", () => {
+    if (stack.length === 2) {
+      currentObject = undefined;
+      currentPlate = undefined;
+    } else if (stack.length === 3) {
+      currentPart = undefined;
+      currentInstance = undefined;
+    }
+    stack.pop();
+  });
+
+  feedXml(parser, xml);
+  return { objects, plates };
+}
+
+/** Single-pass parser for Bambu Studio / OrcaSlicer `Metadata/slice_info.config`. */
+export function parseSliceInfoPlates(xml: string | undefined): ParsedSliceInfoPlate[] {
+  const plates: ParsedSliceInfoPlate[] = [];
+  if (!xml) return plates;
+
+  const stack: Array<{ local: string; plain: boolean }> = [];
+  let currentPlate: ParsedSliceInfoPlate | undefined;
+
+  const parser = new SaxesParser({ xmlns: true, position: false });
+  parser.on("error", () => {});
+  parser.on("opentag", (tag: SaxesTagNS) => {
+    const depth = stack.length;
+    const plain = tag.uri === "";
+    const local = tag.local.toLowerCase();
+    const rootIsConfig = depth > 0 && stack[0]!.plain && stack[0]!.local === "config";
+
+    if (depth === 1 && rootIsConfig && plain && local === "plate") {
+      currentPlate = { metadata: new Map(), activeObjectCount: 0 };
+      plates.push(currentPlate);
+    } else if (depth === 2 && currentPlate && plain) {
+      if (local === "metadata") {
+        const k = exactAttr(tag.attributes, "key", true)?.toLowerCase();
+        const v = exactAttr(tag.attributes, "value", true);
+        if (k !== undefined && v !== undefined && !currentPlate.metadata.has(k)) {
+          currentPlate.metadata.set(k, v);
+        }
+      } else if (local === "object") {
+        if (exactAttr(tag.attributes, "skipped", true)?.toLowerCase() !== "true") {
+          currentPlate.activeObjectCount++;
+        }
+      }
+    }
+
+    stack.push({ local, plain });
+  });
+  parser.on("closetag", () => {
+    if (stack.length === 2) currentPlate = undefined;
+    stack.pop();
+  });
+
+  feedXml(parser, xml);
+  return plates;
+}
+
+/** Parses `Metadata/layer_config_ranges.xml` object range extruder options. */
+export function parseLayerConfigRanges(xml: string): Map<number, number[]> {
+  const out = new Map<number, number[]>();
+  if (!xml) return out;
+  const KEYS = new Set(["extruder", "wall_filament", "sparse_infill_filament", "solid_infill_filament"]);
+  const stack: Array<{ local: string; plain: boolean }> = [];
+  let currentObjIdx: number | undefined;
+  let activeOption = false;
+  let optionText = "";
+
+  const parser = new SaxesParser({ xmlns: true, position: false });
+  parser.on("error", () => {});
+  parser.on("opentag", (tag: SaxesTagNS) => {
+    const depth = stack.length;
+    const plain = tag.uri === "";
+    const rootIsObjects = depth > 0 && stack[0]!.plain && stack[0]!.local === "objects";
+    if (depth === 1 && rootIsObjects && plain && tag.local === "object") {
+      const raw = exactAttr(tag.attributes, "id");
+      currentObjIdx = raw && /^\d+$/.test(raw) ? Number(raw) : undefined;
+    } else if (currentObjIdx !== undefined && plain && tag.local === "option") {
+      const key = exactAttr(tag.attributes, "opt_key");
+      if (key && KEYS.has(key)) {
+        activeOption = true;
+        optionText = "";
+      }
+    }
+    stack.push({ local: tag.local, plain });
+  });
+  const appendOpt = (chunk: string) => {
+    if (activeOption) optionText += chunk;
+  };
+  parser.on("text", appendOpt);
+  parser.on("cdata", appendOpt);
+  parser.on("closetag", () => {
+    if (activeOption) {
+      const n = Number(optionText.trim());
+      if (currentObjIdx !== undefined && Number.isInteger(n) && n > 0) {
+        const list = out.get(currentObjIdx) ?? [];
+        list.push(n);
+        out.set(currentObjIdx, list);
+      }
+      activeOption = false;
+      optionText = "";
+    }
+    if (stack.length === 2) currentObjIdx = undefined;
+    stack.pop();
+  });
+
+  feedXml(parser, xml);
+  return out;
+}
+
+/** Parses `Metadata/custom_gcode_per_layer.xml` per-plate tool changes (`type="2"`). */
+export function parseCustomGcodePerLayer(xml: string): Map<number, number[]> {
+  const out = new Map<number, number[]>();
+  if (!xml) return out;
+  const stack: Array<{ local: string; plain: boolean }> = [];
+  let inPlate = false;
+  let plateId: number | undefined;
+  let extruders: number[] = [];
+
+  const parser = new SaxesParser({ xmlns: true, position: false });
+  parser.on("error", () => {});
+  parser.on("opentag", (tag: SaxesTagNS) => {
+    const depth = stack.length;
+    const plain = tag.uri === "";
+    const rootOk = depth > 0 && stack[0]!.plain && stack[0]!.local === "custom_gcodes_per_layer";
+    if (depth === 1 && rootOk && plain && tag.local === "plate") {
+      inPlate = true;
+      plateId = undefined;
+      extruders = [];
+    } else if (depth === 2 && inPlate && plain) {
+      if (tag.local === "plate_info") {
+        const n = Number(exactAttr(tag.attributes, "id"));
+        if (Number.isInteger(n)) plateId = n;
+      } else if (tag.local === "layer" && exactAttr(tag.attributes, "type") === "2") {
+        extruders.push(Number(exactAttr(tag.attributes, "extruder")));
+      }
+    }
+    stack.push({ local: tag.local, plain });
+  });
+  parser.on("closetag", () => {
+    if (stack.length === 2 && inPlate) {
+      if (plateId !== undefined) out.set(plateId, extruders);
+      inPlate = false;
+      plateId = undefined;
+      extruders = [];
+    }
+    stack.pop();
+  });
+
+  feedXml(parser, xml);
+  return out;
+}
+
+/** Locates exact UTF-16 tag spans for direct-child `<item>` elements inside the last real core-3MF `<build>` under `<model>`. */
+export function locate3mfBuildItems(xml: string): LocatedBuildItem[] {
+  let items: LocatedBuildItem[] = [];
+  if (!xml) return items;
+
+  const stack: Array<{ local: string; core: boolean }> = [];
+  const startStack: number[] = [];
+  let inRealBuild = false;
+
+  const parser = new SaxesParser({ xmlns: true, position: true });
+  parser.on("error", () => {});
+  parser.on("opentagstart", (tag) => {
+    const guess = parser.position - tag.name.length - 2;
+    startStack.push(guess >= 0 && xml.charCodeAt(guess) === 60 ? guess : xml.lastIndexOf("<", parser.position - 1));
+  });
+  parser.on("opentag", (tag: SaxesTagNS) => {
+    const start = startStack.pop() ?? 0;
+    const end = parser.position;
+    const depth = stack.length;
+    const core = is3mfCoreNs(tag.uri);
+    const rootIsModel = depth > 0 && stack[0]!.core && stack[0]!.local === "model";
+    const parent = depth > 0 ? stack[depth - 1]! : undefined;
+
+    if (depth === 1 && rootIsModel && core && tag.local === "build") {
+      inRealBuild = true;
+      items = [];
+    } else if (depth === 2 && inRealBuild && core && parent?.core && parent.local === "build" && tag.local === "item") {
+      const transform = exactAttr(tag.attributes, "transform");
+      items.push({
+        start,
+        end,
+        objectId: exactAttr(tag.attributes, "objectid"),
+        transform,
+        hasTransform: transform !== undefined,
+      });
+    }
+    stack.push({ local: tag.local, core });
+  });
+  parser.on("closetag", () => {
+    if (stack.length === 2 && inRealBuild) inRealBuild = false;
+    stack.pop();
+  });
+
+  feedXml(parser, xml);
+  return items;
+}
+
+/** Locates exact UTF-16 tag spans for direct-child `plate_origin_x` / `plate_origin_y` `<metadata>` tags inside `<config>/<plate>`. */
+export function locateModelSettingsOrigins(xml: string): LocatedPlateOrigin[] {
+  const out: LocatedPlateOrigin[] = [];
+  if (!xml) return out;
+
+  const stack: Array<{ local: string; plain: boolean }> = [];
+  const startStack: number[] = [];
+  let inPlate = false;
+  let platerId: number | undefined;
+  let plateOrigins: Array<{ key: "plate_origin_x" | "plate_origin_y"; start: number; end: number }> = [];
+
+  const parser = new SaxesParser({ xmlns: true, position: true });
+  parser.on("error", () => {});
+  parser.on("opentagstart", (tag) => {
+    const guess = parser.position - tag.name.length - 2;
+    startStack.push(guess >= 0 && xml.charCodeAt(guess) === 60 ? guess : xml.lastIndexOf("<", parser.position - 1));
+  });
+  parser.on("opentag", (tag: SaxesTagNS) => {
+    const start = startStack.pop() ?? 0;
+    const end = parser.position;
+    const depth = stack.length;
+    const plain = tag.uri === "";
+    const rootIsConfig = depth > 0 && stack[0]!.plain && stack[0]!.local === "config";
+
+    if (depth === 1 && rootIsConfig && plain && tag.local === "plate") {
+      inPlate = true;
+      platerId = undefined;
+      plateOrigins = [];
+    } else if (depth === 2 && inPlate && plain && tag.local === "metadata") {
+      const k = exactAttr(tag.attributes, "key");
+      const v = exactAttr(tag.attributes, "value");
+      if (k === "plater_id" && v !== undefined && platerId === undefined) {
+        const n = Number(v);
+        if (Number.isInteger(n) && n >= 1) platerId = n;
+      } else if ((k === "plate_origin_x" || k === "plate_origin_y") && v !== undefined) {
+        plateOrigins.push({ key: k, start, end });
+      }
+    }
+    stack.push({ local: tag.local, plain });
+  });
+  parser.on("closetag", () => {
+    if (stack.length === 2 && inPlate) {
+      if (platerId !== undefined) {
+        for (const o of plateOrigins) out.push({ platerId, ...o });
+      }
+      inPlate = false;
+      platerId = undefined;
+      plateOrigins = [];
+    }
+    stack.pop();
+  });
+
+  feedXml(parser, xml);
+  return out;
 }

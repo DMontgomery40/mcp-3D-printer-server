@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import JSZip from "jszip";
 import {plateProcess, processValues} from "./plate-process.js";
 import { sectionKeys, regionTools, inspectedRegions, sectionSettings, sectionNote, type SectionSettings } from "./section-settings.js";
-import { extractXmlElements, readMetadataMap, readXmlAttr, scanXmlTags } from "./xml-scan.js";
+import { parseSliceInfoPlates } from "./xml-scan.js";
 
 /**
  * Exact-artifact post-slice manufacturing verifier.
@@ -378,23 +378,17 @@ function parseSliceInfoForPlate(
 ): { count: number; labelEnabled: boolean; supportUsed: boolean } {
   if (!xml) return { count: 0, labelEnabled: false, supportUsed: false };
   const targetIndex = String(plateIndex + 1);
-  const plateEls = extractXmlElements(xml, "plate", true);
-  let chosen = plateEls.find((el) => readMetadataMap(el.body, true).get("index")?.trim() === targetIndex);
-  if (!chosen && plateEls.length === 1 && plateIndex === 0) {
-    chosen = plateEls[0];
+  const plates = parseSliceInfoPlates(xml);
+  let chosen = plates.find((p) => p.metadata.get("index")?.trim() === targetIndex);
+  if (!chosen && plates.length === 1 && plateIndex === 0) {
+    chosen = plates[0];
   }
   if (!chosen) return { count: 0, labelEnabled: false, supportUsed: false };
 
-  let activeCount = 0;
-  for (const tag of scanXmlTags(chosen.body)) {
-    if (tag.kind === "close" || tag.localName.toLowerCase() !== "object") continue;
-    if (readXmlAttr(tag.attrsText, "skipped", true)?.toLowerCase() !== "true") activeCount++;
-  }
-  const chosenMeta = readMetadataMap(chosen.body, true);
   return {
-    count: activeCount,
-    labelEnabled: chosenMeta.get("label_object_enabled")?.toLowerCase() === "true",
-    supportUsed: chosenMeta.get("support_used")?.toLowerCase() === "true",
+    count: chosen.activeObjectCount,
+    labelEnabled: chosen.metadata.get("label_object_enabled")?.toLowerCase() === "true",
+    supportUsed: chosen.metadata.get("support_used")?.toLowerCase() === "true",
   };
 }
 

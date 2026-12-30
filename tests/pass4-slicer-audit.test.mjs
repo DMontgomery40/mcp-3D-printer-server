@@ -826,3 +826,93 @@ test('Pass 4: lexical buffer scan, exact-over-namespaced attrs, paint_color whit
   assert.equal(parsed[0].settings.get('extruder'), '2');
   assert.ok(elapsedMs < 250, `readModelObjects took ${elapsedMs.toFixed(1)}ms on 4,000 parts (expected linear O(n))`);
 });
+
+test('Pass 4: saxes XML parser handles Unicode-prefixed attrs, foreign ext:build subtrees, >128 MiB streaming across 1 MiB tag splits, long metadata before BambuStudio:3mfVersion, and xmlns:path declarations', async () => {
+  const dir = await trackedMkdtemp(path.join(os.tmpdir(), 'pass4-saxes-r7-'));
+  const box = (id) => `<object id="${id}" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="20" y="0" z="0"/><vertex x="20" y="20" z="0"/><vertex x="0" y="20" z="0"/><vertex x="0" y="0" z="10"/><vertex x="20" y="0" z="10"/><vertex x="20" y="20" z="10"/><vertex x="0" y="20" z="10"/></vertices><triangles><triangle v1="0" v2="2" v3="1"/><triangle v1="4" v2="5" v3="6"/></triangles></mesh></object>`;
+  const twoPlateCfg = '<config><plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="1"/><metadata key="instance_id" value="0"/></model_instance></plate><plate><metadata key="plater_id" value="2"/><model_instance><metadata key="object_id" value="2"/><metadata key="instance_id" value="0"/></model_instance></plate></config>';
+
+  // 1. P1: Unicode-prefixed attribute ext:éprintable="0" must NOT shadow exact printable="1" (or ext:étransform shadow transform).
+  const unicodeZip = new JSZip();
+  unicodeZip.file(
+    '3D/3dmodel.model',
+    `<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:ext="urn:ext"><resources>${box(1)}${box(2)}</resources><build><item objectid="1" printable="1" transform="1 0 0 0 1 0 0 0 1 118 118 0"/><item objectid="2" ext:éprintable="0" printable="1" ext:étransform="bad" transform="1 0 0 0 1 0 0 0 1 425.2 118 0"/></build></model>`,
+  );
+  unicodeZip.file('Metadata/model_settings.config', twoPlateCfg);
+  unicodeZip.file('Metadata/project_settings.config', JSON.stringify({ printable_area: ['0x0', '256x0', '256x256', '0x256'] }));
+  const unicodePath = path.join(dir, 'unicode-attr.3mf');
+  await fs.writeFile(unicodePath, await unicodeZip.generateAsync({ type: 'nodebuffer' }));
+  assert.deepEqual(await occupiedPlates(unicodePath), [1, 2]);
+  const a1mBed = ['0x0', '180x0', '180x180', '0x180'];
+  const uMoved = await fitPlatesToBed(unicodePath, a1mBed, dir);
+  const uModel = await (await JSZip.loadAsync(await fs.readFile(uMoved))).file('3D/3dmodel.model').async('string');
+  assert.match(uModel, /ext:étransform="bad" transform="1 0 0 0 1 0 0 0 1 296 80 0"/);
+
+  // 2. P1: Foreign extension <ext:extra><ext:build><ext:item objectid="2" printable="0"/></ext:build></ext:extra> must NOT override the real core <build>.
+  const extBuildZip = new JSZip();
+  extBuildZip.file(
+    '3D/3dmodel.model',
+    `<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:ext="urn:ext"><resources>${box(1)}${box(2)}</resources><build><item objectid="1" printable="1"/><item objectid="2" printable="1"/></build><ext:extra><ext:build><ext:item objectid="2" printable="0"/></ext:build></ext:extra></model>`,
+  );
+  extBuildZip.file('Metadata/model_settings.config', twoPlateCfg);
+  const extBuildPath = path.join(dir, 'ext-build.3mf');
+  await fs.writeFile(extBuildPath, await extBuildZip.generateAsync({ type: 'nodebuffer' }));
+  assert.deepEqual(await occupiedPlates(extBuildPath), [1, 2]);
+
+  // 3. P2: >128 MiB model with a <triangle> split mid-tag (<tria) at the 1 MiB boundary keeps build_items and filaments intact.
+  const prefix = `<?xml version="1.0"?><model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="1" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices><triangles>`;
+  const suffix = `</triangles></mesh></object></resources><build><item objectid="1"/></build></model>`;
+  const tri = `<triangle v1="0" v2="1" v3="2"/>`;
+  // Pad cleanly with whitespace so `<tria` lands right across the 1 MiB (1048576 byte) boundary, and total exceeds 128 MiB.
+  const padToSplit = 1024 * 1024 - prefix.length - 5; // leaves 5 bytes for `<tria` right before byte 1048576
+  assert.ok(padToSplit > 0);
+  const firstPart = Buffer.from(prefix + ' '.repeat(padToSplit) + tri, 'utf8');
+  assert.equal(firstPart.subarray(1024 * 1024 - 5, 1024 * 1024).toString('utf8'), '<tria');
+  const filler = Buffer.alloc(128 * 1024 * 1024, 0x20); // 128 MiB whitespace inside <triangles>
+  const hugeModelBuf = Buffer.concat([firstPart, filler, Buffer.from(suffix, 'utf8')]);
+  assert.ok(hugeModelBuf.length > 128 * 1024 * 1024);
+  const fakeArchive = {
+    names: () => ['3D/3dmodel.model'],
+    has: (name) => name === '3D/3dmodel.model',
+    sizeOf: (name) => (name === '3D/3dmodel.model' ? hugeModelBuf.length : undefined),
+    read: async (name) => (name === '3D/3dmodel.model' ? hugeModelBuf : undefined),
+  };
+  const hugeListed = await listModelPlates('synthetic-huge.3mf', { archive: fakeArchive });
+  assert.equal(hugeListed.plate_count, 1);
+  assert.deepEqual(hugeListed.plates[0].build_items, [0]);
+  assert.deepEqual(hugeListed.plates[0].filaments.map(f => f.index), [1]);
+
+  // 4. P2: A 65,536-char Description metadata before BambuStudio:3mfVersion still recognizes the file as a Studio project.
+  const longDescZip = new JSZip();
+  longDescZip.file(
+    '3D/3dmodel.model',
+    `<?xml version="1.0"?><model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><metadata name="Description">${'A'.repeat(65536)}</metadata><metadata name="BambuStudio:3mfVersion">1.2.3</metadata><resources>${box(1)}</resources><build><item objectid="1"/></build></model>`,
+  );
+  longDescZip.file(
+    'Metadata/model_settings.config',
+    '<config><object id="1"><metadata key="name" value="Body"/><metadata key="extruder" value="1"/><part id="1" subtype="normal_part"><metadata key="extruder" value="2"/></part></object><plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="1"/><metadata key="instance_id" value="0"/></model_instance></plate></config>',
+  );
+  longDescZip.file('Metadata/project_settings.config', JSON.stringify({ filament_colour: ['#111111', '#22CC44'], filament_type: ['PLA', 'PLA'] }));
+  const longDescPath = path.join(dir, 'long-desc.3mf');
+  await fs.writeFile(longDescPath, await longDescZip.generateAsync({ type: 'nodebuffer' }));
+  const longDescListed = await listModelPlates(longDescPath);
+  assert.deepEqual(longDescListed.plates[0].filaments.map(f => f.index), [1]);
+
+  // 5. P2: xmlns:path="urn:decorative" before p:path="/3D/Objects/object_1.model" must resolve the 3MF Production namespace path.
+  const xmlnsPathZip = new JSZip();
+  xmlnsPathZip.file(
+    '3D/3dmodel.model',
+    `<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06"><resources><object id="1" type="model"><components><component xmlns:path="urn:decorative" p:path="/3D/Objects/object_1.model" objectid="2"/></components></object></resources><build><item objectid="1"/></build></model>`,
+  );
+  xmlnsPathZip.file(
+    '3D/Objects/object_1.model',
+    `<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="2" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="10" y="0" z="0"/><vertex x="0" y="10" z="0"/><vertex x="0" y="0" z="10"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/><triangle v1="0" v2="1" v3="3" paint_color="8"/></triangles></mesh></object></resources></model>`,
+  );
+  xmlnsPathZip.file('Metadata/model_settings.config', '<config><object id="1"><metadata key="name" value="Painted"/><metadata key="extruder" value="1"/><part id="2" subtype="normal_part"/></object><plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="1"/><metadata key="instance_id" value="0"/></model_instance></plate></config>');
+  xmlnsPathZip.file('Metadata/project_settings.config', JSON.stringify({ filament_colour: ['#111111', '#22CC44'], filament_type: ['PLA', 'PLA'] }));
+  const xmlnsPathFile = path.join(dir, 'xmlns-path.3mf');
+  await fs.writeFile(xmlnsPathFile, await xmlnsPathZip.generateAsync({ type: 'nodebuffer' }));
+  const xmlnsListed = await listModelPlates(xmlnsPathFile);
+  assert.deepEqual(xmlnsListed.plates[0].filaments.map(f => f.index), [1, 2]);
+  assert.equal(xmlnsListed.plates[0].filaments_complete, true);
+});
