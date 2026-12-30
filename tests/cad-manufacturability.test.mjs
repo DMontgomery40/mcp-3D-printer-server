@@ -31,7 +31,7 @@ function runPython(code) {
   return JSON.parse(r.stdout.trim());
 }
 
-test("detects broad open-mouth dovetail roof in PETG while passing narrow slots and 45/68/75-deg progressive slopes", runtime, () => {
+test("detects broad open-mouth dovetail roof in PETG while passing narrow slots and 45/68/70-deg progressive slopes, and catches 75 deg", runtime, () => {
   const res = runPython(`
 import json, math, sys, tempfile, os
 sys.path.insert(0, ${JSON.stringify(cadDir)})
@@ -64,6 +64,7 @@ print(json.dumps({
     "ok": eval_shape(part_ok),
     "s45": eval_shape(slope_shape(45)),
     "s68": eval_shape(slope_shape(68)),
+    "s70": eval_shape(slope_shape(70)),
     "s75": eval_shape(slope_shape(75)),
 }))
 `);
@@ -80,11 +81,13 @@ print(json.dumps({
   assert.equal(res.ok.checked, true);
   assert.equal(res.ok.issues.length, 0, "narrow 6 mm slot must not trigger a printability issue");
 
-  for (const key of ["s45", "s68", "s75"]) {
+  for (const key of ["s45", "s68", "s70"]) {
     assert.equal(res[key].checked, true);
     assert.equal(res[key].issues.length, 0, `${key} progressive slope must not false-positive`);
     assert.equal(res[key].regions.length, 0, `${key} progressive slope must not emit bridge/roof regions`);
   }
+  // A 0.2 mm layer steps out 0.75 mm at 75 degrees, so the whole outer bead of every layer lies on air. The sliced-toolpath check flags the same shape.
+  assert.equal(res.s75.issues.length, 1);
 });
 
 test("Astra #10: measures cantilever projection depth normal to wall, catches 0.1 mm thin roofs, and prioritizes large roofs over lower steps", runtime, () => {
@@ -130,10 +133,10 @@ print(json.dumps({
 }))
 `);
 
-  // 4 mm and 7 mm ledges (120 mm long) must measure 4/7 mm projection depth and pass in PETG (threshold 8 mm).
+  // 4, 7 and 12 mm ledges (120 mm long) measure their projection. Bambu Studio itself warns of a "floating cantilever" at 7 mm and not at 4 mm.
   assert.equal(res.l4.issues.length, 0);
   assert.ok(res.l4.regions[0].max_span_mm <= 4.5, `expected ~4 mm projection, got ${res.l4.regions[0].max_span_mm}`);
-  assert.equal(res.l7.issues.length, 0);
+  assert.equal(res.l7.issues.length, 1);
   assert.ok(res.l7.regions[0].max_span_mm <= 7.5, `expected ~7 mm projection, got ${res.l7.regions[0].max_span_mm}`);
 
   // 12 mm ledge (120 mm long) must flag ~12 mm cantilever (NOT 120 mm!).
@@ -201,4 +204,29 @@ print(json.dumps(manufacturability.check_manufacturability(geometry.manifold(m),
   assert.ok(res.regions[0].max_span_mm >= 29 && res.regions[0].max_span_mm <= 32);
   assert.ok(res.regions[0].max_free_edge_mm >= 29 && res.regions[0].max_free_edge_mm <= 32);
   assert.equal(res.issues.length, 1);
+});
+
+test("a post under one percent of a roof or a nearby body centre cannot clear the whole unsupported region", runtime,()=>{
+  const res=runPython(`
+import json,sys
+sys.path.insert(0,${JSON.stringify(cadDir)})
+import geometry, manufacturability, trimesh
+from build123d import Box, Compound, Pos
+def check(w,foreign=False):
+ parts=[(w,w,10),(40,40,2)]
+ heights=[5,11.4]
+ bodies=Compound(children=[Pos(0,0,h)*Box(*p) for p,h in zip(parts,heights)])
+ assembly=geometry.bodies(bodies,{})
+ mesh=trimesh.util.concatenate([trimesh.creation.box(p).apply_translation([0,0,h]) for p,h in zip(parts,heights)])
+ if foreign:
+  assembly["above_bed"]=[{"at":[0,0,10.4],"starts_mm_above_bed":10.4,"solid":"elsewhere","bounds_xy_mm":[-5,-5,5,5]}]
+ return manufacturability.check_manufacturability(geometry.manifold(mesh),mesh,material="PETG",assembly=assembly)
+print(json.dumps([check(2),check(40),check(2,True)]))
+`);
+  assert.ok(res[0].issues.length);
+  assert.match(res[0].issues[0],/partial|projection|projected/i);
+  assert.equal(res[1].issues.length,0);
+  assert.ok(res[2].issues.length);
+  assert.equal(res[0].scope.min_area_mm2,25);
+  assert.match(res[0].scope.basis,/heuristic/);
 });

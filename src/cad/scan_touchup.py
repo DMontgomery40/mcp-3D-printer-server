@@ -17,6 +17,7 @@ import numpy as np
 from scipy import sparse
 from scipy.sparse.csgraph import connected_components, dijkstra
 
+CREASE = float(np.cos(np.radians(40)))  # faces turned further than this from each other meet in a corner, not a curve
 MAX_TRIANGLES = 240_000  # the engine's inspect step reads at most 250,000
 
 
@@ -115,11 +116,50 @@ def _drop_floaters(V, F, FT, keep_fraction=0.02):
     return V[used], remap[F[keep[fl]]], None if FT is None else FT[keep[fl]], int((~keep & (area > 0)).sum())
 
 
+def _corner_angle(V, F):
+    """How far the faces open round each vertex: a full turn where flat, less the sharper it is."""
+    total = np.zeros(len(V))
+    for k in range(3):
+        a, b = V[F[:, (k + 1) % 3]] - V[F[:, k]], V[F[:, (k + 2) % 3]] - V[F[:, k]]
+        np.add.at(total, F[:, k], np.arctan2(np.linalg.norm(np.cross(a, b), axis=1), np.einsum("ij,ij->i", a, b)))
+    return total
+
+
+def _is_point(V, A, tip, rings=6):
+    """Whether the sides of a sharp tip carry on straight for longer than a needle in a scan does, or it belongs to a
+    mesh too coarse to have needles (a cone drawn with one point and a base)."""
+    seen, ring = {int(tip)}, [int(tip)]
+    at, first = V[tip], None
+    axis = None
+    last = (0.0, 0.0)
+    for _ in range(rings):
+        ring = sorted({int(w) for v in ring for w in A.indices[A.indptr[v]:A.indptr[v + 1]]} - seen)
+        if len(ring) < 3:
+            return True
+        seen.update(ring)
+        centre = V[ring].mean(0)
+        if axis is None:
+            axis = at - centre
+            axis = axis / (np.linalg.norm(axis) + 1e-20)
+        rel = V[ring] - at
+        depth = float(-(rel @ axis).mean())
+        radius = float(np.linalg.norm(rel + np.outer(-(rel @ axis), axis), axis=1).mean())
+        slope = (depth - last[0]) / max(radius - last[1], 1e-9) if radius > last[1] else np.inf
+        if first is None:
+            first = slope
+        elif slope < 0.5 * min(first, 20.0):
+            return False
+        last = (depth, radius)
+    return True
+
+
 def _remove_spikes(V, F, rounds=4):
     """A vertex standing out of its neighbours' centre by more than 1.5 times their own spread around it (a cone
     sharper than about 34 degrees) is a needle or a fused fin tip: it goes to that centre, repeatedly, so a spike
-    recedes from its tip. Bumps and the object's own features rise over several edge lengths and stay."""
+    recedes from its tip. Bumps rise over several edge lengths and stay, and so does the point of a pencil, whose
+    cone carries on past the few rings of points a needle has."""
     A = _adjacency(V, F)
+    start = V
     deg = np.maximum(np.asarray(A.sum(axis=1)).ravel(), 1)
     moved = np.zeros(len(V), dtype=bool)
     V = V.copy()
@@ -127,30 +167,108 @@ def _remove_spikes(V, F, rounds=4):
         mean = (A @ V) / deg[:, None]
         spread = np.sqrt(np.maximum((A @ (V ** 2).sum(1)) / deg - (mean ** 2).sum(1), 0))
         height = np.abs(np.einsum("ij,ij->i", V - mean, _vertex_normals(V, F)))
-        spike = height > 1.5 * spread
+        # Crowded points on one side can pull the centre off a box's corner. Its faces still open 270 degrees there.
+        spike = (height > 1.5 * spread) & (_corner_angle(V, F) < np.radians(230))
+        tips = np.flatnonzero(spike)
+        if len(tips) <= 500:                    # more than that is noise all over, not an object's points
+            spike[[v for v in tips if _is_point(V, A, v)]] = False
         if not spike.any():
             break
         V[spike] = mean[spike]
         moved |= spike
-    return V, int(moved.sum())
+    return V, int(moved.sum()), float(np.linalg.norm(V - start, axis=1).max())
+
+
+def _ring_floors(V, loops, adjacent):
+    """Rims that lie inside another rim in the same plane bound one open floor between them, as under a ring or a roll of
+    tape that stood on a table: (the rims left to cap on their own, the triangles of each such floor). A rim runs
+    the other way round when the surface lies outside it, so two separate holes side by side never pair."""
+    import manifold3d as mf
+    from shapely.geometry import Polygon
+    shapes = []
+    for loop in loops:
+        pts = V[loop]
+        centre = pts.mean(0)
+        area = 0.5 * np.cross(pts - centre, np.roll(pts, -1, axis=0) - centre).sum(0)
+        size = np.linalg.norm(area)
+        n = area / (size + 1e-20)
+        # Measure plane scatter on the actual rim. A wide, flat object does
+        # not license joining openings several millimetres apart.
+        noise = float(np.median(np.abs((pts - centre) @ n))) * 1.4826
+        # Which side of the rim do the triangles left on the scan rise into?
+        # Use the opposite vertex's distance perpendicular to each rim edge.
+        edge = np.roll(pts, -1, axis=0) - pts
+        side = V[[adjacent[a, b] for a, b in zip(loop, loop[1:] + loop[:1])]] - pts
+        altitude = np.linalg.norm(np.cross(edge, side), axis=1) / np.linalg.norm(edge, axis=1)
+        shapes.append((size, n, centre, noise, side / altitude[:, None]))
+    order = sorted(range(len(loops)), key=lambda i: -shapes[i][0])
+    used, bands = set(), []
+    for i in order:
+        size, n, centre, noise, sides = shapes[i]
+        if i in used or size <= 1e-9:
+            continue
+        if np.median(sides @ n) < 0.25:
+            continue
+        n = -n                                  # a cap runs each rim backwards, so it faces the other way
+        e1 = np.cross(n, [0, 0, 1.0] if abs(n[2]) < 0.9 else [1.0, 0, 0])
+        e1 /= np.linalg.norm(e1)
+        e2 = np.cross(n, e1)
+        flat = lambda loop: np.c_[(V[loop[::-1]] - centre) @ e1, (V[loop[::-1]] - centre) @ e2]  # noqa: E731
+        outer = Polygon(flat(loops[i]))
+        if not outer.is_valid:
+            continue
+        inner = []
+        for j in order:
+            if j == i or j in used or shapes[j][0] >= size:
+                continue
+            _, other_n, other_centre, other_noise, other_sides = shapes[j]
+            tolerance = max(1e-5, 3 * np.hypot(noise, other_noise))
+            # Both walls must rise away from the same floor. A hole in a
+            # horizontal top face has no such wall, even on a thin disc.
+            if (other_n @ n > 0.9 and abs((other_centre - centre) @ n) <= tolerance
+                    and np.quantile(np.abs((V[loops[j]] - centre) @ n), 0.9) <= tolerance
+                    and np.median(other_sides @ n) < -0.25):
+                hole = Polygon(flat(loops[j]))
+                if hole.is_valid and outer.contains(hole) and not any(q.intersects(hole) for _, q in inner):
+                    inner.append((j, hole))
+        if inner:
+            group = [i] + [j for j, _ in inner]
+            index = np.concatenate([np.asarray(loops[k])[::-1] for k in group])
+            tris = np.asarray(mf.triangulate([flat(loops[k]) for k in group]), dtype=np.int64)
+            if len(tris):
+                bands.append(index[tris])
+                used.update(group)
+    return [loop for k, loop in enumerate(loops) if k not in used], bands
 
 
 def _fill_holes(V, F, FT, max_rim=2000):
     directed = np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]])
     _, inv, cnt = np.unique(np.sort(directed, axis=1), axis=0, return_inverse=True, return_counts=True)
-    rim = directed[cnt[inv.reshape(-1)] == 1]
+    boundary = np.flatnonzero(cnt[inv.reshape(-1)] == 1)
+    rim = directed[boundary]
     if not len(rim):
         return V, F, FT, 0
-    nxt = {int(a): int(b) for a, b in rim}
-    seen, loops = set(), []
-    for start in list(nxt):
-        loop, v = [], start
-        while v not in seen and v in nxt:
-            seen.add(v)
-            loop.append(v)
-            v = nxt[v]
-        if v == start and 3 <= len(loop) <= max_rim:
-            loops.append(loop)
+    adj = {}
+    for a, b in rim:
+        adj.setdefault(int(a), []).append(int(b))
+    used_edges, loops = set(), []
+    for a0, outs in adj.items():
+        for b0 in outs:
+            if (a0, b0) in used_edges:
+                continue
+            loop, prev, cur = [a0], a0, b0
+            used_edges.add((a0, b0))
+            while cur != a0 and len(loop) <= max_rim:
+                loop.append(cur)
+                nxt_opts = [w for w in adj.get(cur, ()) if (cur, w) not in used_edges]
+                if not nxt_opts:
+                    break
+                # At pinched/bow-tie vertices pick the tightest turn back toward start.
+                w = nxt_opts[0] if len(nxt_opts) == 1 else (a0 if a0 in nxt_opts else nxt_opts[0])
+                used_edges.add((cur, w))
+                prev, cur = cur, w
+            if cur == a0 and 3 <= len(loop) <= max_rim:
+                loops.append(loop)
     corner = {}
     if FT is not None:
         for k in range(3):
@@ -158,6 +276,13 @@ def _fill_holes(V, F, FT, max_rim=2000):
                 corner.setdefault(int(vi), int(ti))
     Vs, Fs, FTs = [V], [F], [FT]
     n = len(V)
+    opposite = F[boundary % len(F), (boundary // len(F) + 2) % 3]
+    adjacent = {(int(a), int(b)): int(c) for (a, b), c in zip(rim, opposite)}
+    loops, bands = _ring_floors(V, loops, adjacent)
+    for tris in bands:
+        Fs.append(tris)
+        if FT is not None:
+            FTs.append(np.array([[corner[int(v)] for v in t] for t in tris]))
     for loop in loops:
         Vs.append(V[loop].mean(axis=0)[None])
         tris = np.array([[loop[(i + 1) % len(loop)], loop[i], n] for i in range(len(loop))])
@@ -165,12 +290,13 @@ def _fill_holes(V, F, FT, max_rim=2000):
         if FT is not None:
             FTs.append(np.array([[corner[int(a)], corner[int(b)], corner[int(a)]] for a, b, _ in tris]))
         n += 1
-    return np.concatenate(Vs), np.concatenate(Fs), None if FT is None else np.concatenate(FTs), len(loops)
+    return np.concatenate(Vs), np.concatenate(Fs), None if FT is None else np.concatenate(FTs), len(loops) + len(bands)
 
 
 def _subdivide(V, F, UV, FT):
     """1-to-4 split. New edge points sit on the curved surface the vertex normals describe (Phong tessellation), so
-    original vertices never move and the body is not shrunk; UVs split per corner, so seams stay seams."""
+    original vertices never move and the body is not shrunk; UVs split per corner, so seams stay seams. An edge that
+    ends on a sharp crease is split straight: curving it would raise a ridge along every corner of a box."""
     N = _vertex_normals(V, F)
     nv, nf = len(V), len(F)
     uniq, inv = np.unique(np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1), axis=0,
@@ -179,7 +305,17 @@ def _subdivide(V, F, UV, FT):
     a, b = uniq[:, 0], uniq[:, 1]
     mid = 0.5 * (V[a] + V[b])
     proj = lambda q, p, n: q - np.einsum("ij,ij->i", q - p, n)[:, None] * n  # noqa: E731
-    mid = 0.25 * mid + 0.75 * 0.5 * (proj(mid, V[a], N[a]) + proj(mid, V[b], N[b]))
+    phong = 0.25 * mid + 0.75 * 0.5 * (proj(mid, V[a], N[a]) + proj(mid, V[b], N[b]))
+    fn = _face_normals(V, F)
+    # Each edge's two faces: a first and a last one that use it.
+    owner = np.tile(np.arange(nf), 3)
+    one, two = np.zeros(len(uniq), np.int64), np.zeros(len(uniq), np.int64)
+    one[inv], two[inv[::-1]] = owner, owner[::-1]
+    sharp = np.einsum("ij,ij->i", fn[one], fn[two]) < CREASE
+    crease = np.zeros(nv, dtype=bool)
+    crease[a[sharp]] = crease[b[sharp]] = True
+    smooth = (np.einsum("ij,ij->i", N[a], N[b]) >= 0.7) & ~crease[a] & ~crease[b]
+    mid = np.where(smooth[:, None], phong, mid)
     m01, m12, m20 = nv + inv[:nf], nv + inv[nf:2 * nf], nv + inv[2 * nf:]
     F2 = np.concatenate([np.c_[F[:, 0], m01, m20], np.c_[m01, F[:, 1], m12], np.c_[m20, m12, F[:, 2]],
                          np.c_[m01, m12, m20]])
@@ -414,10 +550,10 @@ class ScanTouchup:
         self.changes, self.stats = [], {"input_triangles": int(len(F))}
         if clean:
             V, F, FT, pieces = _drop_floaters(V, F, FT)
-            V, spikes = _remove_spikes(V, F)
+            V, spikes, pulled = _remove_spikes(V, F)
             V, F, FT, holes = _fill_holes(V, F, FT)
             self.stats.update(loose_pieces_removed=pieces, spike_points_moved=spikes, holes_closed=holes)
-            for n, text in ((pieces, "loose piece(s) removed"), (spikes, "spike point(s) pulled back into the surface"),
+            for n, text in ((pieces, "loose piece(s) removed"), (spikes, f"spike point(s) pulled back into the surface, by up to {pulled:.2f} mm"),
                             (holes, "hole(s) closed")):
                 if n:
                     self.changes.append(("changed", f"{n} {text}"))
@@ -558,9 +694,11 @@ class ScanTouchup:
             basis = np.c_[np.ones(len(V)), u, v] if shape == "plane" else np.c_[np.ones(len(V)), u, v, u * u, u * v, v * v]
             target = basis @ np.linalg.lstsq(basis[mask], w[mask], rcond=None)[0]
             weight = np.where(mask, np.clip(_distance(A, V, ~mask, feather) / max(feather, 1e-6), 0, 1), 0)
-            V = V + np.clip((target - w) * weight, -cap, cap)[:, None] * n
+            step = np.clip((target - w) * weight, -cap, cap)
+            V = V + step[:, None] * n
+            rms = lambda q: float(np.sqrt(np.mean(q[mask] ** 2)))  # noqa: E731
             self.changes.append(("changed", f"{name}: made {'flat' if shape == 'plane' else 'smooth'} "
-                                            f"({float(np.sqrt(np.mean((target - w)[mask] ** 2))):.2f} mm rms of scan wobble removed)"))
+                                            f"(from {rms(target - w):.2f} to {rms(target - w - step):.2f} mm rms off true, moved at most {float(np.abs(step).max()):.2f} mm)"))
         vn = _vertex_normals(V, F)
         body = mf.Manifold(mf.Mesh(vert_properties=np.ascontiguousarray(V, np.float32),
                                    tri_verts=np.ascontiguousarray(F, np.uint32)))

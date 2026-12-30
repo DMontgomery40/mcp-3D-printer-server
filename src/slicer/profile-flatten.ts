@@ -24,12 +24,15 @@
  * fail loud rather than producing dangerous gcode for hardware we don't own.
  */
 
+import { chooseClearPrimeTowerPosition, isTowerPositionReachable, type PlateRect } from "./prime-tower-placement.js";
 import { FilamentSlotsError } from "../refusal.js";
 import fs from "node:fs/promises";
 import { existsSync, realpathSync } from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { profileJsonFiles } from "./profile-files.js";
+import { profileJsonFiles } from './profile-files.js';
+import { filamentDiameter, is285Filament, readFilamentNozzles, studioFlow, type FilamentNozzle, type StudioFlow } from "../h3c-nozzles.js";
+import { normalizeMaterial } from "../safety/limits.js";
 
 export type ProfileKind = "machine" | "process" | "filament";
 
@@ -66,14 +69,14 @@ export interface FlattenOptions {
   /** Vendor subdir under profilesRoot. Currently only "BBL" supported. */
   vendor?: string;
   /**
-   * Override for installed nozzle flow type. The printer reports this on
-   * boot from its physical nozzle scan; both nozzles always match (you
-   * can't mix Standard + High Flow, just like you can't mix 0.2 + 0.4).
+   * Primary extruder flow. H3C's interchangeable hotends are independent
+   * of this setting and have their own per-filament map.
    * If omitted we use `default_nozzle_volume_type` from the profile tree
    * (= "Standard" on stock BBL machines). Pass "High Flow" when HF
    * nozzles are installed.
    */
-  nozzleVolumeType?: "Standard" | "High Flow";
+  nozzleVolumeType?: StudioFlow;
+  filamentNozzles?: FilamentNozzle[];
   /** BambuStudio display name, e.g. "Textured PEI Plate" or "Cool Plate". */
   bedType?: string;
   /** Actual input configs, including user overrides on top of BBL parents. */
@@ -90,6 +93,8 @@ export interface FlattenOptions {
   filamentColours?: (string | undefined)[];
   /** Saved per-plate positions, used only when the process sets no position. */
   projectTowerPosition?: { wipe_tower_x?: unknown; wipe_tower_y?: unknown };
+  /** Transformed XY object bounding boxes, for collision-free prime tower placement: one plate's, or a function giving every plate's. A plate's place in the build grid depends on the bed. */
+  plateFootprints?: PlateRect[] | ((printableArea: unknown) => Promise<PlateRect[][]>);
 }
 
 interface IndexedProfile {
@@ -171,15 +176,7 @@ async function buildNameIndex(
     ...kinds.map(sub => path.join(profilesRoot, vendor, sub)),
     ...userProfileRoots.flatMap(root => kinds.filter(sub => sub !== "machine").map(sub => path.join(root, sub))),
   ];
-  const filePaths: string[] = [];
-  for (const dir of directories) {
-    try {
-      filePaths.push(...profileJsonFiles(dir));
-    } catch {
-      // Vendor or subdir missing -- skip silently; flatten will fail later
-      // with a precise "name not found" error.
-    }
-  }
+  const filePaths = directories.flatMap(dir => profileJsonFiles(dir));
   const CHUNK_SIZE = 64;
   for (let start = 0; start < filePaths.length; start += CHUNK_SIZE) {
     const batch = filePaths.slice(start, start + CHUNK_SIZE);
@@ -189,11 +186,15 @@ async function buildNameIndex(
       const result = results[i];
       if (result.status === "unreadable") continue;
       if (result.status === "malformed") {
+        // Malformed profile -- skip, don't poison the index. A reference to
+        // it still fails, and the error names the skipped file.
         index.malformed!.push(filePath);
         continue;
       }
       const name = result.data["name"];
       if (typeof name !== "string" || name.length === 0) continue;
+      // First-write wins. BBL doesn't have name collisions in practice;
+      // log if it ever does so we notice.
       if (!index.has(name)) {
         index.set(name, { filePath, data: result.data });
       }
@@ -282,7 +283,7 @@ export async function resolveBblMachineProfile(
 ): Promise<Record<string, unknown>> {
   const machineOnly = await buildNameIndex(profilesRoot, 'BBL', [], ['machine']);
   if (machineOnly.has(machineLeaf)) {
-    try { return flattenByName(machineLeaf, machineOnly); } catch { /* fall through */ }
+    try { return flattenByName(machineLeaf, machineOnly); } catch { /* fall through to full index if cross-kind reference */ }
   }
   return flattenByName(machineLeaf, await buildNameIndex(profilesRoot, 'BBL'));
 }
@@ -298,7 +299,7 @@ export async function resolveBblFilamentProfile(
   const filamentOnly = await buildNameIndex(profilesRoot, 'BBL', [], ['filament']);
   const fastEntry = filamentOnly.get(filamentName);
   if (fastEntry && fastEntry.data["type"] === "filament") {
-    try { return flattenByName(filamentName, filamentOnly); } catch { /* fall through */ }
+    try { return flattenByName(filamentName, filamentOnly); } catch { /* fall through to full index */ }
   }
   const index = await buildNameIndex(profilesRoot, 'BBL');
   const entry = index.get(filamentName);
@@ -380,7 +381,7 @@ function applyIncludes(
  */
 function deriveNozzleVolumeType(
   flat: Record<string, unknown>,
-  override?: "Standard" | "High Flow"
+  override?: StudioFlow
 ): void {
   if (override) {
     const count = inferExtruderCount(flat);
@@ -395,6 +396,14 @@ function deriveNozzleVolumeType(
 
   const def = flat["default_nozzle_volume_type"];
   if (Array.isArray(def) && def.every((v) => typeof v === "string")) {
+    // Studio's H3C default lists nine dock capabilities (including a TPU285
+    // dock) for one extruder. Select Standard only for this stock rack;
+    // explicit project flow settings still go through the check above.
+    if (flat.printer_model === "Bambu Lab H3C" && inferExtruderCount(flat) === 1 &&
+        def.length === 9 && def.every((v, i) => v === (i === 7 ? "TPU285" : "Standard"))) {
+      flat.nozzle_volume_type = ["Standard"];
+      return;
+    }
     enforceMatchingNozzles(def);
     flat["nozzle_volume_type"] = [...def];
     return;
@@ -405,10 +414,8 @@ function deriveNozzleVolumeType(
 }
 
 /**
- * Hardware invariant: all nozzles on a Bambu printer have identical flow
- * type (and diameter). If a profile somehow declares mixed types it's
- * either bad input or a future mistake -- fail loud so we don't ship
- * gcode that could damage the printer.
+ * Keep the uniform extruder path separate from H3C rack assignments.
+ * A rack has a single entry here, even for mixed flows.
  */
 function enforceMatchingNozzles(arr: unknown[]): void {
   if (arr.length <= 1) return;
@@ -416,12 +423,70 @@ function enforceMatchingNozzles(arr: unknown[]): void {
   for (let i = 1; i < arr.length; i++) {
     if (arr[i] !== first) {
       throw new Error(
-        `nozzle_volume_type entries must all match (Bambu hardware invariant). ` +
-          `Got: ${JSON.stringify(arr)}. ` +
-          `Both nozzles on H2-series printers always have identical flow type.`
+        `nozzle_volume_type entries must all match (uniform extruder hardware invariant). Got: ${JSON.stringify(arr)}. Use filament_nozzles for H3C dock assignments.`
       );
     }
   }
+}
+
+/**
+ * BambuStudio picks each per-variant machine, process, and filament value
+ * (e.g. filament_max_volumetric_speed) by "<extruder_type> <nozzle_volume_type>"
+ * among the variants each extruder declares in extruder_variant_list. A flow
+ * type the preset doesn't declare has no values to pick, so refuse it instead
+ * of labelling a job for a nozzle it wasn't sliced for.
+ */
+function assertNozzleVariantDeclared(
+  flat: Record<string, unknown>,
+  volumeType: string,
+  machineLeaf: string
+): void {
+  const strings = (key: string): string[] =>
+    Array.isArray(flat[key]) ? (flat[key] as unknown[]).map(String) : [];
+  const extruderTypes = strings("extruder_type");
+  const declaredLists = strings("extruder_variant_list");
+  const count = (flat["nozzle_volume_type"] as unknown[]).length;
+  for (let i = 0; i < count; i++) {
+    const extruderType = extruderTypes[i] ?? extruderTypes[0];
+    const declared = (declaredLists[i] ?? declaredLists[0] ?? "").split(",").map((v) => v.trim()).filter(Boolean);
+    const matches = (variant: string) =>
+      extruderType ? variant === `${extruderType} ${volumeType}` : variant.endsWith(` ${volumeType}`);
+    // Presets without variant declarations only have Standard values.
+    if (declared.length === 0 ? volumeType === "Standard" : declared.some(matches)) continue;
+    throw new Error(
+      `Slicing for a ${volumeType} nozzle is refused: "${machineLeaf}" declares no ${volumeType} variant ` +
+        `for extruder ${i + 1} (declared: ${declared.join(", ") || "none"}).`
+    );
+  }
+}
+
+/**
+ * The H3C has a separate hotend for 2.85 mm TPU. TPU thicker than 2.5 mm prints only
+ * there, and no other filament does (Bambu Studio v02.09.02.65: PrintConfig.cpp:1569, FilamentGroup.cpp:43). Its CLI
+ * can't be left to refuse a mismatch: it slices 2.85 mm TPU for a Standard hotend and exits 0.
+ */
+export function assertH3cFilamentPath(filamentFlats: Record<string, unknown>[], flows: string[]): void {
+  filamentFlats.forEach((filament, i) => {
+    const { filament_diameter: raw, filament_extruder_variant: variants, filament_type: material } = filament;
+    const entries = Array.isArray(raw) ? raw : [raw];
+    const diameter = filamentDiameter(entries[0]);
+    if (raw !== undefined && (diameter === undefined || entries.some(value => filamentDiameter(value) !== diameter)))
+      throw new Error(`H3C filament ${i + 1} has a missing or inconsistent filament diameter.`);
+    const needs285 = diameter !== undefined && is285Filament(diameter);
+    const declares285 = (Array.isArray(variants) ? variants : [variants]).some(v => /\bTPU285$/i.test(String(v).trim()));
+    if (declares285 && !needs285)
+      throw new Error(`H3C filament ${i + 1} declares TPU285 but lacks a matching 2.85 mm filament diameter.`);
+    if (needs285 && flows[i] === "TPU285") {
+      const types = Array.isArray(material) ? material : [material];
+      if (!types.length || types.some(value => normalizeMaterial(value) !== "TPU"))
+        throw new Error(`H3C filament ${i + 1} must declare TPU for the TPU285 hotend.`);
+      return;
+    }
+    if (!needs285 && flows[i] !== "TPU285") return;
+    throw new Error(needs285
+      ? `Filament ${i + 1} is 2.85 mm TPU, which prints only from the H3C's TPU285 hotend. Give it a filament_nozzles entry with flow "tpu285" and the 0.4, 0.6 or 0.8 mm diameter of its profile.`
+      : `Filament ${i + 1} is 1.75 mm filament, which can't print from the H3C's TPU285 hotend. Give it a standard or high_flow entry in filament_nozzles.`);
+  });
 }
 
 /** Best-effort extruder count for fallback nozzle_volume_type sizing. */
@@ -479,10 +544,10 @@ function parseArea(area: string): Rect {
  * printable area". When the process sets no position and the default does
  * not fit, move the tower inside the area all nozzles share.
  */
-function placePrimeTowerForAllNozzles(
+function towerForAllNozzles(
   machineFlat: Record<string, unknown>,
   processFlat: Record<string, unknown>
-): void {
+): { x: number; y: number } | undefined {
   if (processFlat["wipe_tower_x"] !== undefined || processFlat["wipe_tower_y"] !== undefined) return;
   if (["0", "false"].includes(String(processFlat["enable_prime_tower"]).toLowerCase())) return;
   const areas = machineFlat["extruder_printable_area"];
@@ -506,8 +571,7 @@ function placePrimeTowerForAllNozzles(
   const x = clamp(DEFAULT_WIPE_TOWER_X, shared.minX, shared.maxX - size);
   const y = clamp(DEFAULT_WIPE_TOWER_Y, shared.minY, shared.maxY - size);
   if (x === DEFAULT_WIPE_TOWER_X && y === DEFAULT_WIPE_TOWER_Y) return;
-  processFlat["wipe_tower_x"] = [String(x)];
-  processFlat["wipe_tower_y"] = [String(y)];
+  return { x, y };
 }
 
 function inferExtruderCount(flat: Record<string, unknown>): number {
@@ -814,8 +878,37 @@ export async function flattenForCli(opts: FlattenOptions): Promise<FlattenedProf
     return source ? flattenData(source, index) : flattenByName(n, index);
   });
 
+  // Do this before ensureMachineInCompatList. A compatibility entry added
+  // for the primary machine by the CLI adapter is not preset evidence.
+  if (opts.filamentNozzles) {
+    const nozzles = readFilamentNozzles(opts.filamentNozzles);
+    if (machineFlat.printer_model !== "Bambu Lab H3C" || opts.sourceProfiles?.machine ||
+        nozzles.length !== filamentFlats.length || String(machineFlat.extruder_max_nozzle_count) !== "9")
+      throw new Error("H3C requires its bundled machine and one nozzle choice per declared filament slot.");
+    assertH3cFilamentPath(filamentFlats, nozzles.map(studioFlow));
+    const sizes = new Set(nozzles.map(n => n.diameter));
+    if (sizes.size === 1 && Number(machineFlat.nozzle_diameter) !== nozzles[0].diameter)
+      throw new Error("For a single H3C diameter, select the matching nozzle_diameter machine preset.");
+    for (const [i, nozzle] of nozzles.entries()) {
+      const preset = `Bambu Lab H3C ${nozzle.diameter} nozzle`;
+      const tool = flattenByName(preset, machineIndex);
+      const filament = filamentFlats[i];
+      const variant = 'Direct Drive ' + studioFlow(nozzle);
+      if (tool.printer_model !== "Bambu Lab H3C" || String(tool.nozzle_diameter) !== String(nozzle.diameter) ||
+          !Array.isArray(tool.printer_extruder_variant) || !tool.printer_extruder_variant.includes(variant))
+        throw new Error(`H3C machine preset "${preset}" lacks the requested ${variant} nozzle.`);
+      if (!Array.isArray(filament.compatible_printers) || !filament.compatible_printers.includes(preset) ||
+          !Array.isArray(filament.filament_extruder_variant) || !filament.filament_extruder_variant.includes(variant))
+        throw new Error(`Filament ${i+1} needs an H3C profile compatible with ${nozzle.diameter} mm ${studioFlow(nozzle)}.`);
+    }
+  }
+
   // CLI-specific post-processing on machine profile only.
   deriveNozzleVolumeType(machineFlat, opts.nozzleVolumeType);
+  // Without a choice per filament, every filament prints from the primary flow.
+  if (!opts.filamentNozzles && machineFlat.printer_model === "Bambu Lab H3C")
+    assertH3cFilamentPath(filamentFlats, filamentFlats.map(() => String((machineFlat.nozzle_volume_type as unknown[])[0])));
+  if (opts.nozzleVolumeType) assertNozzleVariantDeclared(machineFlat, opts.nozzleVolumeType, opts.machineLeaf);
   applyMachineModelBedMetadata(machineFlat, machineIndex);
   // A standalone custom machine can accompany process/filament profiles that
   // need BBL resolution; do not impose bundled model config on that machine.
@@ -845,7 +938,52 @@ export async function flattenForCli(opts: FlattenOptions): Promise<FlattenedProf
   if (processFlat["wipe_tower_x"] === undefined && processFlat["wipe_tower_y"] === undefined) {
     Object.assign(processFlat, opts.projectTowerPosition);
   }
-  placePrimeTowerForAllNozzles(machineFlat, processFlat);
+  const byPlate = typeof opts.plateFootprints === "function" && filamentFlats.length >= 2
+    ? await opts.plateFootprints(machineFlat["printable_area"]) : Array.isArray(opts.plateFootprints) ? [opts.plateFootprints] : [];
+  // Validate saved per-plate tower coordinates against the target bed and shared nozzle reach.
+  // Keep valid authored coordinates, and recompute missing or unreachable positions (for example
+  // an X1C (15, 220) saved entry sliced on an H2D or A1 mini, or a second plate missing an entry).
+  const parseTowerAxis = (raw: unknown): number[] => {
+    if (Array.isArray(raw)) return raw.map(v => Number(v));
+    if (typeof raw === "number" || (typeof raw === "string" && raw.trim() !== "")) return [Number(raw)];
+    return [];
+  };
+  const savedX = parseTowerAxis(processFlat["wipe_tower_x"]);
+  const savedY = parseTowerAxis(processFlat["wipe_tower_y"]);
+  const hasSavedTower = processFlat["wipe_tower_x"] !== undefined || processFlat["wipe_tower_y"] !== undefined;
+  const plateCount = Math.max(byPlate.length, savedX.length, savedY.length, 1);
+  const withoutTower: Record<string, unknown> = { ...processFlat };
+  delete withoutTower["wipe_tower_x"];
+  delete withoutTower["wipe_tower_y"];
+  const towers: Array<{ x: number; y: number } | undefined> = [];
+  let changedTower = false;
+  for (let i = 0; i < plateCount; i++) {
+    const sx = savedX[i], sy = savedY[i];
+    const footprints = byPlate[i] ?? [];
+    if (sx !== undefined && sy !== undefined && isTowerPositionReachable(machineFlat, processFlat, sx, sy, footprints)) {
+      towers.push({ x: sx, y: sy });
+      continue;
+    }
+    const computed =
+      chooseClearPrimeTowerPosition(machineFlat, withoutTower, footprints, filamentFlats.length) ??
+      towerForAllNozzles(machineFlat, withoutTower) ??
+      // When replacing a colliding or invalid saved tower and Studio's default is clear,
+      // emit the default explicitly so Bambu Studio cannot retain the project's colliding coordinates.
+      (hasSavedTower && isTowerPositionReachable(machineFlat, withoutTower, DEFAULT_WIPE_TOWER_X, DEFAULT_WIPE_TOWER_Y, footprints)
+        ? { x: DEFAULT_WIPE_TOWER_X, y: DEFAULT_WIPE_TOWER_Y }
+        : undefined);
+    if (computed || (hasSavedTower && (sx !== undefined || sy !== undefined))) changedTower = true;
+    towers.push(computed);
+  }
+  if (changedTower || (!hasSavedTower && towers.some(Boolean))) {
+    if (towers.some(Boolean)) {
+      processFlat["wipe_tower_x"] = towers.map(tower => String(tower?.x ?? DEFAULT_WIPE_TOWER_X));
+      processFlat["wipe_tower_y"] = towers.map(tower => String(tower?.y ?? DEFAULT_WIPE_TOWER_Y));
+    } else {
+      delete processFlat["wipe_tower_x"];
+      delete processFlat["wipe_tower_y"];
+    }
+  }
 
   // Mirror the GUI's auto-extend behavior: when the caller explicitly
   // chose a process or filament that wasn't pre-declared compatible with
@@ -853,7 +991,7 @@ export async function flattenForCli(opts: FlattenOptions): Promise<FlattenedProf
   // add the machine name to the process/filament compat list. The GUI
   // does this implicitly when saving a project.
   ensureMachineInCompatList(processFlat, opts.machineLeaf);
-  filamentFlats.forEach((f) => ensureMachineInCompatList(f, opts.machineLeaf));
+  if (!opts.filamentNozzles) filamentFlats.forEach((f) => ensureMachineInCompatList(f, opts.machineLeaf));
 
   // Hash the resolved content so concurrent jobs using the same preset with
   // different overrides never overwrite each other's input files.
@@ -893,11 +1031,11 @@ async function writeTemp(
   const safe = leafName.replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 64);
   const filename = `flat-${kind}-${safe}-${hash}.json`;
   const out = path.join(tempDir, filename);
-  // Concurrent slices flatten identical content to the same name; stage a
-  // private file and rename so no reader ever sees a partial profile.
-  const staging = `${out}.${process.pid}.${crypto.randomUUID()}.tmp`;
-  await fs.writeFile(staging, serialized, "utf8");
-  await fs.rename(staging, out);
+  // A slice running now may be reading this very file (it is named by its content): write it whole elsewhere and
+  // rename it into place, so a reader never sees it truncated or half-written.
+  const partial = `${out}.${crypto.randomUUID()}.partial`;
+  await fs.writeFile(partial, serialized, "utf8");
+  await fs.rename(partial, out);
   return out;
 }
 
@@ -913,7 +1051,7 @@ async function writeTemp(
  */
 export function detectProfilesRoot(slicerPath?: string, slicerType = 'bambustudio'): string {
   if (process.env["BAMBU_PROFILES_ROOT"]) {
-    return process.env["BAMBU_PROFILES_ROOT"];
+    return path.resolve(process.env["BAMBU_PROFILES_ROOT"]);
   }
 
   if (slicerPath) {
@@ -940,7 +1078,7 @@ export function detectProfilesRoot(slicerPath?: string, slicerType = 'bambustudi
             path.resolve(bin, '..', 'share', name, 'resources', 'profiles'),
           ]),
         ];
-    const found = candidates.find(root => existsSync(path.join(root, 'BBL', 'machine')));
+    const found = candidates.find(root => (existsSync(path.join(root, 'BBL', 'machine')) || existsSync(path.join(root, 'BBL.opc'))));
     // Do not select another installation if this executable has no profile tree.
     // flattenForCli reports the missing tree and asks for BAMBU_PROFILES_ROOT.
     return found ?? candidates[0];

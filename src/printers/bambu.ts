@@ -2,7 +2,7 @@ import { assertNotStatusOnly, assertSupportedTarget, reportDisplayModel } from "
 import { decodeToolRack } from "./tool-rack.js";
 import { activeNozzleTemperature, nozzleTemperatures, packedTemperature } from "./extruders.js";
 import { BambuConnections, CONNECT_TIMEOUT_MS, getPrinterKey, isStatusUpdate, requestStatusUpdate, subscribePrinterReports } from "./bambu-connections.js";
-import { directPrintOptionReport, resolveStudioPrintOptions, usedNozzleCount, type CallerPrintOptions } from "../studio-print-options.js";
+import { directPrintOptionReport, resolveStudioPrintOptions, type CallerPrintOptions } from "../studio-print-options.js";
 import {flightKey,type PrintGeometry} from "../counterpart/flight-record.js";
 import {geometryFromGcode,geometryFromFile} from "../counterpart/print-geometry.js";
 import { PrinterRefusal, markPrintCommandSent } from "../refusal.js";
@@ -19,15 +19,20 @@ import { BambuClient } from "bambu-node";
 import { MAX_PRINT_FILE_BYTES, inspectSafe3mfFile, type Safe3mfInspector } from "../safety/archive.js";
 import { inspectPrintFile, type PrintFileInspection } from "../safety/print-file.js";
 import { isDualNozzleModel, normalizeModel, validateTemperature } from "../safety/limits.js";
-import { bridgeAmsMappingValue, bridgeAmsMapping2Entry, describeAmsTrayRange, externalTrayForNozzle, studioAmsMapping } from "../ams-mapping.js";
+import { bridgeAmsMappingValue, bridgeAmsMapping2Entry, describeAmsTrayRange, externalTrayForNozzle, h3cUseAms, studioAmsMapping } from "../ams-mapping.js";
+import { AMS_3H, h3cManualFeedNote, h3cRackSlot, h3cTrayLabel, isH3cExternal, isH3cFeed } from "../ams-rack.js";
+import { checkRackSlot, h3cFeeds } from "../safety/h3c.js";
+import type { ExpectedSpool } from "../safety/expected-spools.js";
 import {
   assertSameTerminalJob,
+  internalPrintingSupported,
   isCancelledJob,
   isFinishedIdleJob,
   manualHeatingRequirements,
   mqttSignatureRequired,
   publishBambuCommand,
   readFreshPrinterStatus,
+  reportedExternalStorageState,
   MODEL_IDS,
   SERIAL_MODELS,
   validatePrinterState,
@@ -51,7 +56,7 @@ import { jobIdentity, newJobResets } from "./report-merge.js";
 function storesAtFtpRoot(model: unknown, serial: string): boolean {
   const normalized = normalizeModel(String(model ?? ""));
   return normalized !== "x2d" && !serial.startsWith("20P") &&
-    (["h2s", "h2d", "h2c", "h2dpro"].includes(normalized ?? "") || ["093", "094", "31B", "239"].some(prefix => serial.startsWith(prefix)));
+    (["h2s", "h2d", "h2c", "h2dpro", "h3c"].includes(normalized ?? "") || ["093", "094", "31B", "239", "32X"].some(prefix => serial.startsWith(prefix)));
 }
 
 /** A1 and A1 mini store print_3mf projects at the SD root (by model or 039/030 serial prefix). */
@@ -97,8 +102,53 @@ export interface BambuPrintOptionsInternal extends CallerPrintOptions {
   amsMapping?: number[];
   /** One absolute tray per used filament in plate order; expanded to the project-level mapping. */
   amsSlots?: number[];
+  /** Selected spools to verify against the fresh preflight report (and mid-upload). */
+  expectedSpools?: ExpectedSpool[];
   md5?: string;
   expectedPeaks?: ExpectedPeakTemperatures;
+}
+
+// H3C exposes its USB drive through FTPS. Studio's internal storage path is a
+// different protocol (PrintJob.cpp, v02.09.02.65). Decide before any upload.
+function h3cPrintStorage(raw: Record<string, any>): "usb" | "internal" | "unreported" {
+  if (mqttSignatureRequired(raw) === true)
+    throw new PrinterRefusal("printer-not-ready", "H3C authorization control is active. Direct LAN printing requires LAN Only and Developer Mode. No print was sent.");
+  const storage = reportedExternalStorageState(raw);
+  if (storage === undefined) {
+    // Retain FTPS for older reports without storage fields. Never infer eMMC
+    // support or a ready drive if the storage report disappears mid-flight.
+    if (!("sdcard" in raw || "home_flag" in raw || "aux" in raw)) return "unreported";
+    throw new PrinterRefusal("printer-not-ready", "Could not read the H3C USB storage state.");
+  }
+  if (storage === "normal") return "usb";
+  if (storage !== "none")
+    throw new PrinterRefusal("printer-not-ready", "H3C USB storage is read-only or abnormal. Check the drive before printing.");
+  if (!internalPrintingSupported(raw))
+    throw new PrinterRefusal("printer-not-ready", "H3C reports no ready USB drive and internal printing could not be verified.");
+  return "internal";
+}
+
+// The plate can deliberately use a substitute for its project filament. Bind the
+// actual selected trays by value before any confirmation or upload can yield.
+export function rackSpools(raw: Record<string, any>, job: PrinterStateRequirements) {
+  const spools = new Map<number, { filamentId: string; rgb?: string }>();
+  for (const [index, { tray }] of h3cFeeds(raw, job)) {
+    const rgb = typeof tray.tray_color === "string"
+      ? /^#?([0-9a-f]{6})(?:[0-9a-f]{2})?$/i.exec(tray.tray_color.trim())?.[1].toUpperCase()
+      : undefined;
+    spools.set(index, { filamentId: tray.tray_info_idx, rgb });
+  }
+  return spools;
+}
+
+export function checkRackSpools(fresh: ReturnType<typeof rackSpools>, expected: ReturnType<typeof rackSpools>) {
+  for (const [index, spool] of expected) {
+    const actual = fresh.get(index);
+    if (!actual || actual.filamentId !== spool.filamentId || (spool.rgb !== undefined && actual.rgb !== spool.rgb)) {
+      throw new Error(`The ${h3cTrayLabel(index)} spool changed or could not be verified. Check the loaded spools and choose again.`);
+    }
+  }
+  if (fresh.size !== expected.size) throw new Error("The mapped H3C spools changed. Check the loaded spools and choose again.");
 }
 
 export function resolveTimelapse(arg: unknown, env: NodeJS.ProcessEnv = process.env): boolean {
@@ -748,7 +798,7 @@ export class BambuImplementation extends PrinterImplementation {
       const data: Record<string, any> = printer.data;
       const nozzles = nozzleTemperatures(data);
       // The rack is display data. It cannot validate a printable model or a feed.
-      const model = reportDisplayModel(data, serial, MODEL_IDS);
+      const model = reportDisplayModel(data, serial, MODEL_IDS, SERIAL_MODELS);
       const toolRack = model === "H3C" ? decodeToolRack(data, "h3c") : model === "P3C" ? decodeToolRack(data, "p3c") : undefined;
       const chamber = packedTemperature(data.device?.ctc?.info?.temp);
       const signatureRequired = mqttSignatureRequired(data);
@@ -829,7 +879,7 @@ export class BambuImplementation extends PrinterImplementation {
       throw new Error(inspection.manufacturing_report.summary || "Refused to print: sliced file contains an isolated floating extrusion.");
     }
     assertExpectedPeaks(options.expectedPeaks, { nozzle: inspection.maxNozzleTemperature, bed: inspection.maxBedTemperature });
-    const studio = resolveStudioPrintOptions(model, options, { usedNozzles: usedNozzleCount(inspection) });
+    const studio = resolveStudioPrintOptions(model, options, { plate: inspection });
     const { archive: snapshotArchive } = await inspectSafe3mfFile(options.filePath);
     const projectMetadata = await this.resolveProjectFileMetadata(options.filePath, options.plateIndex, inspection.plateInternalPath, snapshotArchive);
     const md5 = projectMetadata.md5;
@@ -839,16 +889,37 @@ export class BambuImplementation extends PrinterImplementation {
 
     const { baseMapping, amsMapping, useAMS } = this.checkedAmsMapping(model, options, inspection, projectMetadata);
     const checkedMapping = baseMapping;
+    const rack = model === "h3c";
 
-    const requirements: PrinterStateRequirements = { ...inspection, amsMapping: checkedMapping, useAMS };
+    const requirements: PrinterStateRequirements = {
+      ...inspection,
+      ...(options.expectedSpools ? { expectedSpools: options.expectedSpools } : {}),
+      amsMapping: checkedMapping,
+      useAMS: rack ? true : useAMS,
+    };
     const resumeFile = await checkedFile(inspection, options.filePath, snapshotArchive);
     options.signal?.throwIfAborted();
     const initialStatus = await this.getSafetyStatus(host, serial, token);
     validatePrinterState(initialStatus, requirements);
+    const initialRackSpools = rack ? rackSpools(initialStatus.raw, requirements) : undefined;
+    const storage = rack ? h3cPrintStorage(initialStatus.raw) : undefined;
+    if (storage === "internal") {
+      throw new PrinterRefusal(
+        "printer-upload-failed",
+        "This H3C has no USB drive. Internal-storage printing requires Bambu Studio's native plug-in helper, which is not available on this server. Insert a USB drive or use bambu-printer-mcp / bambu_network.",
+      );
+    }
+    const checkStorage = (raw: Record<string, any>) => {
+      if (storage && h3cPrintStorage(raw) !== storage) {
+        throw new PrinterRefusal("printer-not-ready", "H3C storage changed during preflight. Check the printer and start again.");
+      }
+    };
     // Recheck before the upload: the printer may have changed meanwhile.
     const recheckedStatus = await this.getSafetyStatus(host, serial, token);
     validatePrinterState(recheckedStatus, requirements);
     assertSameTerminalJob(initialStatus, recheckedStatus, model);
+    checkStorage(recheckedStatus.raw);
+    if (initialRackSpools) checkRackSpools(rackSpools(recheckedStatus.raw, requirements), initialRackSpools);
     assertActive();
     options.signal?.throwIfAborted();
 
@@ -869,6 +940,9 @@ export class BambuImplementation extends PrinterImplementation {
     const dispatchStatus = await this.getSafetyStatus(host, serial, token);
     validatePrinterState(dispatchStatus, requirements);
     assertSameTerminalJob(initialStatus, dispatchStatus, model);
+    checkStorage(dispatchStatus.raw);
+    if (initialRackSpools) checkRackSpools(rackSpools(dispatchStatus.raw, requirements), initialRackSpools);
+    const manualFeedSlots = rack ? [...h3cFeeds(dispatchStatus.raw, requirements)].flatMap(([index, feed]) => feed.handFeed ? [index] : []) : [];
     const printer = await this.getPrinter(host, serial, token);
     assertActive();
     options.signal?.throwIfAborted();
@@ -878,7 +952,7 @@ export class BambuImplementation extends PrinterImplementation {
       print: {
         command: "project_file",
         param: projectMetadata.plateInternalPath,
-        url: atRoot ? `ftp:///${remoteProjectPath}` : `file:///sdcard/${remoteProjectPath}`,
+        url: atRoot ? (rack ? `ftp://${remoteProjectPath}` : `ftp:///${remoteProjectPath}`) : `file:///sdcard/${remoteProjectPath}`,
         // The printer reports this back as subtask_name, which identifies the checked job for resume.
         subtask_name: subtaskName,
         md5,
@@ -901,19 +975,22 @@ export class BambuImplementation extends PrinterImplementation {
     };
 
     if (atRoot) {
-      // The documented H2 packet uses full positional mappings and separate virtual-tray entries.
+      // The documented H2/H3 packet uses full positional mappings and separate virtual-tray entries.
       const submissionId = String(Date.now() & 0x7fffffff);
       const dualNozzle = isDualNozzleModel(model);
+      const virtualBridge = dualNozzle || rack;
       Object.assign(projectFileCmd.print, {
         file: remoteFileName, bed_type: options.bedType || "auto",
-        timelapse: Number(Boolean(options.timelapse)), bed_leveling: Number(studio.task_bed_leveling),
+        use_ams: rack ? h3cUseAms(amsMapping, dispatchStatus.raw ?? {}) : useAMS,
+        timelapse: rack ? Boolean(options.timelapse) : Number(Boolean(options.timelapse)),
+        bed_leveling: Number(studio.task_bed_leveling),
         auto_bed_leveling: studio.auto_bed_leveling, flow_cali: Number(studio.task_flow_cali),
         vibration_cali: Number(studio.task_vibration_cali), layer_inspect: Number(studio.task_layer_inspect),
         cfg: "0", extrude_cali_flag: 0, extrude_cali_manual_mode: studio.extruder_cali_manual_mode,
         nozzle_offset_cali: studio.auto_offset_cali,
         project_id: submissionId, subtask_id: submissionId, task_id: submissionId,
-        ams_mapping: amsMapping.map(value => bridgeAmsMappingValue(value, dualNozzle)),
-        ams_mapping2: amsMapping.map(value => bridgeAmsMapping2Entry(value, dualNozzle)),
+        ams_mapping: amsMapping.map(value => bridgeAmsMappingValue(value, virtualBridge)),
+        ams_mapping2: amsMapping.map(value => rack && value >= 0 ? h3cRackSlot(value) : bridgeAmsMapping2Entry(value, dualNozzle)),
       });
     }
 
@@ -926,19 +1003,22 @@ export class BambuImplementation extends PrinterImplementation {
     await sleep(COMMAND_SETTLE_MS);
     const dispatch = await this.settleRecorded(watcher, host, serial, remoteProjectPath);
 
+    const handFeedNotes = manualFeedSlots.map(index => ` ${h3cManualFeedNote(index)}`).join("");
     return {
       status: "success",
       calibration,
       dispatch,
-      message: dispatch === "started"
+      message: (dispatch === "started"
         ? `The printer accepted and started the checked 3MF print: ${options.projectName}`
         : `Uploaded the checked 3MF and sent the print command for ${options.projectName}; the printer has not reported starting yet. ` +
-          "Check get_printer_status before assuming it is printing.",
+          "Check get_printer_status before assuming it is printing.") + handFeedNotes,
+      ...(manualFeedSlots.length ? { manualFeedSlots } : {}),
       remoteProjectPath,
       subtaskName,
       plateFile: projectMetadata.plateFileName,
       platePath: projectMetadata.plateInternalPath,
       md5,
+      ...(inspection.insert_plan ? { insert_plan: inspection.insert_plan } : {}),
       sha256: inspection.sha256,
       amsMapping,
       timelapse: Boolean(options.timelapse),
@@ -967,12 +1047,17 @@ export class BambuImplementation extends PrinterImplementation {
     projectMetadata: ProjectFileMetadata
   ): { baseMapping: number[]; amsMapping: number[]; useAMS: boolean } {
     const dualNozzle = isDualNozzleModel(model);
+    const ams3h = model === "h3c";
     const externalTrays = dualNozzle ? [254, 255] : [254];
     const useAMS = options.useAMS !== false;
     const validate = (value: unknown, label: string): void => {
-      if (!Number.isInteger(value) || (value as number) < -1 ||
-          ((value as number) > 15 && (value as number) < 128) || (value as number) > (dualNozzle ? 255 : 254)) {
-        throw new Error(`${label} values must be integers in ${describeAmsTrayRange({ dualNozzle })}; got ${String(value)}`);
+      if (
+        !Number.isInteger(value) ||
+        (ams3h
+          ? (value as number) !== -1 && !isH3cFeed(value as number)
+          : (value as number) < -1 || ((value as number) > 15 && (value as number) < 128) || (value as number) > (dualNozzle ? 255 : 254))
+      ) {
+        throw new Error(`${label} values must be integers in ${describeAmsTrayRange({ dualNozzle, ams3h })}; got ${String(value)}`);
       }
     };
     let baseMapping: number[];
@@ -993,6 +1078,9 @@ export class BambuImplementation extends PrinterImplementation {
       baseMapping = Array<number>(Math.max(projectMetadata.projectFilamentCount, ...positions.map((p) => p + 1))).fill(-1);
       positions.forEach((position, index) => { baseMapping[position] = options.amsSlots![index]; });
     } else {
+      if (ams3h) {
+        throw new Error("H3C requires AMS-3H slots 28–36, or 247–255 for a dock external spool, in ams_slots or ams_mapping.");
+      }
       if (useAMS) {
         throw new Error(
           "AMS printing requires ams_slots or ams_mapping for this sliced file. " +
@@ -1012,8 +1100,10 @@ export class BambuImplementation extends PrinterImplementation {
           "Pass ams_slots (one tray per used filament) or ams_mapping with a tray for every used project filament, or use_ams:false for the external spool."
         );
       }
-      if (!useAMS && !externalTrays.includes(baseMapping[position])) {
-        throw new Error(`External-spool printing requires external spool mapping (${externalTrays.join(" or ")}).`);
+      if (!useAMS && (ams3h ? !isH3cExternal(baseMapping[position]) : !externalTrays.includes(baseMapping[position]))) {
+        throw new Error(ams3h
+          ? "This H3C plate maps an AMS-3H tray, so it can't be sent with use_ams: false. Leave use_ams out, or map only external spools (247–255)."
+          : `External-spool printing requires external spool mapping (${externalTrays.join(" or ")}).`);
       }
     }
     const amsMapping = Array.from(
@@ -1378,6 +1468,9 @@ export class BambuImplementation extends PrinterImplementation {
     }
     const model = normalizeModel(options.bambuModel);
     if (!model) throw new Error("A supported bambuModel is required before printing.");
+    if (model === "h3c") {
+      throw new Error("H3C does not support raw .gcode printing; use print_3mf with a sliced .3mf project and explicit AMS-3H or dock external spool mappings.");
+    }
     validateExpectedPeaks(options.expectedPeaks);
     return withPrinterOperation(host, serial, (assertActive) => withPrintSnapshot(filePath, (snapshot) =>
       this.printRawPrepared(host, serial, token, snapshot, remotePath, model, assertActive, options.expectedPeaks, options.signal)
@@ -1434,6 +1527,7 @@ export class BambuImplementation extends PrinterImplementation {
       printRequested: true,
       dispatch,
       remotePath,
+      ...(inspection.insert_plan ? { insert_plan: inspection.insert_plan } : {}),
       sha256: inspection.sha256,
       message: dispatch === "started"
         ? `The printer accepted and started ${remotePath}.`
@@ -1449,6 +1543,9 @@ export class BambuImplementation extends PrinterImplementation {
     const [serial, token] = this.extractBambuCredentials(apiKey);
     const model = normalizeModel(options.bambuModel);
     if (!model) throw new Error("A supported bambuModel is required before printing.");
+    if (model === "h3c") {
+      throw new Error("H3C does not support raw .gcode printing; use print_3mf with a sliced .3mf project and explicit AMS-3H or dock external spool mappings.");
+    }
     const remotePath = printerFilePath(filename, model, serial);
     if (!remotePath.toLowerCase().endsWith(".gcode")) {
       throw new Error("Remote starts require inspectable .gcode. Use print_3mf with the local project for .3mf printing.");
@@ -1553,6 +1650,12 @@ export class BambuImplementation extends PrinterImplementation {
       const before = await this.getSafetyStatus(host, serial, token);
       const model = String(before?.model ?? "");
       assertNotStatusOnly(model);
+      if (normalizeModel(model) === "h3c") {
+        if (request.target?.kind !== "ams" || request.target.amsId !== AMS_3H)
+          throw new Error("H3C requires AMS-3H unit 32 and a local tray from 0 to 8.");
+        validatePrinterState(before, { model: "h3c", nozzleDiameters: [], verifyMaterials: false });
+        checkRackSlot(before.raw, request.target.trayId);
+      }
       // The fresh model decides too: a serial the X2D check did not recognise must not reach it over plain MQTT.
       if (normalizeModel(model) === "x2d") {
         throw new Error("set_ams_slot uses LAN MQTT and does not support the X2D.");

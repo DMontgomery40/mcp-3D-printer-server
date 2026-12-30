@@ -211,6 +211,14 @@ export async function inspectSafe3mfFile(filePath: string): Promise<{ bytes: Buf
   return { bytes, archive: inspectSafe3mfEntries(bytes) };
 }
 
+/** JSZip stamps every rebuilt entry with the current second, even if the input
+ * was identical. Normalize timestamps only in the new archive we are writing.
+ * The actual slicer input (including all metadata and insert plans) stays hashed. */
+export function reproducibleProject(zip:JSZip){
+  for(const entry of Object.values(zip.files))entry.date=new Date(Date.UTC(1980,0,1));
+  return zip;
+}
+
 /** Bounded native inflation prevents false size fields from making JSZip allocate
  * unbounded output. Populate JSZip only with the verified, uniquely named bytes. */
 export async function loadSafe3mfArchive(bytes: Buffer): Promise<JSZip> {

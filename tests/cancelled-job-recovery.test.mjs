@@ -48,7 +48,7 @@ test('the exact clean H2C cancellation qualifies as terminal', () => {
 // job: gcode_state FAILED, print_error 0, fail_reason 50348044 (0x0300400C), the stopped
 // job's subtask_name, and optionally a hidden H2D notice such as 0C00-0100-0002-001B.
 test('the exact clean H2D cancellation qualifies as terminal', () => {
-  assert.deepEqual([...CANCELLED_JOB_MODELS].sort(), ['h2c', 'h2d', 'p2s', 'x2d']);
+  assert.deepEqual([...CANCELLED_JOB_MODELS].sort(), ['h2c', 'h2d', 'h3c', 'p2s', 'x2d']);
   const h2d = overrides => ({
     ...fresh(canceled({ model: 'h2d', serial: '094CANCELTEST', ...overrides })),
     serial: '094CANCELTEST',

@@ -3,16 +3,17 @@ Use for: hanging a coat, bag, towel or keys on a wall or door; any screw-on hook
 Pattern: loft elliptical sections placed along a spline (an arm that tapers), ball tip, fillet the arm into the back plate
 Modelled on: classic cast single coat hook; screw is SPAX 4.0 mm flat countersunk (https://www.ahlsell.se/en/products/mounting/wood-screw/wood-screw-spax/71333788---traskruv-tft-spax-svart-4.0x25h-200fp-eta-120114)
 Published sizes used: 4.0 mm = screw thread diameter, 8.0 mm = head diameter, 2.4 mm = head height (retailer listing for SPAX, URL above); plate and arm sizes are design choices (no hook maker publishes them)
-Concept: A coat hook for one heavy coat or bag. Frame: the wall is the XZ plane at y = 0, the hook reaches towards -y (towards the front view), Z is up. The coat's weight bends the arm like a cantilever, so the arm is deepest (in Z) where it meets the plate and thins towards the tip; the root is filleted so the stress does not peak at a sharp corner; the plate turns that bending into a pull on the top screw and a push on the wall at the bottom. The ball tip is fatter than the arm so a loop cannot slide off. Print it lying on its side (X up, one flank of the plate on the bed) so every layer contains the whole curve of the arm: printed plate-down, the arm would snap along a layer at the root. On its side the arm floats a few mm above the bed, so it needs supports under the arm and a brim. PETG or PLA, 4 walls.
-What makes this good: the arm is a tapering loft along a curve with a filleted root and ball tip, like a cast hook, not a bent strip.
+Concept: A curved hook with a tapered arm and a rounded tip. The cantilever load produces bending at the root, withdrawal at the upper screw and compression at the bottom of the plate. Check the loop, root, fasteners and wall material for the actual load. The print pose puts one flank of the plate on the bed so the layers follow the arm. Plan supports under the suspended arm and check bed contact. Select the installed pose to measure its interfaces.
+What makes this good: A tapered loft carries the curved arm into a filleted root. The rounded tip gives a loop a smooth surface to rest on.
 """
 from build123d import *
 
 P = {
+    "pose": "plate",        # plate or installed
     "plate_w": 30.0,       # back plate width (X)
     "plate_h": 96.0,       # back plate height (Z)
     "plate_t": 6.0,        # back plate thickness (Y); leaves 3.6 mm under the screw head
-    "plate_edge_r": 2.0,   # soft front edge of the plate
+    "plate_chamfer": 1.0,  # 45 degree chamfer on front plate edge (prints cleanly when flank rests on bed)
     "screw_d": 4.0,        # screw thread diameter (published)
     "screw_head_d": 8.0,   # screw head diameter (published)
     "screw_head_h": 2.4,   # screw head height (published); sets the countersink depth
@@ -31,9 +32,9 @@ P = {
 
 def build():
     t = P["plate_t"]
-    # back plate: a slot outline (round ends) pulled off the wall, front edge softened
+    # back plate: a slot outline (round ends) pulled off the wall, front edge chamfered at 45 degrees
     plate = extrude(Plane.XZ * SlotOverall(P["plate_h"], P["plate_w"], rotation=90), t)
-    plate = fillet(plate.edges().group_by(Axis.Y)[0], P["plate_edge_r"])
+    plate = chamfer(plate.edges().group_by(Axis.Y)[0], P["plate_chamfer"])
 
     # arm centreline in the YZ plane: leaves the plate square (so the root section stays
     # inside the plate), dips, then turns up to the tip
@@ -57,10 +58,15 @@ def build():
     seam = body.edges().filter_by_position(Axis.Y, -t - 0.01, -t + 0.01).filter_by(GeomType.BSPLINE)
     body = fillet(seam, P["root_fillet"])
 
-    # two countersunk screw holes through the plate, heads flush with the front face
+    # nominal countersinks at the front face. Check the actual head angle and bearing contact.
     hole_r = (P["screw_d"] + P["screw_clear"]) / 2
     head_r = (P["screw_head_d"] + P["screw_clear"]) / 2
     screw = Cylinder(hole_r, 3 * t) + Cone(hole_r, head_r, P["screw_head_h"], align=(Align.CENTER, Align.CENTER, Align.MAX))
     for z in (P["screw_pitch"] / 2, -P["screw_pitch"] / 2):
         body -= Pos(0, -t, z) * Rot(90, 0, 0) * screw
-    return body
+    if P["pose"] == "installed":
+        return body
+    if P["pose"] != "plate":
+        raise ValueError("Choose plate or installed.")
+    side = Rot(0, -90, 0) * body
+    return Pos(0, 0, -side.bounding_box().min.Z) * side

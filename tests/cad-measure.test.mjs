@@ -53,6 +53,8 @@ test("a block taped along a broad curve is on over all its back, not only where 
     const { purpose } = await run(here("../src/cad/worker.py"), "inspect", request);
     const area = Number(/^(\d+) mm\^2/.exec(purpose.requirements.find((r) => r.requirement === "mounts dash").says)[1]);
     assert.ok(Math.abs(area - 4805) < 25, `${area} mm^2 of 4805 is on the dash`);      // 60 mm by the 80.1 mm of arc over an 80 mm chord
+    assert.ok(purpose.requirements.some(row=>row.requirement==="tape on dash"&&row.status==="not_modelled"));
+    assert.ok(purpose.loads.every(row=>!("peak_tension_kpa" in row)), "a curved section has no planar tape stress");
     assert.ok(purpose.loads.find((l) => l.case === "gravity").moment_nm < 0.01, "the load is over the middle of the tape");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

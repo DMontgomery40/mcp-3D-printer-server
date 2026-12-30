@@ -8,6 +8,7 @@
  * is one plate. Only bounded metadata is read; nothing is extracted or run.
  */
 import { inspectSafe3mfFile, type Safe3mfInspector } from "../safety/archive.js";
+import { parse3mfModel, parseModelSettingsConfig } from "../slicer/xml-scan.js";
 import { PAINT_LIMITS, plateFilaments, type PaintLimits, type PlateFilament, type PlateLayout, type PlatePart } from "./plate-filaments.js";
 
 export interface ModelPlate {
@@ -65,9 +66,7 @@ const MAX_THUMBNAIL_BYTES = 2 * 1024 * 1024;
 const MAX_PLATES = 1000;
 const MAX_INSTANCES_PER_PLATE = 1000;
 
-const words = (value: string) => value
-  .replace(/&(?:amp|lt|gt|quot|apos);/g, entity => ({ "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&apos;": "'" }[entity]!))
-  .replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 256);
+const words = (value: string) => value.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 256);
 
 export async function listModelPlates(filePath: string, options: { thumbnails?: boolean; paintLimits?: PaintLimits; archive?: Safe3mfInspector } = {}): Promise<ModelPlates> {
   const archive = options.archive ?? (await inspectSafe3mfFile(filePath)).archive;
@@ -80,48 +79,56 @@ export async function listModelPlates(filePath: string, options: { thumbnails?: 
     if (bytes.length > MAX_METADATA_BYTES) throw new Error(`${name} is too large to read.`);
     return bytes.toString("utf8");
   };
-  // The model file can hold the whole mesh (a plain 3MF): scanned as bytes, never made one string.
+  // The model file can hold the whole mesh (a plain 3MF): streamed in 1 MiB chunks without truncation or full-file string conversion.
   const modelBytes = await archive.read("3D/3dmodel.model");
-  const head = modelBytes?.subarray(0, 1024 * 1024).toString("utf8") ?? "";
-  if (!/<(?:\w+:)?model\b/.test(head)) throw new Error("That file is not a 3MF model.");
-  // An element named `tag`, plain or with a namespace prefix (<item …>, <p:item …>).
-  const has = (tag: string) => !!modelBytes && [" ", ">", "/", "\n", "\r", "\t"].some(end => modelBytes.includes(`<${tag}${end}`) || modelBytes.includes(`:${tag}${end}`));
+  const parsedModel = parse3mfModel(modelBytes);
+  if (!parsedModel.hasModel) throw new Error("That file is not a 3MF model.");
   const result: ModelPlates = { plate_count: 0, plates: [], project_filaments: [] };
-  const metadata = new Map([...head.matchAll(/<metadata\s+name="([^"]+)"[^>]*>([^<]*)<\/metadata>/g)].map(match => [match[1], words(match[2])]));
-  if (metadata.get("Title")) result.title = metadata.get("Title");
-  if (metadata.get("Designer")) result.designer = metadata.get("Designer");
-  if (metadata.get("License")) result.licence = metadata.get("License");
+  const title = parsedModel.metadata.get("Title");
+  const designer = parsedModel.metadata.get("Designer");
+  const licence = parsedModel.metadata.get("License");
+  if (title && words(title)) result.title = words(title);
+  if (designer && words(designer)) result.designer = words(designer);
+  if (licence && words(licence)) result.licence = words(licence);
 
   const settings = await text("Metadata/model_settings.config");
-  const objects = new Map([...settings.matchAll(/<object\b[^>]*\bid="(\d+)"[^>]*>([\s\S]*?)<\/object>/g)].map(match => {
-    const name = /<metadata\s+key="name"\s+value="([^"]*)"/.exec(match[2]);
-    return [match[1], words(name?.[1] ?? "")];
+  const parsedSettings = parseModelSettingsConfig(settings);
+  const objects = new Map(parsedSettings.objects.flatMap(obj => {
+    if (!obj.id || !/^\d+$/.test(obj.id)) return [];
+    return [[obj.id, words(obj.settings.get("name") ?? "")] as const];
   }));
   const plates = new Map<number, ModelPlate>();
   const layouts = new Map<number, PlateLayout>();
   // A plate number out of range is skipped, as a slicer would not show it.
   const valid = (number: number) => Number.isSafeInteger(number) && number >= 1 && number <= MAX_PLATES;
-  for (const match of settings.matchAll(/<plate\b[^>]*>([\s\S]*?)<\/plate>/g)) {
-    const id = /<metadata\s+key="plater_id"\s+value="(\d+)"/.exec(match[1]);
-    if (!id) continue;
-    const number = Number(id[1]);
+  for (const plateEl of parsedSettings.plates) {
+    const idRaw = plateEl.metadata.get("plater_id");
+    if (!idRaw || !/^\d+$/.test(idRaw)) continue;
+    const number = Number(idRaw);
     if (!valid(number)) continue;
-    const name = /<metadata\s+key="plater_name"\s+value="([^"]*)"/.exec(match[1]);
-    const instances = [...match[1].matchAll(/<model_instance>([\s\S]*?)<\/model_instance>/g)].flatMap(instance => {
-      const object = /<metadata\s+key="object_id"\s+value="(\d+)"/.exec(instance[1])?.[1];
-      const identify = Number(/<metadata\s+key="identify_id"\s+value="(\d+)"/.exec(instance[1])?.[1]);
-      return object !== undefined && Number.isSafeInteger(identify) && identify > 0
+    const name = plateEl.metadata.get("plater_name");
+    const instances = plateEl.instances.flatMap(m => {
+      const object = m.get("object_id");
+      const identifyRaw = m.get("identify_id");
+      const identify = identifyRaw && /^\d+$/.test(identifyRaw) ? Number(identifyRaw) : NaN;
+      return object !== undefined && /^\d+$/.test(object) && Number.isSafeInteger(identify) && identify > 0
         ? [{ identify_id: identify, name: objects.get(object) ?? "" }] : [];
     }).slice(0, MAX_INSTANCES_PER_PLATE);
-    layouts.set(number, { number, objectIds: [...match[1].matchAll(/<metadata\s+key="object_id"\s+value="(\d+)"/g)].map(item => item[1]),
-      instances: [...match[1].matchAll(/<model_instance>([\s\S]*?)<\/model_instance>/g)].flatMap(instance => {
-        const objectId = /<metadata\s+key="object_id"\s+value="(\d+)"/.exec(instance[1])?.[1];
-        const instanceId = Number(/<metadata\s+key="instance_id"\s+value="(\d+)"/.exec(instance[1])?.[1] ?? 0);
-        return objectId ? [{ objectId, instanceId }] : [];
+    const objectIds = plateEl.instances.flatMap(m => {
+      const oid = m.get("object_id");
+      return oid && /^\d+$/.test(oid) ? [oid] : [];
+    });
+    layouts.set(number, { number, objectIds,
+      instances: plateEl.instances.flatMap(m => {
+        const objectId = m.get("object_id");
+        const instanceRaw = m.get("instance_id");
+        const instanceId = instanceRaw && /^\d+$/.test(instanceRaw) ? Number(instanceRaw) : undefined;
+        return objectId && /^\d+$/.test(objectId) ? [{ objectId, ...(instanceId !== undefined ? { instanceId } : {}) }] : [];
       }) });
-    plates.set(number, { index: number - 1, name: words(name?.[1] ?? "") || `Plate ${number}`, sliced: false, instances, filaments: [], filaments_complete: true, build_items: [], parts: [],
-      objects: [...match[1].matchAll(/<metadata\s+key="object_id"\s+value="(\d+)"/g)].flatMap(item => objects.get(item[1]) ? [objects.get(item[1])!] : []) });
+    plates.set(number, { index: number - 1, name: words(name ?? "") || `Plate ${number}`, sliced: false, instances, filaments: [], filaments_complete: true, build_items: [], parts: [],
+      objects: objectIds.flatMap(item => objects.get(item) ? [objects.get(item)!] : []) });
   }
+  const settingsPlateCount = plates.size;
   for (const name of archive.names()) {
     const match = /^Metadata\/plate_([1-9]\d*)\.(json|gcode)$/.exec(name);
     if (!match) continue;
@@ -146,23 +153,28 @@ export async function listModelPlates(filePath: string, options: { thumbnails?: 
     plates.set(number, plate);
   }
   result.plates = [...plates.values()].sort((a, b) => a.index - b.index);
-  // A standard single-build 3MF has no Bambu plate metadata: it is one plate.
+  const allSettingsObjectIds = parsedSettings.objects.flatMap(obj => obj.id && /^\d+$/.test(obj.id) ? [obj.id] : []);
+  // A standard single-build 3MF has no Bambu plate assignment metadata: every build item belongs to its one plate,
+  // even when an unsliced Metadata/plate_1.json preview/metadata sidecar is present.
   if (!result.plates.length) {
     result.plates.push({ index: 0, name: "Plate 1", objects: [], instances: [], sliced: false, filaments: [], filaments_complete: true, build_items: [], parts: [] });
-    // Without plates every object is on the one plate.
-    layouts.set(1, { number: 1, allItems: true, objectIds: [...settings.matchAll(/<object\b[^>]*\bid="(\d+)"/g)].map(match => match[1]) });
+    layouts.set(1, { number: 1, allItems: true, objectIds: allSettingsObjectIds });
+  } else if (settingsPlateCount === 0 && result.plates.length === 1) {
+    const onlyPlateNumber = result.plates[0]!.index + 1;
+    const onlyLayout = layouts.get(onlyPlateNumber) ?? { number: onlyPlateNumber, objectIds: [] };
+    onlyLayout.allItems = true;
+    onlyLayout.objectIds = allSettingsObjectIds;
+    layouts.set(onlyPlateNumber, onlyLayout);
   }
-  const geometry = has("item") && (has("mesh") || has("component"));
+  const geometry = parsedModel.hasBuildItem && (parsedModel.hasMesh || parsedModel.hasComponent);
   if (!geometry) {
     // A sliced-only file (previews and G-code, no model): only its sliced plates can print.
     result.plates = result.plates.filter(plate => plate.sliced);
     if (!result.plates.length) throw new Error("This 3MF has previews and settings but no model or printable plate.");
   }
   // A slice's G-code without its plate_N.json gives no filament list: the derivation stands.
-  // A model file too large to read whole: its resources come first and its build items last (a plain 3MF).
-  const modelText = !modelBytes ? "" : modelBytes.length <= 128 * 1024 * 1024 ? modelBytes.toString("utf8")
-    : `${head}${modelBytes.subarray(-1024 * 1024).toString("utf8")}`;
-  const filaments = await plateFilaments(archive, settings, modelText,
+  // Reuse the already-streamed Parsed3mfModel so >128 MiB models never truncate across chunk boundaries.
+  const filaments = await plateFilaments(archive, settings, parsedModel,
     result.plates.map(plate => layouts.get(plate.index + 1) ?? { number: plate.index + 1, objectIds: [] }), options.paintLimits ?? PAINT_LIMITS);
   for (const plate of result.plates) {
     plate.filaments = filaments.plates.get(plate.index + 1) ?? [];

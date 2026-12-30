@@ -1,3 +1,7 @@
+import { matchesDesign } from "./stock-match.js";
+import { catalog } from "../cad/grade-book.js";
+import { strandDiameter } from "../cad/stock-identity.js";
+import {proposalMaterial as materialKey} from "../cad/grade-labels.js";
 import { amsTraySlot, reportedAt, trayIdNumber } from "./tray-presence.js";
 /** One unsliced model with one material. The full identity of a choice travels back in
  * chosen[0]. A slot by itself is useful for a new request, never proof of a prior spool. */
@@ -48,6 +52,13 @@ export function missingProfilesMessage(model?: string): string {
   return `The printer reports loaded spools, but the slicer has no matching filament profiles. Select a slicer with profiles for ${printer} and its nozzle, then read the spools again.`;
 }
 
+/** The tool to fix when none of these spools can be used, or undefined when what's missing is a slicing profile. */
+export function blockingTool(spools: ProposalTray[]): string | undefined {
+  // With a profile in place the tool is all that's wrong. A tool with its own `nozzle` was verified, so its issue is a missing profile.
+  return (spools.find(tray => tray.nozzleIssue && tray.profile)
+    ?? (spools.every(tray => tray.nozzleIssue && !tray.nozzle) ? spools[0] : undefined))?.nozzleIssue;
+}
+
 export type SingleSpoolContext = {
   /** Resolved printer model for actionable profile errors. */
   printerModel?: string;
@@ -88,13 +99,23 @@ export function readSingleSpoolRequest(input: {
 const material = (value?: string) => value?.trim().toUpperCase();
 const normColour = (value: string) => normalizeFilamentColour(value) ?? value.trim().toUpperCase();
 
+/** Whether an incomplete spool's known hardware gauge/flow can actually host the requested material. */
+export function incompleteCanHost(spool: IncompleteSpool, required?: string): boolean {
+  if (!required) return true;
+  const all = catalog();
+  const dockMm = strandDiameter({ toolFlow: spool.toolFlow, strandMm: spool.strandMm }, all);
+  const wantedMm = strandDiameter({ material: required, name: required }, all) ?? 1.75;
+  if (dockMm !== undefined && (dockMm > 2.5) !== (wantedMm > 2.5)) return false;
+  return true;
+}
+
 export function proposeSingleSpool(input: SingleInput, contract: FilamentProposal["contract"]): FilamentProposal {
   const {preferredMaterial, material: required, slot, feed} = readSingleSpoolRequest(input);
   const {trays, unavailable} = splitSpools(input.fixedFeeds ? [] : input.trays, t => t.sliceable && !!t.profile, input.fixedFeeds ? [] : input.incomplete);
   const chosen = input.chosen?.[0];
-  const eligible = (tray: ProposalTray) => (!feed || feed === tray.feed) && (!required || material(tray.material) === material(required));
+  const eligible = (tray: ProposalTray) => (!feed || feed === tray.feed) && (!required || matchesDesign(required,tray));
   const available = trays.filter(eligible);
-  const preferred = preferredMaterial ? available.filter(t => material(t.material) === material(preferredMaterial)) : [];
+  const preferred = preferredMaterial ? available.filter(t => matchesDesign(preferredMaterial,t)) : [];
   const pool = preferred.length ? preferred : available;
   const current = pool.find(t => t.slot === input.currentSlot);
   const proposed = current ?? pool[0];
@@ -115,7 +136,7 @@ export function proposeSingleSpool(input: SingleInput, contract: FilamentProposa
         note:"Using the slicer’s preset. Check the loaded spool against that preset before printing."}};
     if (required && !actual)
       return stop("material-unverified", "The printer cannot verify the requested material. Check the loaded spool.");
-    if (required && actual && material(required) !== material(actual))
+    if (required && actual && materialKey(required) !== materialKey(actual))
       return stop("material-not-loaded", `The printer reports ${actual}. Check the loaded spool before choosing ${required}.`);
     if (actual && fixed?.profile) return {...base, problems:[], single: {
       reason:"current", note:`The printer reports ${actual}.`, needsChoice:false, selection:{material:actual}, profile:fixed.profile,
@@ -143,9 +164,9 @@ export function proposeSingleSpool(input: SingleInput, contract: FilamentProposa
     (normColour(chosen.colour!) !== normColour(selected.colour) || material(chosen.material) !== material(selected.material) || chosen.filamentId !== selected.filamentId))))
     return stop("spool-changed", "The chosen spool changed or is unavailable. Check the loaded spools and choose again.");
   if (!selected && !input.trays.some(eligible)) {
-    const sameFeed = input.incomplete?.filter(t => !feed || feed === t.feed);
-    const partial = sameFeed?.find(t => !required || material(t.material) === material(required))
-      ?? sameFeed?.find(t => !t.material);
+    const sameFeed = input.incomplete?.filter(t => (!feed || feed === t.feed) && incompleteCanHost(t, required));
+    const partial = sameFeed?.find(t => !required || matchesDesign(required,t))
+      ?? sameFeed?.find(t => !t.material && (feed === t.feed || !t.nozzleIssue || !input.trays.length));
     const row = partial && unavailable.find(t => t.slot === partial.slot);
     if (row) return stop("spool-unidentified", `${row.label} · ${row.reason}`);
     if (required)
@@ -185,11 +206,11 @@ export function checkedSpoolModel(status: {model?: string; raw?: any; ams?: any}
   if (!reported || (requested && normalizeModel(requested) !== reported))
     throw new Error("The reported printer model does not match the profile. Check the printer selected for this job.");
   const external = status.raw?.vir_slot;
-  if (!isDualNozzleModel(reported) && Array.isArray(external) && external.length > 1)
+  if (reported !== "h3c" && !isDualNozzleModel(reported) && Array.isArray(external) && external.length > 1)
     throw new Error("The printer reported more than one external slot for a single nozzle. Check the loaded spool.");
   // Check before filtering empty trays. A second, empty entry at the same
   // address also makes the subsequent fresh print-time lookup ambiguous.
-  if (Array.isArray(external)) {
+  if (reported !== "h3c" && Array.isArray(external)) {
     const ids = external.map(slot => trayIdNumber(slot?.id)).filter(id => id === 254 || id === 255);
     if (new Set(ids).size !== ids.length)
       throw new Error("The printer reported an ambiguous external spool. Check the loaded spools before choosing.");
@@ -201,7 +222,7 @@ export function checkedSpoolModel(status: {model?: string; raw?: any; ams?: any}
       // A presence sensor can promote a tray even when its state is zero. Validate the raw address first.
       if (!tray?.tray_info_idx && !tray?.tray_type) continue;
       const unitId = trayIdNumber(unit.id), trayId = trayIdNumber(tray.id);
-      if (unitId === undefined || trayId === undefined || amsTraySlot(unitId, trayId, false) === undefined ||
+      if (unitId === undefined || trayId === undefined || amsTraySlot(unitId, trayId, reported === "h3c") === undefined ||
           !reportedAt(units, unitId) || !reportedAt(unit.tray, trayId)) {
         throw new Error("The printer reported an ambiguous AMS slot. Check the loaded spools before choosing.");
       }

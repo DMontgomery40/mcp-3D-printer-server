@@ -3,7 +3,7 @@ Use for: propping a phone or tablet on a desk or bedside; any stand that leans a
 Pattern: loft rounded sections of changing width along a filleted spine (waisted neck into a broad back), then add parts in a tilted Plane
 Modelled on: Lamicall S1 desk phone stand (https://thegadgetflow.com/product/lamicall-s1-smartphone-dock/)
 Published sizes used: 0.74 in (18.8 mm) = S1 cradle depth (press listing, URL above); iPhone 18 Pro Max 163.4 x 78.0 x 8.75 mm, 249 g (maker, https://support.apple.com/148591); iPhone Duo closed 117.8 x 84.1 x 11.3 mm, open 117.8 x 164.6 x 5.2 mm, 254 g (maker, https://support.apple.com/en-us/148588); every other size is a design choice
-Concept: Holds a phone upright or sideways at a reading angle while it charges. The phone's bottom edge sits on two hooks and its back lies on a flat panel leaning 25 degrees; the charging plug hangs between the hooks and the cable leaves through the slot in the neck. The weight runs down the swan neck into the middle of a wide foot: with the tallest iPhone (163.4 mm, 249 g) upright its centre of mass lands about 45 mm in front of the heel and 60 mm behind the toe, and the 18.8 mm cradle takes the thickest (11.3 mm, 254 g) with a case. Prints as modelled, foot on the bed, no supports: the neck leans 35 degrees and the hook undersides 40 degrees from vertical. PLA or PETG, 3 walls; add stick-on rubber dots under the foot.
+Concept: A phone in portrait orientation sits on two hooks against a leaning panel. A charging plug can enter between the hooks. Check the plug, cable bend and actual case against the slot and lip. The default use pose models one bare rectangular phone, excluding protrusions. A wider device or landscape orientation needs its own use pose. Start with the foot on the bed and check the neck and hook overhangs in the slicer. The heel reaches far enough back that the phone's own weight resists the nominal press, so infill is a free choice. Adding pads changes the contact footprint and friction. Model their positions before relying on them.
 What makes this good: one continuous lofted spine that narrows to a neck and spreads into the back, so it reads as a designed object, not a bent plate.
 """
 from math import cos, radians, sin, tan
@@ -11,6 +11,10 @@ from math import cos, radians, sin, tan
 from build123d import *
 
 P = {
+    "phone_h": 163.4,      # nominal envelope without case
+    "phone_w": 78.0,
+    "phone_t": 8.75,
+    "phone_mass_g": 249.0,
     "lean_deg": 25.0,      # back leans this far from vertical (65 degree viewing angle)
     "neck_deg": 55.0,      # neck rises forward at this angle above the desk (printable overhang)
     "nose_h": 26.0,        # height of the bend where neck turns into back
@@ -28,8 +32,8 @@ P = {
     "cable_gap": 20.0,     # clear gap between the hooks for the plug
     "slot_len": 30.0,      # cable slot through the neck, measured down the back
     "foot_w": 82.0,        # foot width (wider than the phone)
-    "foot_d": 106.0,       # foot depth: toe ahead of the lip, heel behind the phone's centre of mass
-    "foot_y": 8.0,         # foot centre, behind the origin
+    "foot_d": 124.0,       # foot depth: toe ahead of the lip, heel far enough back that a push on the screen cannot tip it
+    "foot_y": 17.0,        # foot centre, behind the origin
     "foot_t": 5.0,         # foot thickness
     "root_fillet": 3.0,    # blend of the neck into the foot
     "edge_r": 1.9,         # rounding on hooks and panel top (the 4 mm lip becomes a full round)
@@ -39,7 +43,8 @@ P = {
 PURPOSE = {
     "for": "a stand that holds my phone on my desk at a reading angle while it charges",
     "modelled_on": "Lamicall S1 desk phone stand",
-    "holds": [{"body": "phone", "mass_g": 249}],    # the tallest iPhone it takes
+    "holds": [{"body": "phone", "mass_g": {"$param":"phone_mass_g"}}],
+    "material": "PLA",      # reference density only, verify the as-sliced mass
     "mounts": [{"body": "desk", "by": "rests"}],
     "user": [0.0, -450.0, 330.0],                   # a seated person's eye, in front of the stand
 }
@@ -57,9 +62,9 @@ def build():
     spine = Polyline(root, corner, top)
     spine = fillet(spine.vertices(), P["bend_r"])
 
-    # (position along the spine 0..1, width there): flared root, narrow neck, broad back
-    # (the last station lies beyond the top, so the panel ends mid-curve with rounded shoulders)
-    stations = [(0, 48), (0.18, P["neck_w"]), (0.45, P["back_w"]), (0.8, P["back_w"]), (1.25, P["back_w"] - 40)]
+    # (position along the spine 0..1, width there): flared root, narrow neck, broad back.
+    # Reach full back_w before the hook underside starts so neither hook begins in mid-air.
+    stations = [(0, 48), (0.12, P["neck_w"]), (0.28, P["back_w"]), (0.8, P["back_w"]), (1.25, P["back_w"] - 40)]
 
     def width_at(u):  # smooth blend between neighbouring stations
         for (u0, w0), (u1, w1) in zip(stations, stations[1:]):
@@ -103,16 +108,20 @@ def build():
 
 
 def use():
-    """As used: on the desk (Z = 0) with the tallest iPhone (163.4 x 78.0 x 8.75 mm) on the hooks and against the back.
-    cad_run checks from this that the stand neither tips nor slides when the screen is pressed, and that the screen
-    faces the user's eye."""
+    """Rigid phone on the desk stand. Check the eye angle and tipping under
+    the nominal press. Verifying slip also needs contact-pair evidence."""
+    if min(P["phone_h"], P["phone_w"], P["phone_t"]) <= 0 or P["phone_t"] >= P["cradle"]:
+        raise ValueError("Use positive phone dimensions and allow space between the back and retaining lip.")
+    if P["phone_w"] <= P["cable_gap"]:
+        raise ValueError("The phone must span the opening between the two hooks.")
     lean = radians(P["lean_deg"])
     up = Vector(0, sin(lean), cos(lean))
     out = Vector(0, -cos(lean), sin(lean))
     seat = Vector(0, P["nose_y"], P["nose_h"]) + up * P["seat_up"] + out * (P["thick"] / 2)
     stand = build()
     stand.label = "stand"
-    phone = Pos(*(seat + up * (163.4 / 2) + out * (8.75 / 2))) * (Rot(-P["lean_deg"], 0, 0) * Box(78.0, 8.75, 163.4))
+    device = Box(P["phone_w"], P["phone_t"], P["phone_h"])
+    phone = Pos(*(seat + up * (P["phone_h"] / 2) + out * (P["phone_t"] / 2))) * (Rot(-P["lean_deg"], 0, 0) * device)
     phone.label = "held:phone"
     desk = Pos(0, P["foot_y"], -10) * Box(300, 300, 20)
     desk.label = "world:desk"

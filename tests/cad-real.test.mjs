@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs/promises";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
@@ -63,6 +64,9 @@ test(
       timeout_ms: 180000,
     });
     assert.equal(original.valid, true);
+    assert.equal(original.checks.stl_step_volume_agree, true);
+    assert.equal(original.checks.stl_step_surfaces_agree, true);
+    assert.equal(original.step_sha256, createHash("sha256").update(await fs.readFile(original.step)).digest("hex"));
     assert.match(original.stl, /part\.v1\.stl$/);
     assert.deepEqual(original.size_mm, [10, 20, 30]);
     assert.equal(original.solid_count, 1);

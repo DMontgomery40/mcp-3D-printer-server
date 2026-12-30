@@ -7,7 +7,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
-import { designChecks } from "./cad/design-checks.js";
+import { measuredInserts, type Hardware } from "./slicer/insert-project.js";
+import { partMarker, partNote } from "./slicer/insert-marker.js";
+import { resolveConnections } from "./cad/connection-checks.js";
+import { designChecks, interlockAdvice } from "./cad/design-checks.js";
 import { shippedExample } from "./cad/examples.js";
 import { CadRefusal, cadFailure } from "./cad/refusal.js";
 import { writeCadProject3mf } from "./counterpart/make-3mf.js";
@@ -39,6 +42,19 @@ export interface CadOptions {
   fetch?: Fetch;
   /** Free bytes on the engine's disk (tests replace it). */
   freeBytes?: (folder: string) => Promise<number>;
+}
+export interface CadProgress {
+  stage:
+    | "preparing"
+    | "queued"
+    | "installing"
+    | "removing"
+    | "building"
+    | "inspecting"
+    | "checking"
+    | "rendering";
+  message: string;
+  queueWaitMs?: number;
 }
 export interface CadStatus {
   configured: boolean;
@@ -187,8 +203,24 @@ export class CadEngine {
     operation: "setup" | "run" | "fit" = "fit",
     signal?: AbortSignal,
     deadline?: number,
+    onProgress?: (event: CadProgress) => void,
   ): Promise<T> {
-    return withCadLock(this.dataDir, { operation, signal, deadline }, work);
+    return withCadLock(
+      this.dataDir,
+      {
+        operation,
+        signal,
+        deadline,
+        onQueued: onProgress
+          ? () =>
+              onProgress({
+                stage: "queued",
+                message: "waiting for another CAD operation to finish",
+              })
+          : undefined,
+      },
+      work,
+    );
   }
   private async confined(
     mode: string,
@@ -199,7 +231,8 @@ export class CadEngine {
     signal?: AbortSignal,
     inputDirectories: string[] = [],
     exportsReady?: Promise<unknown>,
-  ): Promise<{ stdout: string; stderr?: string }> {
+    stdoutOverflow?: "fail" | "truncate",
+  ): Promise<{ stdout: string; stderr?: string; stdoutTruncated?: boolean; stderrTruncated?: boolean }> {
     const python = path.join(this.dataDir, "runtime", "bin", "python");
     const sandbox = await cadSandbox(this.system.platform, {
       data: this.dataDir,
@@ -228,12 +261,14 @@ export class CadEngine {
         cwd: job,
         timeoutMs,
         signal,
+        ...(stdoutOverflow ? { stdoutOverflow } : {}),
       },
     );
   }
   async setup(
     args: CadArguments,
     signal?: AbortSignal,
+    onProgress?: (event: CadProgress) => void,
   ): Promise<Record<string, unknown>> {
     only(args, ["install", "remove"]);
     for (const key of ["install", "remove"])
@@ -241,18 +276,33 @@ export class CadEngine {
         throw new Error(`${key} must be a boolean.`);
     if (args.install === true && args.remove === true)
       throw new Error("Use install or remove, not both.");
-    if (args.remove === true) return this.exclusive(() => this.remove(), "setup", signal);
+    if (args.remove === true)
+      return this.exclusive(
+        () => {
+          onProgress?.({ stage: "removing", message: "removing CAD runtime" });
+          return this.remove();
+        },
+        "setup",
+        signal,
+      );
     if (args.install !== true)
       return {
         supported: ["darwin", "linux"].includes(this.system.platform),
-        ...(await this.ensureReady(signal)),
+        ...(await this.ensureReady(signal, undefined, onProgress)),
       };
     if (!["darwin", "linux"].includes(this.system.platform))
       throw new CadRefusal(
         "cad-confinement-unavailable",
         `CAD confinement is unavailable on ${this.system.platform}.`,
       );
-    return this.exclusive(() => this.install(signal), "setup", signal);
+    return this.exclusive(
+      () => {
+        onProgress?.({ stage: "installing", message: "installing CAD runtime" });
+        return this.install(signal);
+      },
+      "setup",
+      signal,
+    );
   }
   /** Installs the pinned packages and proves them. The caller holds the engine. */
   private async install(signal?: AbortSignal): Promise<Record<string, unknown>> {
@@ -366,8 +416,12 @@ export class CadEngine {
    * The engine is in by default: the first cad_run on a computer without it installs it, once, however many calls
    * wait for it. Returns why it isn't ready otherwise (taken out, unsupported, or a failed re-check).
    */
-  private async prepare(signal?: AbortSignal, deadline?: number): Promise<{ status: CadStatus; installMs: number }> {
-    const status = await this.ensureReady(signal, deadline);
+  private async prepare(
+    signal?: AbortSignal,
+    deadline?: number,
+    onProgress?: (event: CadProgress) => void,
+  ): Promise<{ status: CadStatus; installMs: number }> {
+    const status = await this.ensureReady(signal, deadline, onProgress);
     if (status.ready || status.removed || this.reverifyFailure || !["darwin", "linux"].includes(this.system.platform))
       return { status, installMs: 0 };
     // Only a runtime that is missing or no longer matches the pins is installed; one that is being re-checked is not.
@@ -380,6 +434,7 @@ export class CadEngine {
           // Read again now that this call holds the engine: it may have been installed, or taken out, meanwhile.
           const now = await this.status();
           if (now.ready || now.removed) return;
+          onProgress?.({ stage: "installing", message: "installing CAD runtime" });
           const started = performance.now();
           await this.install(signal);
           installMs = performance.now() - started;
@@ -397,6 +452,7 @@ export class CadEngine {
             "cad-queue-timeout",
             "The CAD run's timeout expired while waiting for another operation. It was not dispatched.",
           );
+        onProgress?.({ stage: "queued", message: "waiting for CAD runtime setup" });
         await delay(Math.min(250, left), undefined, { signal });
       }
     }
@@ -464,7 +520,11 @@ export class CadEngine {
    * interpreter and packages. Recheck the storage and the confined round trip before trusting the new marker.
    * A changed lock or interpreter still needs cad_setup with install: true.
    */
-  async ensureReady(signal?: AbortSignal, deadline?: number): Promise<CadStatus> {
+  async ensureReady(
+    signal?: AbortSignal,
+    deadline?: number,
+    onProgress?: (event: CadProgress) => void,
+  ): Promise<CadStatus> {
     const status = await this.status();
     if (status.ready || !status.configured) return status;
     const fingerprint = await this.fingerprint();
@@ -486,6 +546,7 @@ export class CadEngine {
         async () => {
           if ((await this.status()).ready) return;
           if (!(await this.canReverify(fingerprint))) return;
+          onProgress?.({ stage: "preparing", message: "re-verifying CAD runtime" });
           const env = this.environment(this.dataDir);
           await this.requireSupportedStorage(env, bounded);
           await fs.mkdir(env.TMPDIR!, { recursive: true });
@@ -596,15 +657,30 @@ export class CadEngine {
   }
   private fingerprintCache?: { sig: string; digest: string };
   private async fingerprint(): Promise<string> {
-    const assetFiles = [
+    // Include new code and evidence by construction. Retain the required files
+    // so a damaged installation cannot silently shrink the verification set.
+    const sources = (await fs.readdir(ASSETS, {withFileTypes:true}))
+      .filter(f => f.isFile() && /\.(py|ts|json)$/.test(f.name) && !f.name.endsWith(".d.ts"))
+      .map(f => f.name);
+    const required = [
       "requirements.lock",
+      "joint_evidence.py",
+      "interlocks.py",
+      "connection-checks.ts",
+      "design-checks.ts",
       "worker.py",
       "geometry.py",
+      "view.py",
+      "assembly.py",
       "manufacturability.py",
       "scan_touchup.py",
       "scan_measure.py",
       "project3mf.py",
       "purpose.py",
+      "connections.py",
+      "retention.py",
+      "materials.json",
+      "families.json",
       "motion.py",
       "structural.py",
       "structural_binding.py",
@@ -614,19 +690,24 @@ export class CadEngine {
       "refusal.ts",
       "contracts.ts",
       "trim.ts",
-    ].map(file => path.join(ASSETS, file));
+    ];
+    const names = [...new Set([...required, ...sources])].sort();
+    const assetFiles = names.map(file => path.join(ASSETS, file));
     const urlFiles = [
       new URL("../src/cad-engine.ts", import.meta.url),
-      ...["process.js", "storage.js", "serial.js", "refusal.js", "contracts.js", "trim.js"].map(file => new URL(`./cad/${file}`, import.meta.url)),
+      ...["process.js", "storage.js", "serial.js", "refusal.js", "contracts.js", "trim.js", "design-checks.js", "connection-checks.js"].map(file => new URL(`./cad/${file}`, import.meta.url)),
       new URL("./cad-engine.js", import.meta.url),
     ];
     const allTargets: (string | URL)[] = [...assetFiles, ...urlFiles];
     const stats = await Promise.all(allTargets.map(target => fs.stat(target)));
-    const sig = stats.map(s => `${s.mtimeMs}:${s.ctimeMs}:${s.size}`).join("|");
+    const sig = names.join("|") + "|" + stats.map(s => `${s.mtimeMs}:${s.ctimeMs}:${s.size}`).join("|");
     if (this.fingerprintCache && this.fingerprintCache.sig === sig) return this.fingerprintCache.digest;
     const contents = await Promise.all(allTargets.map(target => fs.readFile(target)));
     const hash = createHash("sha256");
-    for (const bytes of contents) hash.update(bytes);
+    for (const [i, bytes] of contents.entries()) {
+      hash.update(names[i] ?? path.basename(fileURLToPath(urlFiles[i - names.length]!)));
+      hash.update("\0" + bytes.length + "\0").update(bytes);
+    }
     const digest = hash.digest("hex");
     this.fingerprintCache = { sig, digest };
     return digest;
@@ -684,6 +765,7 @@ export class CadEngine {
   async run(
     args: CadArguments,
     signal?: AbortSignal,
+    onProgress?: (event: CadProgress) => void,
   ): Promise<Record<string, unknown>> {
     const started = performance.now();
     only(args, [
@@ -701,8 +783,9 @@ export class CadEngine {
     ]);
     const root = await this.allowedDirectory(args.output_dir);
     const name = plainName(args.name);
+    const explicitTimeout = args.timeout_ms !== undefined;
     const timeout = milliseconds(args.timeout_ms);
-    let deadline = started + timeout;
+    let queueDeadline = started + (explicitTimeout ? timeout : defaultQueueWaitMs());
     if (args.final !== undefined && typeof args.final !== "boolean")
       throw new Error("final must be a boolean.");
     // What the run is for, on every receipt: the design itself, or a check part or reference export that must
@@ -714,11 +797,6 @@ export class CadEngine {
       throw new Error(
         "output_dir cannot be inside the reserved CAD input cache.",
       );
-    const remaining = () => {
-      const value = Math.floor(deadline - performance.now());
-      if (value <= 0) throw new Error("CAD run timed out.");
-      return value;
-    };
     if ([args.script, args.script_path, args.example].filter(value => value !== undefined).length !== 1)
       throw new Error("Supply exactly one of script, script_path or example.");
     const source = args.example !== undefined ? shippedExample(args.example)
@@ -793,12 +871,18 @@ export class CadEngine {
         inputs[alias] = await this.inputFile(value, ext);
       }
     }
-    // Re-check before queueing, inside this run's deadline; a not-ready refusal still comes from inside the queue,
-    // after any queue timeout. A first installation is not the design's time: the deadline moves by what it took.
-    const { status: before, installMs } = await this.prepare(signal, deadline);
-    deadline += installMs;
+    // Re-check before queueing. Explicit timeout_ms is a total deadline (first-time installation still extends it);
+    // when timeout_ms is omitted, queue wait and automatic re-verification do not steal this job's execution budget.
+    const { status: before, installMs } = await this.prepare(signal, queueDeadline, onProgress);
+    if (explicitTimeout) queueDeadline += installMs;
     return this.exclusive(
       async (queueWaitMs) => {
+        const execDeadline = explicitTimeout ? queueDeadline : performance.now() + timeout;
+        const remaining = () => {
+          const value = Math.floor(execDeadline - performance.now());
+          if (value <= 0) throw new Error("CAD run timed out.");
+          return value;
+        };
         const status = await this.status();
         if (!status.ready) throw new CadRefusal("cad-not-ready", before.error ?? status.error!);
         const job = await fs.mkdtemp(path.join(root, `cad-${name}-`));
@@ -900,6 +984,7 @@ export class CadEngine {
           // The two sandboxes can import the CAD kernel concurrently. Only the host
           // can release inspection, after build exits and every export passes lstat.
           const workerTimeout = remaining();
+          onProgress?.({ stage: "building", message: "building CAD geometry", queueWaitMs });
           const build = async () => {
             const built = await this.confined(
               "build",
@@ -909,6 +994,8 @@ export class CadEngine {
               workerTimeout,
               signal,
               readableInputs,
+              undefined,
+              "truncate",
             );
             await fs.writeFile(
               path.join(job, "build.log"),
@@ -922,6 +1009,7 @@ export class CadEngine {
                   `CAD ${ext} export is missing, unsafe or too large.`,
                 );
             }
+            onProgress?.({ stage: "inspecting", message: "checking geometry and renders", queueWaitMs });
             return built;
           };
           const building = build();
@@ -941,6 +1029,18 @@ export class CadEngine {
           if (inspection.status === "rejected") throw inspection.reason;
           const built = buildResult.value;
           const checked = JSON.parse(inspection.value.stdout);
+          resolveConnections(checked);
+          if (checked.use_stl_sha256) {
+            const file = path.join(job, name + ".use.stl");
+            const st = await fs.lstat(file).catch(() => undefined);
+            if (!st?.isFile() || st.size < 134 || st.size > 84+1_250_000*50 ||
+                createHash("sha256").update(await fs.readFile(file)).digest("hex") !== checked.use_stl_sha256) {
+              delete checked.use_stl_sha256;
+              delete checked.use_groups;
+              delete checked.use_subjects;
+              checked.use_unavailable = "The installed preview could not be verified.";
+            }
+          }
           const partStlHashes: Record<string, string> | undefined =
             checked._part_stl_sha256 && typeof checked._part_stl_sha256 === "object"
               ? checked._part_stl_sha256
@@ -952,20 +1052,98 @@ export class CadEngine {
           delete checked._part_stl_sha256;
           delete checked._part_stls_verified;
           const printed = built.stdout.trim();
-          const project = await this.project3mf(job, name, snapshots, partStlHashes, partStlsVerified !== false);
+          const declaredMagnets: string[] = Array.isArray(checked.purpose?.declared_magnets)
+            ? checked.purpose.declared_magnets.filter((v: unknown): v is string => typeof v === "string" && v.length > 0)
+            : [];
+          let inserts: Hardware = { during: [], assembly: [] };
+          let insertsError: string | undefined;
+          try {
+            inserts = measuredInserts(checked.purpose?.connections);
+          } catch (e) {
+            insertsError = e instanceof Error ? e.message : String(e);
+          }
+          const hasDeclaredMagnets = declaredMagnets.length > 0 || inserts.assembly.length > 0;
+          const measuredLabels = new Set(inserts.assembly.map((s) => s.label));
+          const guideComplete =
+            !insertsError &&
+            inserts.assembly.length > 0 &&
+            declaredMagnets.every((lbl) => measuredLabels.has(lbl));
+          if (hasDeclaredMagnets && !guideComplete) {
+            const reason = insertsError
+              ? `Magnetic insert guide could not be built: ${insertsError}`
+              : "Magnetic design has unverified magnet seats; fix the failing magnetic connection checks before exporting a printable 3MF.";
+            checked.ready = false;
+            if (checked.purpose && typeof checked.purpose === "object") {
+              checked.purpose.ready = false;
+              const blockedList: string[] = Array.isArray(checked.purpose.blocked) ? checked.purpose.blocked : [];
+              if (!blockedList.length) blockedList.push(reason);
+              checked.purpose.blocked = blockedList;
+            }
+          }
+          // Never hand out a project whose printable components failed the
+          // independent inspection, even when the combined preview looks sound.
+          const withhold3mf = partStlsVerified === false || (hasDeclaredMagnets && !guideComplete);
+          if (hasDeclaredMagnets) {
+            // Both meshes remain available for display and fit tests. Their geometry alone
+            // cannot carry the installation plan or the operator stops.
+            if (await fs.lstat(path.join(job, name + ".stl")).then((s) => s.isFile(), () => false))
+              await this.markPreview(job, [name + ".stl"]);
+            if (checked.use_stl_sha256)
+              checked.use_stl_sha256 = await this.markPreview(job, [name + ".use.stl"], checked.use_stl_sha256);
+            else if (await fs.lstat(path.join(job, name + ".use.stl")).then((s) => s.isFile(), () => false))
+              await this.markPreview(job, [name + ".use.stl"]).catch(() => {});
+          }
+          const project = await this.project3mf(
+            job,
+            name,
+            snapshots,
+            partStlHashes,
+            partStlsVerified !== false,
+            inserts,
+            hasDeclaredMagnets,
+            withhold3mf,
+          );
+          if (hasDeclaredMagnets && checked.purpose && project.part_stl_sha256)
+            checked.purpose.part_stl_sha256 = project.part_stl_sha256;
           // final is the designer's selection, and it no longer stands on its own word (scan-to-make #608): a solid
           // design is selected only when the engine found it ready, its purpose evaluated on the design as used.
           const blocked: string[] = Array.isArray(checked.purpose?.blocked) ? checked.purpose.blocked : [];
-          const refused: string[] | undefined =
-            args.final === true && role === "check"
-              ? ['A check run is never the design: run the design itself with role "design" to mark it final.']
-              : args.final === true && checked.ready === false
-              ? (Array.isArray(checked.purpose?.blocked) && checked.purpose.blocked.length ? checked.purpose.blocked : ["the engine did not find this design ready"])
-              : undefined;
+          // A mesh or a project without a PURPOSE may have no ready flag.
+          // It still has to pass the independent geometry inspection.
+          const failures = Object.entries(checked.checks ?? {}).filter(([, ok]) => ok === false).map(([key]) => key);
+          const failedRequirement = Array.isArray(checked.purpose?.requirements) &&
+            checked.purpose.requirements.some((row: {status?: string}) => row.status === "fail" || row.status === "not_modelled");
+          const bodiesInfo = checked.bodies as {
+            below_bed?: unknown[];
+            above_bed?: Array<{ rests_on?: unknown; solid?: string; starts_mm_above_bed?: number }>;
+            severed?: Array<{ body?: string; solids?: number }>;
+            fused?: Array<{ a?: string; b?: string }>;
+            print_in_place?: boolean;
+          } | undefined;
+          const bodyBlocking: string[] = [];
+          if (bodiesInfo && typeof bodiesInfo === "object") {
+            if (Array.isArray(bodiesInfo.below_bed) && bodiesInfo.below_bed.length > 0)
+              bodyBlocking.push(`Part extends below the print plate (Z = 0); move it up onto the bed.`);
+            if (Array.isArray(bodiesInfo.above_bed) && bodiesInfo.above_bed.some((r) => !r.rests_on))
+              bodyBlocking.push(`A solid starts floating above the print plate with no underlying support; ground or support it.`);
+            if (Array.isArray(bodiesInfo.severed) && bodiesInfo.severed.length > 0)
+              bodyBlocking.push(`A labelled body split into disconnected solids; join or label each solid separately.`);
+            if (bodiesInfo.print_in_place === true && Array.isArray(bodiesInfo.fused) && bodiesInfo.fused.length > 0)
+              bodyBlocking.push(`Separate print-in-place bodies touch or overlap and will fuse on print; add clearance or set print_in_place: False if shown assembled.`);
+          }
+          const refused: string[] | undefined = args.final !== true ? undefined
+            : role === "check" ? ['A check run is never the design: run the design itself with role "design" to mark it final.']
+            : checked.valid !== true || failures.length
+              ? [`Fix the exported geometry and repeat inspection${failures.length ? " (" + failures.join(", ") + ")" : ""}.`, ...blocked]
+            : partStlsVerified === false ? ["Rebuild the project with parts that match the inspected geometry.", ...blocked]
+            : checked.ready === false || checked.purpose?.ready === false || failedRequirement || blocked.length ? (blocked.length ? blocked : ["the engine did not find this design ready"])
+            : bodyBlocking.length ? bodyBlocking
+            : undefined;
           const mfgIssues: string[] = Array.isArray(checked.manufacturability?.issues) ? checked.manufacturability.issues : [];
           const result = {
             ...checked,
             ...project,
+            ...(bodyBlocking.length ? { ready: false } : {}),
             // Beside the image paths, where the next step is decided.
             next: refused
               ? `Not selected as final, so it is not yet the model. To make it final: ${refused.slice(0, 3).join(" ")}${refused.length > 3 ? ` (and ${refused.length - 3} more in final_refused)` : ""} Then run again with final: true. Read renders.perspective and renders.use first.`
@@ -973,6 +1151,7 @@ export class CadEngine {
                 (checked.purpose && checked.ready === false && Array.isArray(checked.purpose.blocked)
                   ? ` Not ready yet, so final: true would be refused. To make it ready: ${checked.purpose.blocked.slice(0, 3).join(" ")}`
                   : "") +
+                interlockAdvice(checked.purpose) +
                 (mfgIssues.length
                   ? ` Printability warning: ${mfgIssues.slice(0, 2).join(" ")} Fix the geometry, or plan supports and verify the actual toolpaths with slice_stl.`
                   : ""),
@@ -1006,7 +1185,17 @@ export class CadEngine {
             snapshot_bytes_added: snapshot.added,
             snapshot_bytes_reused: snapshot.reused,
             queue_wait_ms: queueWaitMs,
+            ...(hasDeclaredMagnets
+              ? {
+                  stl_preview_only: true,
+                  stl_note: partStlsVerified === false
+                    ? "Preview only. Printable part verification failed, so the 3MF was withheld."
+                    : project.three_mf ? partNote
+                    : "Preview only. The STL lacks the hardware guide, and no printable 3MF was written because magnetic seat verification did not complete. Fix the blocked magnetic checks and rebuild with project_3mf().",
+                }
+              : {}),
             stl: path.join(job, `${name}.stl`),
+            ...(checked.use_stl_sha256 ? {use_stl: path.join(job, name + ".use.stl")} : {}),
             step: mode === "solid" ? path.join(job, `${name}.step`) : null,
             ...(mode === "mesh"
               ? {
@@ -1039,7 +1228,8 @@ export class CadEngine {
       },
       "run",
       signal,
-      deadline,
+      queueDeadline,
+      onProgress,
     );
   }
   /**
@@ -1077,6 +1267,25 @@ export class CadEngine {
       await fh.close();
     }
   }
+  /** Mark only the public binary STL. Build the guide-bearing project from the
+   * original verified buffer. Atomic replacement leaves linked files untouched. */
+  private async markPreview(job:string, relative:string[], expected?:string, original?:Buffer) {
+    const bytes=original ?? await this.readSafeSidecar(job, relative, 64 * 1024 * 1024);
+    if (bytes.length < 134 || bytes.length !== 84 + 50*bytes.readUInt32LE(80) ||
+        (expected && createHash("sha256").update(bytes).digest("hex") !== expected))
+      throw new Error("An insert preview is not the checked binary mesh.");
+    const marked=Buffer.from(bytes);
+    marked.fill(0,0,80);
+    marked.write(partMarker,0,80,"ascii");
+    const file=path.join(job,...relative);
+    const pending=file+"."+randomUUID()+".tmp";
+    try {
+      await fs.writeFile(pending,marked,{flag:"wx",mode:0o600});
+      await fs.rename(pending,file);
+    } finally { await fs.rm(pending,{force:true}); }
+    return createHash("sha256").update(marked).digest("hex");
+  }
+
   /**
    * When build() returned project_3mf(), write <name>.3mf from the sandbox's manifest and part STLs (this trusted
    * process writes it; the sandbox only meshed the parts) and read it back as list_3mf_plates does.
@@ -1087,6 +1296,9 @@ export class CadEngine {
     inputs: Record<string, string>,
     expectedPartHashes?: Record<string, string>,
     recordVerifiedHashes = true,
+    inserts:Hardware = {during:[],assembly:[]},
+    markParts = inserts.assembly.length > 0,
+    withhold3mf = false,
   ): Promise<Record<string, unknown>> {
     const manifestName = `${name}.project.json`;
     const manifestPath = path.join(job, manifestName);
@@ -1141,10 +1353,19 @@ export class CadEngine {
         throw new Error(`Printable part STL ${fname} changed after inspection.`);
       }
       partBuffers.set(idx, raw);
-      verifiedHashes[fname] = digest;
+      verifiedHashes[fname] = markParts
+        ? await this.markPreview(job,[partsDirName,fname],digest,raw)
+        : digest;
     }
     const out = path.join(job, `${name}.3mf`);
-    const written = await writeCadProject3mf(parsedManifest, partsDir, inputs, out, partBuffers);
+    if (withhold3mf) {
+      await fs.rm(out, { force: true });
+      return {
+        ...(recordVerifiedHashes && Object.keys(verifiedHashes).length ? { part_stl_sha256: verifiedHashes } : {}),
+        three_mf_withheld: true,
+      };
+    }
+    const written = await writeCadProject3mf(parsedManifest, partsDir, inputs, out, partBuffers, inserts);
     const listed = await listModelPlates(out);
     return {
       three_mf: out,
@@ -1161,6 +1382,7 @@ export class CadEngine {
   async checkFit(
     args: CadArguments,
     signal?: AbortSignal,
+    onProgress?: (event: CadProgress) => void,
   ): Promise<Record<string, unknown>> {
     only(args, [
       "model",
@@ -1179,13 +1401,18 @@ export class CadEngine {
       clearance > 100
     )
       throw new Error("clearance_mm must be finite, between 0 and 100.");
-    // One deadline for the whole call: the automatic re-check and the fit share timeout_ms.
-    const deadline = performance.now() + milliseconds(args.timeout_ms);
-    const before = await this.ensureReady(signal, deadline);
+    // Explicit timeout_ms is one total deadline shared across re-check, queue wait and fit;
+    // when omitted, queue wait and re-check do not consume the fit's execution budget.
+    const explicitTimeout = args.timeout_ms !== undefined;
+    const timeout = milliseconds(args.timeout_ms);
+    const queueDeadline = performance.now() + (explicitTimeout ? timeout : defaultQueueWaitMs());
+    const before = await this.ensureReady(signal, queueDeadline, onProgress);
     return this.exclusive(
       async (queueWaitMs) => {
+        const execDeadline = explicitTimeout ? queueDeadline : performance.now() + timeout;
         const status = await this.status();
         if (!status.ready) throw new CadRefusal("cad-not-ready", before.error ?? status.error!);
+        onProgress?.({ stage: "checking", message: "checking fit against reference", queueWaitMs });
         const job = await fs.mkdtemp(path.join(this.dataDir, "fit-"));
         try {
           await fs.copyFile(model, path.join(job, "model.stl"));
@@ -1212,7 +1439,7 @@ export class CadEngine {
                   path.join(job, "reference.stl"),
                 ],
                 (() => {
-                  const left = Math.floor(deadline - performance.now());
+                  const left = Math.floor(execDeadline - performance.now());
                   if (left <= 0) throw new Error("CAD fit timed out.");
                   return left;
                 })(),
@@ -1226,17 +1453,48 @@ export class CadEngine {
       },
       "fit",
       signal,
-      deadline,
+      queueDeadline,
+      onProgress,
     );
   }
   /**
    * The engine's viewer: pictures of any model file for an agent to look at. Whole or up close, from any side, cut
    * open, or against another model with the distance between them. Returns one JPEG sheet and what was measured.
    */
-  async view(args: CadArguments, signal?: AbortSignal): Promise<{ receipt: Record<string, unknown>; jpeg: string }> {
-    only(args, ["model", "compare", "views", "focus", "section", "color", "output_dir", "timeout_ms"]);
+  async view(
+    args: CadArguments,
+    signal?: AbortSignal,
+    onProgress?: (event: CadProgress) => void,
+  ): Promise<{ receipt: Record<string, unknown>; jpeg: string }> {
+    only(args, ["model", "compare", "views", "focus", "section", "color", "output_dir", "timeout_ms", "assembly_preview", "capture_frame", "component_poses"]);
     const source = await this.viewable(args.model, "model");
     const other = args.compare === undefined ? undefined : await this.viewable(args.compare, "compare");
+    const pose = args.assembly_preview === true;
+    const moves = args.component_poses;
+    if(moves !== undefined) {
+      if(!Array.isArray(moves) || moves.length>32 || !/\.stl$/i.test(source) || pose || other ||
+         (moves.length && !args.output_dir)) throw new Error("component_poses needs a single STL and an output directory for placement.");
+      const triple = (v:unknown, limit:number) => Array.isArray(v) && v.length===3 && v.every(x=>Number.isFinite(x)&&Math.abs(x)<=limit);
+      for(const row of moves) {
+        if(!row || typeof row!=="object" || Array.isArray(row) || !triple(row.translationMm,100000) ||
+           !triple(row.rotationDeg,3600)) throw new Error("Each piece needs a rigid placement.");
+        only(row,["translationMm","rotationDeg"]);
+      }
+    }
+    let frame: {up_axis:string;meters_per_unit:number} | undefined;
+    if (args.capture_frame !== undefined) {
+      const spec = args.capture_frame as Record<string,unknown>;
+      if (!spec || typeof spec !== "object" || Array.isArray(spec) || !/\.obj$/i.test(source) || pose || other)
+        throw new Error("capture_frame requires a single capture OBJ.");
+      only(spec, ["up_axis","meters_per_unit"]);
+      if ((spec.up_axis !== "y" && spec.up_axis !== "z") || typeof spec.meters_per_unit !== "number" ||
+          !(spec.meters_per_unit > 0 && spec.meters_per_unit <= 1000)) throw new Error("Invalid scan units or up axis.");
+      frame = {up_axis:spec.up_axis,meters_per_unit:spec.meters_per_unit};
+    }
+    if (args.assembly_preview !== undefined && typeof args.assembly_preview !== "boolean")
+      throw new Error("assembly_preview must be boolean.");
+    if (pose && (!/\.ste?p$/i.test(source) || !other || !/\.(?:stl|3mf)$/i.test(other) || !args.output_dir))
+      throw new Error("An assembled view needs the saved use STEP, its print as compare and an output directory.");
     const views = viewList(args.views);
     const focus = args.focus === undefined ? undefined : focusOf(args.focus);
     const section = args.section === undefined ? undefined : sectionOf(args.section);
@@ -1244,12 +1502,16 @@ export class CadEngine {
     if (color !== undefined && color !== "own" && (typeof color !== "string" || !/^#[0-9a-f]{6}$/i.test(color)))
       throw new Error('color must be "own" (the file\'s own colours) or a #RRGGBB value.');
     const save = args.output_dir === undefined ? undefined : await this.allowedDirectory(args.output_dir);
-    const deadline = performance.now() + milliseconds(args.timeout_ms);
-    const before = await this.ensureReady(signal, deadline);
+    const explicitTimeout = args.timeout_ms !== undefined;
+    const timeout = milliseconds(args.timeout_ms);
+    const queueDeadline = performance.now() + (explicitTimeout ? timeout : defaultQueueWaitMs());
+    const before = await this.ensureReady(signal, queueDeadline, onProgress);
     return this.exclusive(
-      async () => {
+      async (queueWaitMs) => {
+        const execDeadline = explicitTimeout ? queueDeadline : performance.now() + timeout;
         const status = await this.status();
         if (!status.ready) throw new CadRefusal("cad-not-ready", before.error ?? status.error!);
+        onProgress?.({ stage: "rendering", message: "rendering model views", queueWaitMs });
         const job = await fs.mkdtemp(path.join(this.dataDir, "view-"));
         try {
           const model = path.join(job, `model${path.extname(source).toLowerCase()}`),
@@ -1259,10 +1521,13 @@ export class CadEngine {
           if (other && compare) await fs.copyFile(other, compare);
           await fs.writeFile(request, JSON.stringify({
             output: job, model, model_name: path.basename(source),
+            ...(pose ? {assembly_preview: true} : {}),
+            ...(frame ? {capture_frame: frame} : {}),
+            ...(moves !== undefined ? {component_poses: moves} : {}),
             ...(other ? { compare, compare_name: path.basename(other) } : {}),
             ...(views ? { views } : {}), ...(focus ? { focus } : {}), ...(section ? { section } : {}), ...(color ? { color } : {}),
           }), { mode: 0o600 });
-          const left = Math.floor(deadline - performance.now());
+          const left = Math.floor(execDeadline - performance.now());
           if (left <= 0) throw new Error("CAD view timed out.");
           const answer = JSON.parse((await this.confined("view", request, job, [request, model, ...(compare ? [compare] : [])], left, signal)).stdout);
           const jpeg = await fs.readFile(path.join(job, "view.jpg"));
@@ -1271,15 +1536,25 @@ export class CadEngine {
             const folder = await fs.mkdtemp(path.join(save, "view-"));
             saved = path.join(folder, "view.png");
             await fs.copyFile(path.join(job, "view.png"), saved, fsConstants.COPYFILE_EXCL);
+            if (pose || (Array.isArray(moves) && moves.length)) {
+              const sourceMesh = path.join(job,"use.stl");
+              const st = await fs.lstat(sourceMesh);
+              if (!st.isFile() || st.size > 84+1_250_000*50 || st.size < 134 ||
+                  createHash("sha256").update(await fs.readFile(sourceMesh)).digest("hex") !== answer.use_stl_sha256)
+                throw new Error("Could not verify the assembled preview.");
+              answer.use_stl = path.join(folder,"use.stl");
+              await fs.copyFile(sourceMesh, answer.use_stl, fsConstants.COPYFILE_EXCL);
+            }
           }
-          return { receipt: { ...answer, ...(saved ? { image: saved } : {}) }, jpeg: jpeg.toString("base64") };
+          return { receipt: { ...answer, queue_wait_ms: queueWaitMs, ...(saved ? { image: saved } : {}) }, jpeg: jpeg.toString("base64") };
         } finally {
           await fs.rm(job, { recursive: true, force: true });
         }
       },
       "fit",
       signal,
-      deadline,
+      queueDeadline,
+      onProgress,
     );
   }
   private async viewable(value: unknown, key: string): Promise<string> {
@@ -1330,8 +1605,19 @@ function plainName(name: unknown): string {
     );
   return name;
 }
+const DEFAULT_CAD_TIMEOUT_MS = 180_000;
+const DEFAULT_CAD_QUEUE_WAIT_MS = 600_000;
+function envInt(name: string, fallback: number, min: number, max: number): number {
+  const raw = process.env[name]?.trim();
+  if (!raw) return fallback;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed >= min && parsed <= max ? parsed : fallback;
+}
+function defaultQueueWaitMs(): number {
+  return envInt("CAD_QUEUE_WAIT_MS", DEFAULT_CAD_QUEUE_WAIT_MS, 100, 1_800_000);
+}
 function milliseconds(value: unknown): number {
-  if (value === undefined) return 120_000;
+  if (value === undefined) return envInt("CAD_TIMEOUT_MS", DEFAULT_CAD_TIMEOUT_MS, 100, 900_000);
   if (
     typeof value !== "number" ||
     !Number.isInteger(value) ||

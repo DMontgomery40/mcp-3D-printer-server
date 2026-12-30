@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { identityFixture } from '../support/cache-executable.mjs';
 import { writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,7 +13,7 @@ const CACHE_KEY = /^[0-9a-f]{64}$/;
 test('changing a model with a semicolon in its filename changes the slice cache key', async () => {
   const directory = await trackedMkdtemp(path.join(os.tmpdir(), 'slice-cache-'));
   const model = path.join(directory, 'prototype;rev2.stl');
-  const run = { command: process.execPath, args: [model], outputs: [] };
+  const run = { command: await identityFixture(directory), args: [model], outputs: [] };
 
   await writeFile(model, 'solid first\nendsolid first\n');
   const first = await sliceCacheKey(run);
@@ -30,7 +31,7 @@ for (const option of ['--load-settings', '--load-filaments']) {
     const directory = await trackedMkdtemp(path.join(os.tmpdir(), 'slice-cache-'));
     const firstProfile = path.join(directory, 'first.json');
     const secondProfile = path.join(directory, 'second.json');
-    const run = { command: process.execPath, args: [option, `${firstProfile};${secondProfile}`], outputs: [] };
+    const run = { command: await identityFixture(directory), args: [option, `${firstProfile};${secondProfile}`], outputs: [] };
 
     await writeFile(firstProfile, '{}');
     await writeFile(secondProfile, '{"version":1}');

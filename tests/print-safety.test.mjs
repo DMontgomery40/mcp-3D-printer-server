@@ -36,7 +36,7 @@ async function server(t, env = {}, { preload, elicitation } = {}) {
 }
 
 /** Replaces every Bambu transport boundary in the server process and records attempts. */
-async function bambuBoundaries(t, { status = {}, slice, afterPublish } = {}) {
+async function bambuBoundaries(t, { status = {}, slice, afterPublish, nativeResult } = {}) {
   const dir = await trackedMkdtemp(path.join(os.tmpdir(), "bambu-boundaries-"));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const eventsPath = path.join(dir, "events.jsonl");
@@ -75,13 +75,13 @@ async function bambuBoundaries(t, { status = {}, slice, afterPublish } = {}) {
           ...(published ? ${JSON.stringify(afterPublish ?? {})} : {}) },
         observation: { source: "mqtt", requestedAt: now, receivedAt: now, identitySource: "report" } };
     };
-    STLManipulator.prototype.sliceSTL = async (input, ...rest) => {
+    STLManipulator.prototype.sliceSTLWithResult = async (input, ...rest) => {
       log({ action: "slice", input, bambuOptions: rest[6] ?? null });
       ${slice === "fail" ? 'throw new Error("Simulated slicer failure");'
         : slice === "slicer-error" ? 'throw new SlicerError("execution", "BambuStudio exited with code 206", { slicerType: "bambustudio", exitCode: 206 });'
         : slice === "aborted" ? 'throw new DOMException("Slice preparation cancelled", "AbortError");'
         : slice === "stalled" ? 'throw new SlicerStalled("Bambu Studio stopped slicing; nothing was sent to the printer.");'
-        : `return ${JSON.stringify(slice ?? "")} || input;`}
+        : `return {path:${JSON.stringify(slice ?? "")} || input,slicer_result:${JSON.stringify(nativeResult)}};`}
     };
   `);
   const events = async () => (await fs.readFile(eventsPath, "utf8").catch(() => "")).split("\n").filter(Boolean).map((line) => JSON.parse(line));
@@ -474,4 +474,25 @@ test("process_and_print_stl slices Bambu jobs for the requested nozzle and plate
   const slice = (await events()).find(({ action }) => action === "slice");
   assert.ok(slice, "the job must be sliced");
   assert.deepEqual(slice.bambuOptions, { bedType: "cool_plate", nozzleType: "hardened_steel" });
+});
+
+test("print_3mf and process_and_print_stl carry the warning from the actual automatic slice",async t=>{
+  const warning="There is a floating cantilever. Enable support or reorient.";
+  const nativeResult={return_code:0,sliced_plates:[{id:1,warning_message:warning}]};
+  for(const operation of ["print_3mf","process_and_print_stl"]){
+    const source=await bambuProject(t,{plateEntry:null});
+    const output=await bambuProject(t,{});
+    const {preload,events}=await bambuBoundaries(t,{slice:output,nativeResult});
+    const seen=[];
+    const client=await server(t,bambuEnv,{preload,elicitation:async r=>{seen.push(r.params.message);return decline()}});
+    const args=operation==="print_3mf"?{three_mf_path:source}:{stl_path:path.join(root,"test/sample_cube.stl"),extension_inches:0};
+    const result=await client.callTool({name:operation,arguments:args});
+    assert.deepEqual(seen,[warning],result.content?.[0]?.text);
+    assert.equal(result.isError,true);
+    assert.equal(result.structuredContent.code,"slicer-warning");
+    assert.equal(result.structuredContent.printOutcome,"not-sent");
+    assert.deepEqual(result.structuredContent.slicer_result,nativeResult);
+    assert.equal(result.structuredContent.slicer_report.failed,false);
+    assert.deepEqual((await events()).map(e=>e.action),["slice"]);
+  }
 });

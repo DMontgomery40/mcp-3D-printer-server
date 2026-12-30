@@ -1,5 +1,34 @@
 # Changelog
 
+## [1.2.117] – 2026-12-30
+
+- Correct design and physics engine errors found in a third audit. Every fix has a regression test with an expected value from a catalogue, data sheet, real slice or hand calculation.
+  - A part that rests on something must stay up at the weight of a light everyday slice, not only as solid plastic. The `phone_stand` example used to tip at Bambu Studio's stock settings and has a deeper foot.
+  - A screw mount needs a screw hole or a modelled screw, and the report gives the pull on the most loaded one. Held objects inside a wall and press fits above 0.15 mm per side are refused.
+  - Wording such as "car keys" or "model car" no longer counts as a part used in a vehicle.
+  - Magnet pull on steel stays at or below twelve published ratings instead of 23–34% above them. `service_c` lowers a named grade's weak end, and plain N52 and N55 stop at 60 °C.
+  - Indoor nylon beams use damp specimens as well as dried ones. `beam` compares root stress with published bending strength and says when the part can break inside its travel limit.
+  - Overhang checks flag a shallow slope over its whole length, pass round holes, and report a small room's true width.
+  - The sliced-toolpath check measures the gap to supported material instead of the path length, adds `longest_unsupported_path_mm`, no longer refuses a wide flange as floating, sees a 0.3 mm clearance as a gap, and checks vase walls that step out too far.
+  - The hinged box, threaded jar, cable clip and trigger capo stay correct when their sizes change.
+  - Two-nozzle advice is specific to H2D, H2C and X2D. Chamber heat is no longer suggested for PLA, PETG or TPU.
+  - The pull on the most loaded screw follows the usual rigid-plate bolt-group rule. Self-tapping screws, heat-set inserts and flexible parts are not refused as brutal press fits; `hardware` entries take `"fit": "thread"`, `"heat_set"` or `"press"`.
+  - Dried nylon strength is not taken for its strength in a room (`damp_low_mpa`), and a magnet of unknown grade stops at 60 °C.
+  - The sliced-toolpath check also catches slopes of 12–15° and short arms held at one end.
+  - Scan touch-up keeps the size of boxes, balls and pencil points, closes the underside of a ring as a ring, and leaves off a separate turntable. A flat piece that might be part of the object is reported as `possible_support` instead of removed.
+  - A ball held in its socket counts as retained, and a ball that fits through the mouth does not.
+- Slicing a 3MF with several plates in Bambu Studio keeps its layout. Studio used to move everything to the first plate, so a request for plate 2 came back empty and was reported as a success. A plate that comes out without G-code is now an error. Projects written by the design engine are placed on the bed they are sliced for, checked with real two-plate slices for the A1 mini, X1C, H2D and H2C.
+- The prime tower has its own position on every plate, and stays on an A1 mini's bed. Two-colour projects used to fail there with "G-code outside of the printable area".
+- Custom filament settings keep the separate values of each nozzle. Bambu's own ASA and PPA-CF temperatures are accepted on printers without a heated chamber.
+- `support_threshold_angle: 0` leaves Bambu Studio's own angle in place, because Studio's command line accepts only 1 to 90; OrcaSlicer keeps verifying `0` (PrusaSlicer still refuses support overrides).
+- Follow-up audit fixes across CAD, slicing, and cache safety:
+  - Layered beams retain per-layer strength, humidity, and conditioning evidence, calculate finite-rotation skin stress from each skin's actual modulus and solved strain, and preserve humidity and unknown-strength caveats in engineering answer receipts.
+  - Screw pull-out checks include pressing (`press_n`) and worst-direction shock loads; only explicitly identified fasteners crossing the mounting face count as anchors or receive wall-interference exemptions; vehicle-qualified mounts (`car door`, `car seat`, `truck bed`) stay classified as vehicle parts; and soft material elsewhere no longer exempts rigid bearing bores.
+  - Standalone magnetic coupling shares grade temperature ceilings with assembly checks, and local magnet pull readings must match service temperature and cannot override grade limits.
+  - Lower slopes no longer hide unrelated overhead cantilevers; bridge direction rows stay paired with their own anchor fraction; `cad_run` body blockers consistently set `ready: false`; `hinged_box` validates `lo >= 0`; scan repair checks coplanarity/adjacent geometry before joining opposite rims; and turntable removal shifts profile sampling to `h - cut` while requiring proximity and footprint overlap.
+  - Large multi-hundred-strand bridges sample every clipped interval's midpoint and report `coverage: "partial"` when a region exhausts its sampling budget; `effect_plate_temp` is included in `CONFIG_BLOCK` parsing; H3C High Flow custom filament provenance reads the compiled variant and validates proportionally scaled MVS bounds; incomplete multi-plate or zero-G-code slices fail before entering the cache; standalone processes keep `curr_bed_type` overrides; explicit `arrange: false` fits multi-plate layouts to the target bed; saved multi-plate 3MFs declaring another printer's bed and prime tower (such as X1C projects sliced for H2D or A1 mini) relocate plates and recompute unreachable per-plate tower coordinates; `sliceCacheKey` only hashes file-valued CLI arguments; and Bambu slicing & filament preset discovery include explicit `x2d` and `h2dpro` parity.
+  - 3MF plate discovery, filament assignment, bed-relocation splices, and skip-object parsing now run on streaming W3C XML (`saxes`) with root-namespace validation, full Unicode attribute handling, bounded nesting depth, >128 MiB streaming without tag truncation, accurate root/partial component part-mesh IDs, and single-plate unsliced `plate_1.json` base-filament preservation.
+
 ## [1.2.116] – 2026-12-29
 
 - Add `3d_effect_plate` (`"3D Effect Plate"`) across `bed_type` schemas, `inspectPrintFile`, Bambu Studio CLI slicing, and `manufacturing-check`, and clarify bed-type mismatch refusals so they name both the sliced file's plate and whether the compared plate came from `bed_type`, `BED_TYPE`, or the default `textured_plate` (ported from `bambu-printer-mcp` 1.1.145 / [#266](https://github.com/DMontgomery40/bambu-printer-mcp/issues/266)).

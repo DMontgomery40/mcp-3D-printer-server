@@ -29,7 +29,7 @@ export const CAD_EXAMPLE_ORDER = [
   "cable_clip", "wall_hook", "drawer_divider", "organizer_tray", "plant_pot", "knurled_knob", "phone_stand",
   "swept_hook", "loft_handle", "shelf_bracket", "broom_grip", "desk_edge_cable_holder", "threaded_jar",
   "desk_clamp_hook", "bag_clip", "hinged_box", "bistable_clicker", "chainmail", "trigger_capo",
-  "spring_grip_mount", "spring_grip_gauge", "axial_bar",
+  "spring_grip_mount", "spring_grip_gauge", "axial_bar", "magnetic_catch",
 ];
 
 function parse(name: string, script: string): CadExample {

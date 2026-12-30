@@ -45,7 +45,7 @@ test("single-colour MCP calls use a new printer report and never ignore a malfor
       appendFileSync(${JSON.stringify(countFile)}, "x");
       reads++;
       if (reads === 4) return {connected:true, model:"P1S", raw:{vt_tray:{tray_type:""}}};
-      if (reads === 8) return {connected:true, model:"H3C", raw:{model_id:"N10"}};
+      if (reads === 8) return {connected:true, model:"P3C", raw:{model_id:"N11"}};
       const ams = {tray_now:reads === 6 ? "254" : "0", ams:[{id:"0", tray:[
         {id:"0", state:11, tray_info_idx:"GFA00", tray_type:"PLA", tray_color:"000000FF"},
         {id:"2", state:11, tray_info_idx:"GFG01", tray_type:"PETG", tray_color:reads > 2 ? "FFFFFF80" : "77EDD780"}
@@ -110,9 +110,9 @@ test("single-colour MCP calls use a new printer report and never ignore a malfor
     const invalid = await call(args);
     assert.equal(invalid.isError, true, JSON.stringify(args));
   }
-  const configuredMonitor = await call({bambu_serial:"32XTEST", bambu_token:"test", bambu_model:"p1s"});
+  const configuredMonitor = await call({bambu_serial:"331TEST", bambu_token:"test", bambu_model:"p1s"});
   assert.equal(configuredMonitor.isError, true);
-  assert.match(configuredMonitor.content[0].text, /H3C feeds are unavailable/);
+  assert.match(configuredMonitor.content[0].text, /P3C feeds are unavailable/);
   await assert.rejects(fs.access(countFile), {code:"ENOENT"});
   const first = await call({});
   assert.notEqual(first.isError, true, first.content?.[0]?.text);
@@ -145,7 +145,7 @@ test("single-colour MCP calls use a new printer report and never ignore a malfor
   assert.equal(incompatible.single.profile, undefined);
   const monitor = await call({});
   assert.equal(monitor.isError, true);
-  assert.match(monitor.content[0].text, /H3C/);
+  assert.match(monitor.content[0].text, /P3C/);
   const badModel = await call({bambu_model:123});
   assert.equal(badModel.isError, true);
   assert.match(badModel.content[0].text, /[Mm]odel/);

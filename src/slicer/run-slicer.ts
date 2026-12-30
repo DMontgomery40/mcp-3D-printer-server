@@ -1,11 +1,12 @@
 import { spawn } from "node:child_process";
 import { SlicerError, tailText } from "./slicer-error.js";
-import { stalledSlicerError, watchForStall } from "./slicer-launch.js";
+import { drainStoppedSlicerGroup, stalledSlicerError, watchForStall } from "./slicer-launch.js";
 
 /** Bytes of each stream kept for diagnostics; verbose slicers are never truncated into a failure. */
 const OUTPUT_TAIL_BYTES = 64 * 1024;
 
 export interface SlicerRunOptions {
+  notices?: import("./slice-notices.js").CliNotices;
   command: string;
   args: string[];
   timeoutMs: number;
@@ -75,8 +76,8 @@ export function runSlicerProcess(options: SlicerRunOptions): Promise<SlicerRunRe
     // The child leads a new POSIX process group. Never signal the server's own group.
     const group = process.platform !== "win32";
     const child = spawn(command, args, { detached: group, stdio: ["ignore", "pipe", "pipe"], ...(env ? { env } : {}) });
-    child.stdout?.on("data", (chunk: Buffer) => stdout.push(chunk));
-    child.stderr?.on("data", (chunk: Buffer) => stderr.push(chunk));
+    child.stdout?.on("data", (chunk: Buffer) => { options.notices?.write("out",chunk); stdout.push(chunk); });
+    child.stderr?.on("data", (chunk: Buffer) => { options.notices?.write("err",chunk); stderr.push(chunk); });
 
     const cleanup = () => {
       clearTimeout(timeoutHandle);
@@ -89,7 +90,8 @@ export function runSlicerProcess(options: SlicerRunOptions): Promise<SlicerRunRe
       if (settled) return;
       settled = true;
       cleanup();
-      callback();
+      if (stopped && group) void drainStoppedSlicerGroup(child.pid).then(callback);
+      else callback();
     };
 
     const stop = (cause: NonNullable<typeof stopped>) => {

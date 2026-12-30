@@ -1,11 +1,12 @@
-import { isH3cExternal } from "./ams-rack.js";
+import { AMS_3H, h3cDock, isH3cExternal, isH3cFeed, isH3cTray } from "./ams-rack.js";
 
 /** Tray-value options. `dualNozzle` admits 255, the right/main nozzle external spool that
  * dual-nozzle printers report beside the left/deputy external spool 254 (Bambu Studio
  * VIRTUAL_TRAY_MAIN_ID / VIRTUAL_TRAY_DEPUTY_ID). Single-nozzle printers keep 254 only. */
-export interface AmsTrayValueOptions { dualNozzle?: boolean }
+export interface AmsTrayValueOptions { dualNozzle?: boolean; ams3h?: boolean }
 
 export function describeAmsTrayRange(options: AmsTrayValueOptions = {}): string {
+  if (options.ams3h) return "28–36 (H3C AMS-3H), 247–255 (dock external spool: 256 minus its dock number) or -1 (unused)";
   return options.dualNozzle
     ? "[-1, 15] (absolute tray), 128-253 (AMS-HT), 254 (left/deputy external) or 255 (right/main external)"
     : "[-1, 15] (absolute tray) or 128-254 (HT/external)";
@@ -23,9 +24,9 @@ export function normalizeBridgeAmsTrayValue(value: unknown, label: string, optio
 
   if (
     !Number.isInteger(numeric) ||
-    numeric < -1 ||
-    (numeric > 15 && numeric < 128) ||
-    numeric > (options.dualNozzle ? 255 : 254)
+    (options.ams3h
+      ? numeric !== -1 && !isH3cFeed(numeric)
+      : numeric < -1 || (numeric > 15 && numeric < 128) || numeric > (options.dualNozzle ? 255 : 254))
   ) {
     throw new Error(
       `${label} must be an integer in ${describeAmsTrayRange(options)}; got ${JSON.stringify(value)}`
@@ -59,7 +60,15 @@ export function hasAmsMappingInput(value: unknown): boolean {
   return value !== undefined && value !== null;
 }
 
-/** Flat wire entries use -1 for dual-nozzle virtual trays; ams_mapping2 identifies their spool. */
+/**
+ * use_ams as Bambu Studio 7aff212e sends it for an H3C (SelectMachine.cpp:3009-3033, 3836-3851). It counts only 254 and
+ * 255 as external, so a job on 247-253 alone still sends true, and one on 254 or 255 alone, or without an AMS, false.
+ */
+export function h3cUseAms(mapping: number[], raw: Record<string, any>): boolean {
+  return Array.isArray(raw.ams?.ams) && raw.ams.ams.length > 0 && mapping.some(tray => tray >= 0 && tray < 254);
+}
+
+/** Flat wire entries use -1 for dual-nozzle virtual trays, and for the same two on an H3C; ams_mapping2 identifies their spool. */
 export function bridgeAmsMappingValue(value: number, dualNozzle = false): number {
   return dualNozzle && (value === 254 || value === 255) ? -1 : value;
 }
@@ -103,6 +112,9 @@ export function trayColour(rawStatus: any, tray: number): string | undefined {
   if (isH3cExternal(tray)) {
     const slots: any[] = Array.isArray(rawStatus?.vir_slot) ? rawStatus.vir_slot : [];
     colour = slots.find(slot => Number(slot?.id) === tray)?.tray_color ?? (tray === 254 ? rawStatus?.vt_tray?.tray_color : undefined);
+  } else if (isH3cTray(tray)) {
+    const unit = units.find(candidate => Number(candidate?.id) === AMS_3H);
+    colour = (Array.isArray(unit?.tray) ? unit.tray : []).find((slot: any) => Number(slot?.id) === h3cDock(tray))?.tray_color;
   } else if (tray >= 128) {
     colour = units.find(unit => Number(unit?.id) === tray)?.tray?.[0]?.tray_color;
   } else if (tray >= 0) {

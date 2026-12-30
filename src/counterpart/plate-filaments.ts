@@ -76,36 +76,90 @@ const MAX_TEXT_BYTES = 8 * 1024 * 1024;
 const MAX_MESH_BYTES = 128 * 1024 * 1024;
 const MAX_MESH_TOTAL = 256 * 1024 * 1024;
 const MAX_FILAMENT = 64;
+const MAX_COMPONENT_DEPTH = 16;
+const MAX_COMPONENT_NODES = 1000;
 
-const words = (value: string) => value
-  .replace(/&(?:amp|lt|gt|quot|apos);/g, entity => ({ "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&apos;": "'" }[entity]!))
-  .replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 256);
+const words = (value: string) => value.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 256);
 
 type Settings = Map<string, string>;
 interface Part { id: string; subtype: string; name: string; settings: Settings }
 interface ObjectEntry { id: string; name: string; settings: Settings; parts: Part[] }
 
-const metadataOf = (block: string): Settings => new Map([...block.matchAll(/<metadata\s+key="([^"]+)"\s+value="([^"]*)"\s*\/?>/g)].map(match => [match[1], match[2]]));
+import {
+  parse3mfModel,
+  parseCustomGcodePerLayer,
+  parseLayerConfigRanges,
+  parseModelSettingsConfig,
+  scan3mfMeshTriangles,
+  type Parsed3mfComponentRef,
+  type Parsed3mfModel,
+} from "../slicer/xml-scan.js";
 
-/** model_settings.config objects with their own settings and parts (parts never nest). */
+/** model_settings.config objects with their own settings and parts (single-pass O(n) XML parse). */
 export function readModelObjects(settings: string): ObjectEntry[] {
-  return [...settings.matchAll(/<object\b[^>]*\bid="(\d+)"[^>]*>([\s\S]*?)<\/object>/g)].map(match => {
-    // A part may be self-closing (<part id="1" subtype="normal_part"/>): it has no settings of its own.
-    const parts = [...match[2].matchAll(/<part\b([^>]*?)(?:\/>|>([\s\S]*?)<\/part>)/g)].map(part => {
-      const own = metadataOf(part[2] ?? "");
-      return { id: /\bid="(\d+)"/.exec(part[1])?.[1] ?? "", subtype: /\bsubtype="([^"]+)"/.exec(part[1])?.[1] ?? "normal_part", name: words(own.get("name") ?? ""), settings: own };
-    });
-    const own = metadataOf(match[2].replace(/<part\b[^>]*?(?:\/>|>[\s\S]*?<\/part>)/g, ""));
-    return { id: match[1], name: words(own.get("name") ?? ""), settings: own, parts };
+  return parseModelSettingsConfig(settings).objects.flatMap(obj => {
+    if (!obj.id || !/^\d+$/.test(obj.id)) return [];
+    const parts = obj.parts.map(part => ({
+      id: part.id && /^\d+$/.test(part.id) ? part.id : "",
+      subtype: part.subtype || "normal_part",
+      name: words(part.settings.get("name") ?? ""),
+      settings: part.settings,
+    }));
+    return [{ id: obj.id, name: words(obj.settings.get("name") ?? ""), settings: obj.settings, parts }];
   });
 }
 
 /** An integer setting (Studio stores "0"/"1"/"3" strings; a project list keeps its first value). */
-function intOf(value: unknown): number | undefined {
+export function intOf(value: unknown): number | undefined {
   const first = Array.isArray(value) ? value[0] : value;
   if (typeof first === "number" && Number.isInteger(first)) return first;
   if (typeof first !== "string" || !/^\s*-?\d+\s*$/.test(first)) return undefined;
   return Number(first);
+}
+
+const FEATURE_FILAMENT_KEYS = ["wall_filament", "sparse_infill_filament", "solid_infill_filament"] as const;
+
+/**
+ * Resolves the effective filament slot(s) for a printable part/object using Bambu Studio's
+ * `bbs_3mf.cpp` single-volume import semantics and `PrintObject::region_config_from_model_volume`
+ * feature overrides. Shared by plate listing and project-filament validation.
+ */
+export function resolvePartFilaments(
+  object: ObjectEntry,
+  part: Part,
+  opts: {
+    studioProject: boolean;
+    componentCounts: Map<string, Map<string, number>>;
+    componentRefs?: Map<string, Parsed3mfComponentRef[]>;
+    rootMeshes: Set<string>;
+    config: Record<string, unknown>;
+    valid: (index: number | undefined) => index is number;
+  },
+): { effective: number[]; overrides: (number | undefined)[]; swatch: number } {
+  // bbs_3mf.cpp drops the volume extruder for a single volume. Count actual
+  // components, since an assembly can place one mesh more than once or reuse an id across files.
+  // Preserve part assignments in plain files without Studio project metadata.
+  const refs = opts.componentRefs?.get(object.id);
+  const counts = opts.componentCounts.get(object.id);
+  const single = refs
+    ? refs.length === 1 && refs[0]!.count === 1 && refs[0]!.objectId === part.id
+    : counts ? counts.size === 1 && counts.get(part.id) === 1 : opts.rootMeshes.has(object.id);
+  const volume = opts.studioProject && single && (!part.subtype || part.subtype === "normal_part")
+    ? undefined
+    : intOf(part.settings.get("extruder"));
+  const assigned = volume || intOf(object.settings.get("extruder")) || (opts.studioProject ? 1 : 0);
+  const base = opts.valid(assigned) ? assigned : 0;
+  // PrintObject::region_config_from_model_volume resolves each feature
+  // separately. An explicit zero at part level cancels an object override.
+  const overrides = FEATURE_FILAMENT_KEYS.map(key => intOf(part.settings.get(key)) ?? intOf(object.settings.get(key)));
+  const effective = FEATURE_FILAMENT_KEYS.map((key, i) => {
+    const choice = overrides[i];
+    const g = intOf(opts.config[key]) ?? 0;
+    return opts.valid(choice) ? choice : base || (opts.valid(g) ? g : 1);
+  });
+  // A single swatch cannot describe multiple features. Preserve the assigned
+  // colour if it prints, otherwise show the wall instead of an unused spool.
+  return { effective, overrides, swatch: effective.includes(base) ? base : effective[0] };
 }
 function boolOf(value: unknown): boolean | undefined {
   const first = Array.isArray(value) ? value[0] : value;
@@ -171,29 +225,44 @@ async function readPainting(zip: ArchiveReader, paths: Set<string>, limits: Pain
     const bytes = await readArchiveBytes(zip, path);
     if (!bytes) continue;
     if (bytes.length > limits.meshBytes || (total += bytes.length) > limits.totalBytes) { unread.add(path); continue; }
-    if (!bytes.includes("paint_color=\"")) continue;
-    const text = bytes.toString("utf8");
-    for (const object of text.matchAll(/<object\b[^>]*\bid="(\d+)"[^>]*>([\s\S]*?)<\/object>/g)) {
-      const paint: MeshPaint = { states: new Set(), ownFilament: false };
-      for (const triangle of object[2].matchAll(/<triangle\b([^>]*)\/?>/g)) {
-        const value = /\bpaint_color="([0-9A-Fa-f]*)"/.exec(triangle[1])?.[1];
-        if (!value) { paint.ownFilament = true; continue; }
-        for (const state of paintedStates(value)) {
-          if (state === 0) paint.ownFilament = true;
-          else paint.states.add(state);
-        }
+    if (!bytes.includes("paint_color")) continue;
+    scan3mfMeshTriangles(bytes, (oid, value) => {
+      const key = `${path}#${oid}`;
+      let paint = result.get(key);
+      if (!paint) {
+        paint = { states: new Set(), ownFilament: false };
+        result.set(key, paint);
       }
-      result.set(`${path}#${object[1]}`, paint);
-    }
+      if (!value || !/^[0-9A-Fa-f]*$/.test(value)) { paint.ownFilament = true; return; }
+      for (const state of paintedStates(value)) {
+        if (state === 0) paint.ownFilament = true;
+        else paint.states.add(state);
+      }
+    });
   }
   return { painting: result, unread };
 }
 
 interface ProjectFilaments { colours: string[]; materials: string[]; ids: string[]; config: Record<string, unknown> }
 
+/** Total filament slots declared across all Bambu Studio / OrcaSlicer project_settings.config arrays. */
+export function declaredFilamentCount(config: Record<string, unknown>): number {
+  const len = (key: string) => (Array.isArray(config[key]) ? (config[key] as unknown[]).length : 0);
+  return Math.max(
+    0,
+    len("filament_settings_id"),
+    len("filament_type"),
+    len("filament_ids"),
+    len("filament_id"),
+    len("filament_diameter"),
+    len("filament_colour"),
+  );
+}
+
 function projectFilaments(config: Record<string, unknown>): ProjectFilaments {
   const list = (key: string): string[] => Array.isArray(config[key]) ? (config[key] as unknown[]).map(String) : [];
-  return { colours: list("filament_colour"), materials: list("filament_type"), ids: list("filament_ids"), config };
+  const ids = list("filament_ids");
+  return { colours: list("filament_colour"), materials: list("filament_type"), ids: ids.length ? ids : list("filament_id"), config };
 }
 
 function describe(index: number, project: ProjectFilaments, name?: string): PlateFilament {
@@ -209,8 +278,8 @@ export interface PlateLayout {
   number: number;
   /** model_settings.config object ids with an instance on this plate, in plate order. */
   objectIds: string[];
-  /** Each copy on the plate: its object and that object's instance_id (model_settings.config <model_instance>). */
-  instances?: { objectId: string; instanceId: number }[];
+  /** Each copy on the plate: its object and, when declared, that object's instance_id (model_settings.config <model_instance>). */
+  instances?: { objectId: string; instanceId?: number }[];
   /** Metadata/plate_N.json filament_ids (0-based) when the file holds this plate's slice. */
   slicedFilamentIds?: number[];
   /** The file has no plate metadata: this one plate holds every build item. */
@@ -227,167 +296,348 @@ async function configText(zip: ArchiveReader, name: string) {
   return bytes.toString("utf8");
 }
 
-export async function studioSettings(zip: ArchiveReader, model: string) {
+export async function studioSettings(zip: ArchiveReader, model: string | Buffer | Parsed3mfModel, preloadedConfig?: Record<string, unknown>) {
   let config: Record<string, unknown> = {};
-  try {
-    const parsed = JSON.parse(await configText(zip, "Metadata/project_settings.config") || "{}") as unknown;
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) config = parsed as Record<string, unknown>;
-  } catch { /* a project without readable settings declares no filaments */ }
+  if (preloadedConfig !== undefined) {
+    config = preloadedConfig;
+  } else {
+    const raw = await configText(zip, "Metadata/project_settings.config");
+    try {
+      const parsed = JSON.parse(raw || "{}") as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) config = parsed as Record<string, unknown>;
+    } catch { /* a project without readable JSON settings declares no filaments */ }
+  }
   // The Studio loader supplies filament 1 for an unassigned object. A simple project
   // without Studio settings can instead declare only project-wide feature colours.
-  const studioProject = Array.isArray(config.filament_settings_id) || /<metadata\b[^>]*\bname="BambuStudio:3mfVersion"/.test(model);
+  let hasStudioVersion = false;
+  if (!Array.isArray(config.filament_settings_id)) {
+    const parsed = typeof model === "string" || Buffer.isBuffer(model) ? parse3mfModel(model) : model;
+    hasStudioVersion = parsed.metadata.has("BambuStudio:3mfVersion");
+  }
+  const studioProject = Array.isArray(config.filament_settings_id) || hasStudioVersion;
   return { config, studioProject };
+}
+
+export interface PlateFilamentsOptions {
+  declaredCount?: number;
+  projectConfig?: Record<string, unknown>;
 }
 
 /**
  * The filaments each plate prints with, keyed by plate number. `settings` is model_settings.config, `model` the root
- * 3D/3dmodel.model text.
+ * 3D/3dmodel.model text, Buffer, or already-streamed `Parsed3mfModel`.
  */
-export async function plateFilaments(zip: ArchiveReader, settings: string, model: string, plates: PlateLayout[], limits: PaintLimits = PAINT_LIMITS)
+export async function plateFilaments(zip: ArchiveReader, settings: string, model: string | Buffer | Parsed3mfModel, plates: PlateLayout[], limits: PaintLimits = PAINT_LIMITS, options: PlateFilamentsOptions = {})
   : Promise<{ plates: Map<number, PlateFilament[]>; incomplete: Set<number>; project: PlateFilament[]; buildItems: Map<number, number[]>; parts: Map<number, PlatePart[]>; partsTruncated: Map<number, number> }> {
-  const { config, studioProject } = await studioSettings(zip, model);
+  const parsedModel = typeof model === "string" || Buffer.isBuffer(model) ? parse3mfModel(model) : model;
+  const { config, studioProject } = await studioSettings(zip, parsedModel, options.projectConfig);
   const project = projectFilaments(config);
-  const declared = Math.min(MAX_FILAMENT, Math.max(project.colours.length, project.materials.length, project.ids.length));
+  const declared = Math.min(MAX_FILAMENT, Math.max(declaredFilamentCount(config), options.declaredCount ?? 0));
   const valid = (index: number | undefined): index is number => index !== undefined && Number.isInteger(index) && index >= 1 && index <= MAX_FILAMENT && (!declared || index <= declared);
+  const orderedPlates = [...plates].sort((a, b) => a.number - b.number);
 
   const objects = new Map(readModelObjects(settings).map(object => [object.id, object]));
-  // Root objects' components: which sub-object mesh in which file each part is (part id = component objectid).
-  const components = new Map<string, Map<string, string>>();
-  // Root objects that are meshes themselves (a plain 3MF): their own id is the part.
-  const rootMeshes = new Set<string>();
-  // How often each root object places each component mesh, and the root model's own object names (a plain 3MF's).
-  const componentCounts = new Map<string, Map<string, number>>();
+  const componentRefs = parsedModel.componentRefs;
+  const rootMeshes = parsedModel.rootMeshes;
+  const componentCounts = parsedModel.componentCounts;
   const modelNames = new Map<string, string>();
-  // An <object .../> closes itself: its (empty) body never runs on into the next object's.
-  for (const object of model.matchAll(/<(?:\w+:)?object\b([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:\w+:)?object>)/g)) {
-    const objectId = /\bid="(\d+)"/.exec(object[1])?.[1];
-    if (!objectId) continue;
-    const body = object[2] ?? "";
-    const named = /\bname="([^"]*)"/.exec(object[1])?.[1];
-    if (named) modelNames.set(objectId, words(named));
-    if (/<(?:\w+:)?mesh[\s>]/.test(body)) rootMeshes.add(objectId);
-    const parts = new Map<string, string>();
-    const counts = new Map<string, number>();
-    for (const component of body.matchAll(/<(?:\w+:)?component\b([^>]*)\/?>/g)) {
-      const path = /\b(?:\w+:)?path="\/?([^"]+)"/.exec(component[1])?.[1];
-      const id = /\bobjectid="(\d+)"/.exec(component[1])?.[1];
-      // Studio keys a component by (path, objectid); one without p:path names a mesh object in the root model
-      // itself, keyed by the root's empty path (bbs_3mf.cpp:4131-4148, 3891).
-      if (id) { parts.set(id, path || "3D/3dmodel.model"); counts.set(id, (counts.get(id) ?? 0) + 1); }
-    }
-    if (parts.size) { components.set(objectId, parts); componentCounts.set(objectId, counts); }
+  for (const [oid, name] of parsedModel.objectNames) {
+    const cleaned = words(name);
+    if (cleaned) modelNames.set(oid, cleaned);
   }
   // Model object order (1-based in layer_config_ranges.xml): the build items' order, as Studio creates the objects.
-  const buildItems = [...model.matchAll(/<(?:\w+:)?item\b([^>]*)\/?>/g)].map(item => item[1]);
-  const order = [...new Set(buildItems.flatMap(item => /\bobjectid="(\d+)"/.exec(item)?.[1] ?? []))];
+  const buildItems = parsedModel.buildItems;
+  const order = [...new Set(buildItems.flatMap(item => /^\d+$/.test(item.objectId) ? [item.objectId] : []))];
   // Each build item adds its object's next instance, with its own printable flag (bbs_3mf.cpp:4183-4185, 4375-4380);
   // a plate names its copies by object_id and instance_id (bbs_3mf.cpp:4717-4719), and the CLI skips each copy that
   // isn't printable (PartPlate.cpp:1311-1322).
+  const itemObject = buildItems.map(item => /^\d+$/.test(item.objectId) ? item.objectId : undefined);
+  const objectItems = new Map<string, number[]>();
   const printableItems = new Map<string, boolean[]>();
-  for (const item of buildItems) {
-    const id = /\bobjectid="(\d+)"/.exec(item)?.[1];
-    if (id) printableItems.set(id, [...(printableItems.get(id) ?? []), !/\bprintable="(?:0|false)"/.test(item)]);
+  itemObject.forEach((objectId, index) => {
+    if (!objectId) return;
+    const indices = objectItems.get(objectId);
+    if (indices) indices.push(index);
+    else objectItems.set(objectId, [index]);
+    const flags = printableItems.get(objectId);
+    const printable = buildItems[index]!.printable;
+    if (flags) flags.push(printable);
+    else printableItems.set(objectId, [printable]);
+  });
+
+  // Resolve explicit instance_id ownership across all plates (in deterministic numeric plate order) before assigning
+  // unspecified copies. For build_items/mesh export, unclaimed copies are allocated disjointly so no copy exports twice;
+  // for filament safety, when multiple plates omit instance_id for the same object, every ambiguous plate conservatively
+  // considers all unclaimed copies of that object so plate ordering can never drop a printable material slot.
+  const claimedInstances = new Map<string, Set<number>>();
+  const unspecifiedPlateCount = new Map<string, number>();
+  for (const plate of orderedPlates) {
+    const plateUnspecified = new Set<string>();
+    for (const copy of plate.instances ?? []) {
+      if (copy.instanceId !== undefined) {
+        let set = claimedInstances.get(copy.objectId);
+        if (!set) { set = new Set(); claimedInstances.set(copy.objectId, set); }
+        set.add(copy.instanceId);
+      } else {
+        plateUnspecified.add(copy.objectId);
+      }
+    }
+    for (const oid of plateUnspecified) {
+      unspecifiedPlateCount.set(oid, (unspecifiedPlateCount.get(oid) ?? 0) + 1);
+    }
+  }
+  const unclaimedSnapshot = new Map<string, number[]>();
+  const unclaimedPools = new Map<string, number[]>();
+  for (const [oid, indices] of objectItems) {
+    const claimed = claimedInstances.get(oid);
+    const unclaimed = indices.map((_, k) => k).filter(k => !claimed?.has(k));
+    unclaimedSnapshot.set(oid, unclaimed);
+    unclaimedPools.set(oid, [...unclaimed]);
+  }
+  interface ResolvedCopy { objectId: string; itemCopyIndices?: number[]; filamentCopyIndices?: number[] }
+  const resolvedPlateInstances = new Map<number, ResolvedCopy[]>();
+  for (const plate of orderedPlates) {
+    if (!plate.instances?.length) continue;
+    const resolved: ResolvedCopy[] = [];
+    for (const copy of plate.instances) {
+      if (copy.instanceId !== undefined) {
+        resolved.push({ objectId: copy.objectId, itemCopyIndices: [copy.instanceId], filamentCopyIndices: [copy.instanceId] });
+      } else if (!objectItems.has(copy.objectId)) {
+        resolved.push({ objectId: copy.objectId });
+      } else {
+        const allUnclaimed = unclaimedSnapshot.get(copy.objectId) ?? [];
+        const pool = unclaimedPools.get(copy.objectId) ?? [];
+        if ((unspecifiedPlateCount.get(copy.objectId) ?? 0) > 1) {
+          const next = pool.shift();
+          resolved.push({
+            objectId: copy.objectId,
+            itemCopyIndices: next !== undefined ? [next] : [],
+            filamentCopyIndices: [...allUnclaimed],
+          });
+        } else {
+          resolved.push({
+            objectId: copy.objectId,
+            itemCopyIndices: [...allUnclaimed],
+            filamentCopyIndices: [...allUnclaimed],
+          });
+        }
+      }
+    }
+    resolvedPlateInstances.set(plate.number, resolved);
   }
   const printableCopy = (objectId: string, instanceId?: number) => {
     const flags = printableItems.get(objectId);
     if (!flags) return true;
     return instanceId === undefined ? flags.some(Boolean) : flags[instanceId] !== false;
   };
+  const printableResolvedCopy = (copy: ResolvedCopy) => {
+    const flags = printableItems.get(copy.objectId);
+    if (!flags) return true;
+    if (copy.filamentCopyIndices === undefined) return flags.some(Boolean);
+    return copy.filamentCopyIndices.some(idx => flags[idx] !== false);
+  };
 
   const rangeExtruders = new Map<string, number[]>();
   const ranges = await configText(zip, "Metadata/layer_config_ranges.xml");
-  for (const object of ranges.matchAll(/<object\b[^>]*\bid="(\d+)"[^>]*>([\s\S]*?)<\/object>/g)) {
-    const objectId = order[Number(object[1]) - 1];
-    if (!objectId) continue;
-    // A range's extruder sets all three feature filaments; a range's own feature filament overrides one
-    // (apply_to_print_region_config and resolve_filament_value, PrintObject.cpp:3069-3079, 3134-3137).
-    rangeExtruders.set(objectId, [...object[2].matchAll(/<option\s+opt_key="(?:extruder|wall_filament|sparse_infill_filament|solid_infill_filament)"\s*>\s*(\d+)\s*<\/option>/g)].map(match => Number(match[1])).filter(id => id > 0));
+  for (const [idx, extruders] of parseLayerConfigRanges(ranges)) {
+    const objectId = order[idx - 1];
+    if (objectId) rangeExtruders.set(objectId, extruders);
   }
-  const toolChanges = new Map<number, number[]>();
-  const custom = await configText(zip, "Metadata/custom_gcode_per_layer.xml");
-  for (const plate of custom.matchAll(/<plate>([\s\S]*?)<\/plate>/g)) {
-    const id = Number(/<plate_info\b[^>]*\bid="(\d+)"/.exec(plate[1])?.[1]);
-    if (!Number.isInteger(id)) continue;
-    toolChanges.set(id, [...plate[1].matchAll(/<layer\b([^>]*)\/?>/g)]
-      .filter(layer => /\btype="2"/.test(layer[1]))
-      .map(layer => Number(/\bextruder="(\d+)"/.exec(layer[1])?.[1])));
-  }
+  const toolChanges = parseCustomGcodePerLayer(await configText(zip, "Metadata/custom_gcode_per_layer.xml"));
+
+  // Bounded recursive component resolver so nested components (root-only or external sub-models) discover every leaf
+  // mesh file for paint scanning and fail closed (marking the plate incomplete) on missing/empty/wrong-ID/unread/deep/cyclic assemblies.
+  const ROOT_MODEL = "3D/3dmodel.model";
+  const loadedModels = new Map<string, Parsed3mfModel | "unread" | "missing">([[ROOT_MODEL, parsedModel]]);
+  let modelBytesTotal = 0;
+  const loadModelForComponents = async (modelPath: string): Promise<Parsed3mfModel | "unread" | "missing"> => {
+    const cached = loadedModels.get(modelPath);
+    if (cached !== undefined) return cached;
+    if (!hasArchiveEntry(zip, modelPath)) {
+      loadedModels.set(modelPath, "missing");
+      return "missing";
+    }
+    const size = archiveEntrySize(zip, modelPath);
+    if (size !== undefined && (size > limits.meshBytes || modelBytesTotal + size > limits.totalBytes)) {
+      loadedModels.set(modelPath, "unread");
+      return "unread";
+    }
+    const bytes = await readArchiveBytes(zip, modelPath);
+    if (!bytes) {
+      loadedModels.set(modelPath, "missing");
+      return "missing";
+    }
+    if (bytes.length > limits.meshBytes || (modelBytesTotal += bytes.length) > limits.totalBytes) {
+      loadedModels.set(modelPath, "unread");
+      return "unread";
+    }
+    try {
+      const parsed = parse3mfModel(bytes, modelPath);
+      loadedModels.set(modelPath, parsed);
+      return parsed;
+    } catch {
+      loadedModels.set(modelPath, "unread");
+      return "unread";
+    }
+  };
+  interface LeafMeshRef { path: string; objectId: string }
+  interface ResolvedLeaves { leaves: LeafMeshRef[]; unresolved: boolean }
+  const resolvedLeafCache = new Map<string, ResolvedLeaves>();
+  const resolveLeaves = async (startPath: string, startObjectId: string, isComponent: boolean): Promise<ResolvedLeaves> => {
+    const cacheKey = `${isComponent ? "c" : "r"}:${startPath}#${startObjectId}`;
+    const cached = resolvedLeafCache.get(cacheKey);
+    if (cached) return cached;
+    const leaves: LeafMeshRef[] = [];
+    const seenLeaves = new Set<string>();
+    let unresolved = false;
+    let visited = 0;
+    const walk = async (modelPath: string, objectId: string, depth: number, ancestors: Set<string>): Promise<void> => {
+      if (depth > MAX_COMPONENT_DEPTH || ++visited > MAX_COMPONENT_NODES) {
+        unresolved = true;
+        return;
+      }
+      const nodeKey = `${modelPath}#${objectId}`;
+      if (ancestors.has(nodeKey)) {
+        unresolved = true;
+        return;
+      }
+      const loaded = await loadModelForComponents(modelPath);
+      if (loaded === "unread" || loaded === "missing") {
+        unresolved = true;
+        return;
+      }
+      const hasMesh = (isComponent || depth > 0) ? loaded.nonEmptyMeshes.has(objectId) : loaded.rootMeshes.has(objectId);
+      const children = loaded.componentRefs.get(objectId);
+      if (!hasMesh && !children?.length) {
+        unresolved = true;
+        return;
+      }
+      if (hasMesh && !seenLeaves.has(nodeKey)) {
+        seenLeaves.add(nodeKey);
+        leaves.push({ path: modelPath, objectId });
+      }
+      if (children?.length) {
+        ancestors.add(nodeKey);
+        for (const child of children) {
+          await walk(child.path, child.objectId, depth + 1, ancestors);
+        }
+        ancestors.delete(nodeKey);
+      }
+    };
+    await walk(startPath, startObjectId, 0, new Set());
+    const out: ResolvedLeaves = { leaves, unresolved };
+    resolvedLeafCache.set(cacheKey, out);
+    return out;
+  };
 
   // Painting decides an unsliced plate's filaments, and marks painted parts on every plate. Unsliced plates' meshes
   // come first, so the read budget goes to the filament lists before the painted marks.
   const paintPaths = new Set<string>();
-  for (const sliced of [false, true]) for (const plate of plates) if (!!plate.slicedFilamentIds === sliced) for (const objectId of plate.objectIds)
-    for (const path of components.get(objectId)?.values() ?? []) paintPaths.add(path);
+  const collectObjectPaintPaths = async (objectId: string) => {
+    const refs = componentRefs.get(objectId);
+    if (refs?.length) {
+      for (const ref of refs) {
+        const { leaves } = await resolveLeaves(ref.path, ref.objectId, true);
+        for (const leaf of leaves) paintPaths.add(leaf.path);
+      }
+    } else if (rootMeshes.has(objectId)) {
+      paintPaths.add(ROOT_MODEL);
+    }
+  };
+  for (const sliced of [false, true]) for (const plate of orderedPlates) if (!!plate.slicedFilamentIds === sliced) {
+    for (const objectId of plate.objectIds) await collectObjectPaintPaths(objectId);
+    for (const copy of plate.instances ?? []) await collectObjectPaintPaths(copy.objectId);
+    if (plate.allItems) for (const item of buildItems) await collectObjectPaintPaths(item.objectId);
+  }
   // A build item whose object is itself the mesh (a plain 3MF) keeps its painting in the root model.
-  const ROOT_MODEL = "3D/3dmodel.model";
-  if (buildItems.some(item => rootMeshes.has(/\bobjectid="(\d+)"/.exec(item)?.[1] ?? ""))) paintPaths.add(ROOT_MODEL);
+  if (buildItems.some(item => rootMeshes.has(item.objectId))) paintPaths.add(ROOT_MODEL);
   const { painting, unread } = await readPainting(zip, paintPaths, limits);
   // Plates with a part whose painting couldn't be read: they list every declared filament and say they're incomplete.
   const incomplete = new Set<number>();
 
   const global = (key: string) => intOf(config[key]) ?? 0;
-  const FEATURES = ["wall_filament", "sparse_infill_filament", "solid_infill_filament"] as const;
+  const FEATURES = FEATURE_FILAMENT_KEYS;
   const noPart: Part = { id: "", subtype: "normal_part", name: "", settings: new Map() };
 
   function partFilaments(object: ObjectEntry, part: Part) {
-    // bbs_3mf.cpp drops the volume extruder for a single volume. Count actual
-    // components, since an assembly can place one mesh more than once.
-    // Preserve part assignments in plain files without Studio project metadata.
-    const counts = componentCounts.get(object.id);
-    const single = counts ? counts.size === 1 && counts.get(part.id) === 1 : rootMeshes.has(object.id);
-    const volume = studioProject && single ? undefined : intOf(part.settings.get("extruder"));
-    const assigned = volume || intOf(object.settings.get("extruder")) || (studioProject ? 1 : 0);
-    const base = valid(assigned) ? assigned : 0;
-    // PrintObject::region_config_from_model_volume resolves each feature
-    // separately. An explicit zero at part level cancels an object override.
-    const overrides = FEATURES.map(key => intOf(part.settings.get(key)) ?? intOf(object.settings.get(key)));
-    const effective = FEATURES.map((key, i) => {
-      const choice = overrides[i];
-      return valid(choice) ? choice : base || (valid(global(key)) ? global(key) : 1);
-    });
-    // A single swatch cannot describe multiple features. Preserve the assigned
-    // colour if it prints, otherwise show the wall instead of an unused spool.
-    return { effective, overrides, swatch: effective.includes(base) ? base : effective[0] };
+    return resolvePartFilaments(object, part, { studioProject, componentCounts, componentRefs, rootMeshes, config, valid });
   }
 
   const result = new Map<number, PlateFilament[]>();
   const plateItems = new Map<number, number[]>();
   const plateParts = new Map<number, PlatePart[]>();
   const partsTruncated = new Map<number, number>();
-  const itemObject = buildItems.map(item => /\bobjectid="(\d+)"/.exec(item)?.[1]);
-  // The plate's copies as root build items (0-based, in build order): a copy is its object's instance_id-th item.
+  // The plate's copies as root build items (0-based, in build order), honoring cross-plate explicit instance_id ownership.
   const plateItemsOf = (plate: PlateLayout) => {
     const items = new Set<number>();
-    if (plate.instances?.length) for (const copy of plate.instances) {
-      let seen = -1;
-      const index = itemObject.findIndex(objectId => objectId === copy.objectId && ++seen === copy.instanceId);
-      if (index >= 0) items.add(index);
+    const resolved = resolvedPlateInstances.get(plate.number);
+    if (resolved?.length) for (const copy of resolved) {
+      const indices = objectItems.get(copy.objectId);
+      if (!indices) continue;
+      if (copy.itemCopyIndices !== undefined) {
+        for (const k of copy.itemCopyIndices) {
+          const itemIndex = indices[k];
+          if (itemIndex !== undefined) items.add(itemIndex);
+        }
+      } else {
+        for (const itemIndex of indices) items.add(itemIndex);
+      }
     }
     else itemObject.forEach((objectId, index) => { if (objectId && (plate.allItems || plate.objectIds.includes(objectId))) items.add(index); });
     return items;
   };
-  for (const plate of plates) {
+  for (const plate of orderedPlates) {
     const items = plateItemsOf(plate);
     plateItems.set(plate.number, [...items].sort((a, b) => a - b));
     // Each model part of the plate's objects once, in its own filament: what a client colours when it draws the plate.
     const drawn: PlatePart[] = [];
     for (const objectId of [...new Set([...items].map(index => itemObject[index]!))]) {
       const object = objects.get(objectId);
-      const meshes = components.get(objectId);
-      const entry = (id: string, name: string, filament: number) => {
-        const path = meshes?.get(id) ?? (id === objectId && rootMeshes.has(objectId) ? ROOT_MODEL : undefined);
-        const paint = path ? painting.get(`${path}#${id}`) : undefined;
-        const placed = componentCounts.get(objectId)?.get(id) ?? 1;
-        drawn.push({ object_id: Number(id), build_object_id: Number(objectId), ...(path && path !== "3D/3dmodel.model" ? { path: `/${path}` } : {}),
-          name: name || modelNames.get(id) || modelNames.get(objectId) || "",
-          filament: valid(filament) ? filament : 1, ...(paint?.states.size ? { painted: true as const } : {}), ...(placed > 1 ? { components: placed } : {}) });
+      const objRefs = componentRefs.get(objectId);
+      const entry = (id: string, name: string, filament: number, compPath?: string, compCount?: number) => {
+        const isComponent = compPath !== undefined;
+        const meshId = isComponent ? id : (!objRefs?.length && rootMeshes.has(objectId) ? objectId : id);
+        const path = isComponent ? compPath : (!objRefs?.length && rootMeshes.has(objectId) ? ROOT_MODEL : undefined);
+        const leafList = path ? (resolvedLeafCache.get(`${isComponent ? "c" : "r"}:${path}#${meshId}`)?.leaves ?? [{ path, objectId: meshId }]) : [];
+        const hasPaint = leafList.some(leaf => painting.get(`${leaf.path}#${leaf.objectId}`)?.states.size);
+        const placed = compCount ?? (componentCounts.get(objectId)?.get(meshId) ?? 1);
+        drawn.push({ object_id: Number(meshId), build_object_id: Number(objectId), ...(path && path !== "3D/3dmodel.model" ? { path: `/${path}` } : {}),
+          name: name || modelNames.get(meshId) || modelNames.get(objectId) || "",
+          filament: valid(filament) ? filament : 1, ...(hasPaint ? { painted: true as const } : {}), ...(placed > 1 ? { components: placed } : {}) });
       };
       if (object?.parts.length) {
-        for (const part of object.parts) if (part.subtype === "normal_part" && /^\d+$/.test(part.id))
-          entry(part.id, part.name || object.name, partFilaments(object, part).swatch);
+        const seenPartIds = new Set<string>();
+        let emittedRoot = false;
+        for (const part of object.parts) {
+          if (part.id) seenPartIds.add(part.id);
+          if (part.subtype !== "normal_part") continue;
+          if (objRefs?.length) {
+            for (const ref of objRefs) {
+              if (ref.objectId === part.id && /^\d+$/.test(ref.objectId)) {
+                entry(ref.objectId, part.name || object.name, partFilaments(object, part).swatch, ref.path, ref.count);
+              }
+            }
+          } else if (rootMeshes.has(objectId)) {
+            if (!emittedRoot) {
+              emittedRoot = true;
+              entry(objectId, part.name || object.name, partFilaments(object, part).swatch);
+            }
+          } else if (/^\d+$/.test(part.id)) {
+            entry(part.id, part.name || object.name, partFilaments(object, part).swatch);
+          }
+        }
+        // Include any component mesh in 3D/3dmodel.model omitted from partial model_settings.config <part> metadata.
+        if (objRefs?.length) {
+          const fallbackSwatch = partFilaments(object, noPart).swatch;
+          for (const ref of objRefs) {
+            if (!seenPartIds.has(ref.objectId) && /^\d+$/.test(ref.objectId)) {
+              entry(ref.objectId, object.name, fallbackSwatch, ref.path, ref.count);
+            }
+          }
+        }
       } else {
         const swatch = object ? partFilaments(object, noPart).swatch : global("wall_filament") || 1;
-        if (meshes) for (const id of meshes.keys()) entry(id, object?.name ?? "", swatch);
+        if (objRefs?.length) for (const ref of objRefs) entry(ref.objectId, object?.name ?? "", swatch, ref.path, ref.count);
         else if (rootMeshes.has(objectId)) entry(objectId, object?.name ?? "", swatch);
       }
     }
@@ -400,31 +650,89 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
       if (!used.has(index) || (!used.get(index) && name)) used.set(index, name || undefined);
     };
     // An object counts once on a plate when any of its copies there prints.
-    const printing = plate.instances?.length
-      ? [...new Set(plate.instances.filter(copy => printableCopy(copy.objectId, copy.instanceId)).map(copy => copy.objectId))]
+    const resolvedCopies = resolvedPlateInstances.get(plate.number);
+    const printing = resolvedCopies?.length
+      ? [...new Set(resolvedCopies.filter(copy => printableResolvedCopy(copy)).map(copy => copy.objectId))]
       : plate.objectIds.filter(objectId => printableCopy(objectId));
     for (const objectId of printing) {
       const object = objects.get(objectId);
       if (!object) continue;
-      const parts = object.parts.length ? object.parts : [noPart];
-      for (const part of parts) {
-        if (["negative_part", "support_blocker", "support_enforcer"].includes(part.subtype)) continue;
-        const { effective, overrides } = partFilaments(object, part);
+      const objRefs = componentRefs.get(objectId);
+      const hasRootMesh = rootMeshes.has(objectId);
+      const coveredComponentIds = new Set<string>();
+      const applyPart = async (part: Part, meshPath: string | undefined, meshId: string | undefined, isComponent = false) => {
         const label = part.name || object.name;
-        const path = components.get(objectId)?.get(part.id);
-        const paint = path ? painting.get(`${path}#${part.id}`) : undefined;
-        // Its mesh is past the read limits: any declared filament may be painted on, so all of them are offered
-        // (a spare row, never a missing one), and the plate is marked incomplete.
-        // A sliced plate needs no painting: Studio's plate_N.json names its filaments, whatever another plate shares.
-        if (path && unread.has(path) && part.subtype === "normal_part" && !plate.slicedFilamentIds) {
+        if (part.subtype === "modifier_part") {
+          add(intOf(part.settings.get("extruder")), label);
+          for (const key of FEATURES) add(intOf(part.settings.get(key)), label);
+          return;
+        }
+        const { effective, overrides } = partFilaments(object, part);
+        if (!meshPath || !meshId) {
+          for (const index of effective) add(index, label);
+          return;
+        }
+        const resolved = await resolveLeaves(meshPath, meshId, isComponent);
+        if (resolved.unresolved && part.subtype === "normal_part" && !plate.slicedFilamentIds) {
           incomplete.add(plate.number);
           for (let index = 1; index <= declared; index++) add(index);
         }
-        for (const state of paint?.states ?? []) if (part.subtype === "normal_part") add(state, label);
-        // Paint applies to model parts only. A completely painted part no
-        // longer needs its underlying colour, but explicit features still count.
-        const covered = part.subtype === "normal_part" && paint && !paint.ownFilament;
-        for (const index of covered ? overrides : effective) add(index, label);
+        if (!resolved.leaves.length) {
+          for (const index of effective) add(index, label);
+          return;
+        }
+        let anyUncovered = false;
+        for (const leaf of resolved.leaves) {
+          const paint = painting.get(`${leaf.path}#${leaf.objectId}`);
+          // Its mesh is past the read limits: any declared filament may be painted on, so all of them are offered
+          // (a spare row, never a missing one), and the plate is marked incomplete.
+          // A sliced plate needs no painting: Studio's plate_N.json names its filaments, whatever another plate shares.
+          if (unread.has(leaf.path) && part.subtype === "normal_part" && !plate.slicedFilamentIds) {
+            incomplete.add(plate.number);
+            for (let index = 1; index <= declared; index++) add(index);
+          }
+          for (const state of paint?.states ?? []) if (part.subtype === "normal_part") add(state, label);
+          // Paint applies to model parts only. A completely painted part no
+          // longer needs its underlying colour, but explicit features still count.
+          if (!(part.subtype === "normal_part" && paint && !paint.ownFilament)) anyUncovered = true;
+        }
+        for (const index of anyUncovered ? effective : overrides) add(index, label);
+      };
+      if (object.parts.length) {
+        let hasNormalPart = false;
+        for (const part of object.parts) {
+          if (part.id) coveredComponentIds.add(part.id);
+          if (["negative_part", "support_blocker", "support_enforcer"].includes(part.subtype)) continue;
+          if (!part.subtype || part.subtype === "normal_part") hasNormalPart = true;
+          if (part.subtype === "modifier_part") {
+            await applyPart(part, undefined, undefined);
+          } else if (objRefs?.length) {
+            const matchedRefs = objRefs.filter(ref => ref.objectId === part.id);
+            if (matchedRefs.length) {
+              for (const ref of matchedRefs) await applyPart(part, ref.path, ref.objectId, true);
+            } else {
+              await applyPart(part, undefined, undefined);
+            }
+          } else if (hasRootMesh) {
+            await applyPart(part, ROOT_MODEL, objectId, false);
+          } else {
+            await applyPart(part, undefined, undefined);
+          }
+        }
+        // Any component mesh present in 3D/3dmodel.model whose ID was omitted from model_settings.config <part> list.
+        if (objRefs?.length) {
+          for (const ref of objRefs) {
+            if (!coveredComponentIds.has(ref.objectId)) await applyPart({ ...noPart, id: ref.objectId }, ref.path, ref.objectId, true);
+          }
+        } else if (hasRootMesh && !hasNormalPart) {
+          await applyPart(noPart, ROOT_MODEL, objectId, false);
+        }
+      } else if (objRefs?.length) {
+        for (const ref of objRefs) {
+          await applyPart({ ...noPart, id: ref.objectId }, ref.path, ref.objectId, true);
+        }
+      } else {
+        await applyPart(noPart, hasRootMesh ? ROOT_MODEL : undefined, hasRootMesh ? objectId : undefined, false);
       }
       for (const extruder of rangeExtruders.get(objectId) ?? []) add(extruder, object.name);
       // Support and raft as the slice resolves them: each setting the object's own, else the project's, one key at a
@@ -439,15 +747,77 @@ export async function plateFilaments(zip: ArchiveReader, settings: string, model
       }
     }
     for (const extruder of toolChanges.get(plate.number) ?? []) add(extruder);
-    // Objects the settings don't describe (a plain 3MF) name no extruder: the project's feature filaments print them,
-    // else filament 1 (ModelVolume::extruder_id's default).
-    if (!used.size && (plate.objectIds.some(id => !objects.has(id)) || (!objects.size && buildItems.length)))
-      for (const key of FEATURES) add(global(key) > 0 ? global(key) : 1);
-    // Painting on such an object's own mesh prints its painted filaments.
+    // Printable objects omitted from model_settings.config (plain 3MFs or mixed projects):
+    // each mesh uses project feature filaments (else filament 1) unless completely painted over,
+    // plus any painted states and the unread-mesh fallback.
+    const unconfiguredHandled = new Set<string>();
+    const unconfiguredCandidateIds = new Set<string>();
     for (const index of items) {
       const objectId = itemObject[index];
-      if (objectId && !objects.get(objectId)?.parts.length && rootMeshes.has(objectId))
-        for (const state of painting.get(`${ROOT_MODEL}#${objectId}`)?.states ?? []) add(state, objects.get(objectId)?.name || undefined);
+      if (objectId && buildItems[index]?.printable !== false && !objects.has(objectId)) unconfiguredCandidateIds.add(objectId);
+    }
+    for (const copy of resolvedCopies ?? []) {
+      if (!objects.has(copy.objectId) && objectItems.has(copy.objectId) && printableResolvedCopy(copy)) {
+        unconfiguredCandidateIds.add(copy.objectId);
+      }
+    }
+    for (const objectId of unconfiguredCandidateIds) {
+      if (unconfiguredHandled.has(objectId)) continue;
+      unconfiguredHandled.add(objectId);
+      const objRefs = componentRefs.get(objectId);
+      const refs: Array<[string, string, boolean]> = objRefs?.length
+        ? objRefs.map(ref => [ref.path, ref.objectId, true])
+        : rootMeshes.has(objectId) ? [[ROOT_MODEL, objectId, false]] : [];
+      const baseLabel = modelNames.get(objectId);
+      if (!refs.length) {
+        for (const key of FEATURES) add(global(key) > 0 ? global(key) : 1, baseLabel);
+      } else {
+        for (const [meshPath, meshId, isComp] of refs) {
+          const resolved = await resolveLeaves(meshPath, meshId, isComp);
+          if (resolved.unresolved && !plate.slicedFilamentIds) {
+            incomplete.add(plate.number);
+            for (let f = 1; f <= declared; f++) add(f);
+          }
+          if (!resolved.leaves.length) {
+            for (const key of FEATURES) add(global(key) > 0 ? global(key) : 1, baseLabel);
+            continue;
+          }
+          for (const leaf of resolved.leaves) {
+            const paint = painting.get(`${leaf.path}#${leaf.objectId}`);
+            if (unread.has(leaf.path) && !plate.slicedFilamentIds) {
+              incomplete.add(plate.number);
+              for (let f = 1; f <= declared; f++) add(f);
+            }
+            for (const state of paint?.states ?? []) add(state, baseLabel);
+            const covered = Boolean(paint && !paint.ownFilament);
+            if (!covered) {
+              for (const key of FEATURES) add(global(key) > 0 ? global(key) : 1, baseLabel);
+            }
+          }
+        }
+      }
+      for (const extruder of rangeExtruders.get(objectId) ?? []) add(extruder, baseLabel);
+    }
+    // Fallback when a plate references printable unconfigured copies without matching build items in 3D/3dmodel.model.
+    const matchedItemObjects = new Set([...items].map(index => itemObject[index]).filter((id): id is string => Boolean(id)));
+    const fallbackUnconfiguredIds = resolvedCopies?.length
+      ? [...new Set(resolvedCopies
+          .filter(copy => !objects.has(copy.objectId) && !matchedItemObjects.has(copy.objectId) && printableResolvedCopy(copy))
+          .map(copy => copy.objectId))]
+      : [...new Set(plate.objectIds.filter(id => !objects.has(id) && !matchedItemObjects.has(id) && printableCopy(id)))];
+    const unconfiguredFallback = !used.size && fallbackUnconfiguredIds.length > 0;
+    if (unconfiguredFallback) {
+      for (const key of FEATURES) add(global(key) > 0 ? global(key) : 1);
+      for (const id of fallbackUnconfiguredIds) {
+        for (const extruder of rangeExtruders.get(id) ?? []) add(extruder);
+      }
+    }
+    if (unconfiguredHandled.size > 0 || unconfiguredFallback) {
+      const projSupport = (boolOf(config.enable_support) ?? false) || (intOf(config.raft_layers) ?? 0) > 0;
+      if (projSupport) {
+        add(intOf(config.support_interface_filament) || undefined);
+        add(intOf(config.support_filament) || undefined);
+      }
     }
     // A mixed filament slot prints as its component filaments (PartPlate.cpp:1437-1449, expand_mixed_filaments in
     // FilamentMixer.cpp:460-478; components are 1-based, comma-separated, FilamentMixer.cpp:165-180).

@@ -19,12 +19,23 @@ def parameters(source, overrides):
     if len(declarations) != 1:
         raise ValueError('Declare exactly one top-level P = {...} dictionary of literal named parameters.')
     node = declarations[0]
+    if len(node.targets) != 1:
+        raise ValueError('Use one plain assignment P = {...}.')
+    for mapping in (n for n in ast.walk(node.value) if isinstance(n, ast.Dict)):
+        keys = [ast.literal_eval(k) for k in mapping.keys]
+        if not all(isinstance(k, str) for k in keys) or len(keys) != len(set(keys)):
+            raise ValueError('Use unique text keys in each P dictionary.')
     defaults = ast.literal_eval(node.value)
     if not isinstance(defaults, dict) or not all(isinstance(k, str) and k and len(k) <= 80 for k in defaults):
         raise ValueError('P must be a literal dictionary with named string keys.')
     if not isinstance(overrides, dict) or set(overrides) - set(defaults):
         raise ValueError('Unknown parameter override; only names declared in P may change.')
     merged = {**defaults, **overrides}
+    if not isinstance(merged.get('print_in_place', True), bool):
+        raise ValueError('P["print_in_place"] must be True or False.')
+    clearance = merged.get('print_in_place_clearance_mm', 0)
+    if type(clearance) not in (int, float) or not 0 <= clearance <= 10:
+        raise ValueError('P["print_in_place_clearance_mm"] must be between 0 and 10 mm.')
     encoded = json.dumps(merged, allow_nan=False)
     if len(encoded) > 65536:
         raise ValueError('Parameter values exceed 64 KiB.')
@@ -37,10 +48,36 @@ def parameters(source, overrides):
     return tree, node, merged
 
 
+def check_declarations(namespace, declared, purpose):
+    """Reject accidental drift from the parameters and purpose read by the inspector.
+
+    Allow derived dimensions and temporary changes restored before returning.
+    Compare nested values too. Python considers False equal to numeric zero.
+    """
+    def same(a, b):
+        if isinstance(b, dict):
+            return isinstance(a, dict) and a.keys() == b.keys() and all(same(a[k], v) for k, v in b.items())
+        if isinstance(b, (list, tuple)):
+            return type(a) is type(b) and len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
+        return type(a) is type(b) and a == b
+
+    current = namespace.get('P')
+    if not isinstance(current, dict):
+        raise ValueError('Keep the declared P dictionary available for edits.')
+    for key, value in declared.items():
+        if key not in current or not same(current[key], value):
+            raise ValueError(f'P[{key!r}] changed during the build. Keep its declared value and use a separate derived dimension.')
+    for key in ('print_in_place', 'print_in_place_clearance_mm'):
+        if key in current and key not in declared:
+            raise ValueError(f'Declare P[{key!r}] in the original dictionary so the inspector sees it.')
+    if purpose is not None and not same(namespace.get('PURPOSE'), purpose):
+        raise ValueError('PURPOSE changed during the build. Keep it literal and use $param for numeric references.')
+
+
 def scan_loader(inputs):
     """Explicit coordinate preparation only; never infer units or scale to a requested fit."""
     declared = dict(inputs)
-    def load_scan(name, *, source_units, up_axis, ground=True):
+    def load_scan(name, *, source_units, up_axis, ground=True, reference_mm=None):
         import numpy as np
         import trimesh
         if name not in declared: raise ValueError('load_scan requires a declared input name.')
@@ -58,7 +95,18 @@ def scan_loader(inputs):
         angle = float(np.arccos(np.clip(direction[2], -1, 1)))
         matrix = (np.eye(4) if angle == 0 else
                   trimesh.transformations.rotation_matrix(angle, rotation_axis if np.linalg.norm(rotation_axis) else [1,0,0]))
-        m.apply_scale(factor)
+        # Optional calibration of the capture, independent of any destination
+        # part. Apply about the scan origin before grounding or pose changes.
+        ratio = 1.0
+        if reference_mm is not None:
+            if (not isinstance(reference_mm, (list, tuple)) or len(reference_mm) != 2 or
+                    not all(type(v) in (int, float) and 0 < v <= 10000 for v in reference_mm)):
+                raise ValueError('reference_mm requires two positive lengths in mm: observed on the scan, then measured on the same object.')
+            scanned, physical = reference_mm
+            if not 0.5 * scanned <= physical <= 2 * scanned:
+                raise ValueError('Check the scan units and the measured reference, dimensions differ by more than a factor of two.')
+            ratio = physical / scanned
+        m.apply_scale(factor * ratio)
         m.apply_transform(matrix)
         lift = -float(m.bounds[0,2]) if ground else 0.0
         m.apply_translation([0,0,lift])
@@ -66,6 +114,8 @@ def scan_loader(inputs):
         m.units = 'mm'
         m.metadata['cad_scan_frame'] = {'source_units':source_units,'units':'mm','source_up':up_axis,'up_axis':'z',
           'unit_factor':factor,'rotation':matrix.tolist(),'translation_z_mm':lift,'scale_to_fit':False}
+        if reference_mm is not None:
+            m.metadata['cad_scan_frame'].update(reference_mm=list(reference_mm), measured_factor=ratio)
         return m
     return load_scan
 
@@ -108,12 +158,15 @@ def main():
         ast.fix_missing_locations(tree)
         from scan_touchup import scan_touchup_factory
         from scan_measure import measure_scan
-        from project3mf import Project3mf, export as export_project, export_parts, project_factory
-        from purpose import applies
-        namespace = {'project_3mf': project_factory(request.get('inputs', {})), '__name__': 'cad_design', '__file__': request['script'], '__cad_parameters__': merged, 'INPUTS': request.get('inputs', {}), 'load_scan': scan_loader(request.get('inputs', {})),
+        from project3mf import Project3mf, export as export_project, export_parts, export_solid_stl, project_factory
+        from purpose import applies, read
+        declared_purpose, _ = read(request['script'])
+        namespace = {'project_3mf': project_factory(request.get('inputs', {})), '__name__': 'cad_design', '__file__': request['script'], '__cad_parameters__': copy.deepcopy(merged), 'INPUTS': request.get('inputs', {}), 'load_scan': scan_loader(request.get('inputs', {})),
                      'scan_touchup': scan_touchup_factory(request.get('inputs', {})), 'measure_scan': measure_scan}
         exec(compile(tree, request['script'], 'exec'), namespace)
+        check_declarations(namespace, merged, declared_purpose)
         shape = namespace['build']()
+        check_declarations(namespace, merged, declared_purpose)
         out = Path(request['output']) / request['name']
         project = isinstance(shape, Project3mf)
         if project:
@@ -129,7 +182,7 @@ def main():
         else:
             if not isinstance(shape, cad.Shape) or not shape.is_valid or not shape.solids():
                 raise ValueError('build() must return a valid build123d Shape containing solids.')
-            cad.export_stl(shape, str(out) + '.stl', tolerance=0.01, angular_tolerance=0.1)
+            export_solid_stl(shape, str(out) + '.stl')
             cad.export_step(shape, str(out) + '.step')
         # The design as it is used: the part with what it holds (held:<name>) and what it meets (world:<name>),
         # Z up. Exported for the inspection process, which computes its loads; the script never reports them.
@@ -138,6 +191,7 @@ def main():
         if request.get('mode', 'solid') == 'solid' and callable(namespace.get('use')) and (not project or applies(request, project)):
             try:
                 used = namespace['use']()
+                check_declarations(namespace, merged, declared_purpose)
                 if not isinstance(used, cad.Shape) or not used.solids():
                     raise ValueError('use() must return a build123d Shape: a Compound of the part with labelled held:<name> and world:<name> solids.')
                 # STEP keeps one name for all copies of a shape: each body goes out as a shape of its own, so that two

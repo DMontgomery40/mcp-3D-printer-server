@@ -615,6 +615,20 @@ test('standalone process receives tower placement without replacing custom setti
   assert.deepEqual(JSON.parse(await fs.readFile(processFile, 'utf8')), original);
 });
 
+test('every plate gets its own prime tower position', async t => {
+  // Studio keeps one position per plate and puts a plate without one at x 15, y 220. That is off an A1 mini's 180 mm
+  // bed, and on an H2D out of the right nozzle's reach. Real slices of both failed on plate 2.
+  const f = await fixture(t);
+  await f.write('filament', { name: 'SAFETY filament', filament_type: ['PLA'], nozzle_temperature: ['220'] });
+  await f.write('machine', { name: 'SAFETY start', machine_start_gcode: 'M620 S0A ; correct machine', printable_area: ['0x0', '180x0', '180x180', '0x180'] });
+  const part = { minX: 60, maxX: 120, minY: 60, maxY: 120 };
+  const result = await flattenForCli({ machineLeaf: 'Bambu Lab SAFETY 0.4 nozzle', processLeaf: 'SAFETY process', filamentLeaves: ['SAFETY filament', 'SAFETY filament'],
+    profilesRoot: f.profiles, tempDir: path.join(f.root, 'out'), plateFootprints: async () => [[part], [part]] });
+  const p = JSON.parse(await fs.readFile(result.processPath, 'utf8'));
+  assert.equal(p.wipe_tower_x.length, 2);
+  for (const y of p.wipe_tower_y) assert.ok(Number(y) + 35 <= 180, `tower at y ${y} on a 180 mm bed`);
+});
+
 test('multi-nozzle machines get a prime tower every nozzle can reach', async t => {
   const f = await fixture(t);
   const opts = { machineLeaf: 'Bambu Lab SAFETY 0.4 nozzle', processLeaf: 'SAFETY process', filamentLeaves: ['SAFETY filament'], profilesRoot: f.profiles, tempDir: path.join(f.root, 'out') };
@@ -694,10 +708,16 @@ async function studioProject(f, plates = 1) {
     const plate = /<plate>[\s\S]*?<\/plate>/.exec(settings)[0];
     zip.file('Metadata/model_settings.config', settings.replace(plate, plate + '\n  ' + plate.replace('key="plater_id" value="1"', 'key="plater_id" value="2"')));
   }
+  // What the CLI writes: G-code for every plate it sliced, under that plate's number.
+  const sliced = async (name, to) => {
+    const output = await JSZip.loadAsync(await fs.readFile(STUDIO(name)));
+    for (let n = 2; n <= plates; n++) output.file(`Metadata/plate_${n}.gcode`, await output.file('Metadata/plate_1.gcode').async('nodebuffer'));
+    await fs.writeFile(to, await output.generateAsync({ type: 'nodebuffer' }));
+  };
   const file = path.join(f.root, `designer-${plates}.3mf`);
   await fs.writeFile(file, await zip.generateAsync({ type: 'nodebuffer' }));
-  await fs.copyFile(STUDIO('designer-colour-change-and-pause.3mf'), f.slicedFixture);
-  await fs.copyFile(STUDIO('paused-output.3mf'), f.pausedFixture);
+  await sliced('designer-colour-change-and-pause.3mf', f.slicedFixture);
+  await sliced('paused-output.3mf', f.pausedFixture);
   return file;
 }
 
@@ -721,6 +741,34 @@ test('pauses on a multi-plate project need one plate, or the other plates would 
   // Plate 2 has no entries of its own in the project; only the requested pause is passed.
   await f.slice({ pauseAtLayers: [8], slicePlate: 2 }, undefined, input);
   assert.deepEqual(JSON.parse(await fs.readFile(f.customCapture, 'utf8')).gcodes.map(g => [g.type, Number(g.print_z.toFixed(4))]), [['PausePrint', 1.6]]);
+});
+
+test('a project with several plates keeps its layout, and a plate that comes out empty is an error', async t => {
+  const f = await fixture(t);
+  const input = await studioProject(f, 2);
+  const arrange = async () => { const a = await f.args(); return a[a.indexOf('--arrange') + 1]; };
+  await f.slice({ slicePlate: 1 }, undefined, input);
+  assert.equal(await arrange(), '0');
+  await f.slice({ slicePlate: 0 }, undefined, input);
+  assert.equal(await arrange(), '0');
+  // The CLI can exit 0 with a project that lists its plates and holds no G-code for the one asked for.
+  await fs.copyFile(input, f.slicedFixture);
+  await assert.rejects(f.slice({ slicePlate: 2, bedType: 'cool_plate' }, undefined, input), /no G-code for plate 2/);
+  // Nor may another plate's G-code pass for it.
+  await fs.copyFile(STUDIO('designer-colour-change-and-pause.3mf'), f.slicedFixture);
+  await assert.rejects(f.slice({ slicePlate: 2, bedType: 'textured_plate' }, undefined, input), /no G-code for plate 2/);
+});
+
+test('a support angle of 0 leaves the angle of a Bambu Studio preset, and reaches OrcaSlicer', async t => {
+  // Bambu Studio's CLI accepts 1 to 90 for support_threshold_angle; OrcaSlicer's accepts 0.
+  for (const [slicerType, wanted] of [['bambustudio', '30'], ['orcaslicer-bambulab', '0']]) {
+    const f = await fixture(t, slicerType);
+    const process = JSON.parse(await fs.readFile(f.processFile, 'utf8'));
+    await fs.writeFile(f.processFile, JSON.stringify({ ...process, support_threshold_angle: '30' }));
+    await new STLManipulator(path.join(f.root, 'angle')).sliceSTL(f.stl, slicerType, f.executable, undefined, undefined,
+      'Bambu Lab SAFETY 0.4 nozzle', undefined, {}, { supportThresholdAngle: 0 });
+    assert.equal(String(JSON.parse(await fs.readFile(f.capture + '.process.json', 'utf8')).support_threshold_angle), wanted, slicerType);
+  }
 });
 
 test('supertack_plate reaches the CLI as Bambu Studio\'s own "Supertack Plate" bed type', async t => {

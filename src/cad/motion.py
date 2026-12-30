@@ -2,10 +2,10 @@
 its compression springs do on the way.
 
 The script only says what moves where, as literals in its PURPOSE: rigid groups of use()'s bodies (movers), a path of
-waypoints in mm from the pose use() shows, and the bought spring's figures. Every number reported is measured here on the
-solids in the exported use() STEP file. compile_motions() reads the declaration and touches no geometry; check_motions()
-measures and returns rows in the form of purpose.evaluate()'s, one record of measurements per motion, and what was not
-checked.
+waypoints in mm from the pose use() shows, and the bought spring's figures. Lengths come from the exported use() STEP
+file. Spring forces assume the declared linear rate up to, but excluding, coil bind. compile_motions() reads the
+declaration without touching geometry. check_motions() returns rows in the form of purpose.evaluate()'s, one record
+of measurements per motion, and what was not checked.
 
 How far a gap can be trusted. A gap changes by no more than the bodies move against each other, so two poses d apart with
 gaps a and b leave at least (a + b - d) / 2 between them. Poses are halved until that proves the clearance asked for, or
@@ -162,6 +162,8 @@ def _compile(m):
              **{key: _number(e[key], f'"{key}"', 0, 1e6) for key in ('least_n', 'most_n') if key in e}}
         if s['solid_mm'] >= s['free_mm']:
             raise ValueError('a spring\'s "solid_mm" is less than its "free_mm"')
+        if s.get('least_n', 0) > s.get('most_n', math.inf):
+            raise ValueError('a spring needs "least_n" no greater than "most_n"')
         springs.append(s)
     return {'frame': frame, 'movers': movers, 'path': points, 'clear_mm': clear, 'pairs': pairs, 'engagement': engagement, 'springs': springs}
 
@@ -586,7 +588,16 @@ class _Pair:
         started, frame = time.monotonic(), _affine(self.run.frame)
         lay, trsf = frame @ self.lay(i, t) @ frame.T, gp_Trsf()
         trsf.SetValues(*lay[:3].ravel().tolist())
-        real = float(self.a.shape.moved(Location(trsf)).distance_to(self.b.shape))
+        moved = self.a.shape.moved(Location(trsf))
+        real = float(moved.distance_to(self.b.shape))
+        if real <= 1e-6 and gap < 0:
+            # distance_to returns 0 for both touching and overlapping BRep solids;
+            # confirm the exact solids do not actually intersect before crediting 0.0.
+            common = moved.intersect(self.b.shape)
+            solids = list(common.solids()) if common is not None and hasattr(common, 'solids') else []
+            if sum(abs(float(s.volume)) for s in solids) > SPECK_MM3:
+                self.run.exact_left -= time.monotonic() - started
+                return None
         self.run.exact_left -= time.monotonic() - started
         return real if real <= gap + self.err else None
 
@@ -663,7 +674,12 @@ def _sweep(pair, need):
     while between:
         d, i, t, u, g, h = heapq.heappop(between)
         low = (g + h + d) / 2 - pair.err
-        if low >= need or -d <= STEP_MM or len(measured) >= POSES or min(measured)[0] < need - pair.err:
+        # Two separated poses can straddle a complete collision with a thin wall.
+        # Keep halving a possible crossing even within the normal sampling step.
+        # Persistent contacts (e.g. sliding bearings) remain explicitly sampled.
+        crossing = need >= 0 and low < 0 and min(g, h) > pair.err + 1e-9
+        step = 0.002 if crossing else STEP_MM
+        if low >= need or -d <= step or len(measured) >= POSES or min(measured)[0] < need - pair.err:
             certain = min(certain, low)
             spacing = max(spacing, -d if low < need else 0.0)
             continue
@@ -680,15 +696,27 @@ def _clearance(pair, need):
     least, i, t = min(measured)
     out = {'between': pair.names, 'needed_mm': round(need, 3), 'poses': len(measured)}
     if least >= search:
-        return {**out, 'status': 'pass', 'least_mm': None, 'more_than_mm': round(search - err, 2)}, None
+        # Endpoint distances are clipped to search. Only the interval bound is
+        # justified over the sweep. Round strictly down for a 'more than' claim.
+        return {**out, 'status': 'pass', 'least_mm': None, 'more_than_mm': (math.ceil(certain * 1000) - 1) / 1000}, None
     fine, how = least, 'mesh'
-    if least > 0:
-        close = sorted(m for m in measured if abs(m[0] - need) <= err) if abs(least - need) <= err and need > 0 else []
+    if least > 0 or abs(least - need) <= err:
+        close = sorted(m for m in measured if abs(m[0] - need) <= err) if abs(least - need) <= err else []
         for g, j, u in dict.fromkeys([(least, i, t)] + close[::max(1, len(close) // 4)][:5]):       # the solids decide what the meshes leave open
             real = pair.exact(j, u, g)
             if real is not None and (how == 'mesh' or real < fine):
                 fine, i, t, how = real, j, u, 'exact'
-    ok = fine >= need - (0.001 if how == 'exact' else err if need <= 0 else 0.0)
+    # For mesh-only clearances (e.g. compression springs or exhausted exact cap),
+    # subtract `err` conservatively for positive clearance requirements and never
+    # allow an unverified mesh collision to pass at `need == 0`.
+    if how == 'exact':
+        ok = fine >= need - 0.001
+    elif need > 0:
+        ok = fine - err >= need - 1e-6
+    elif need == 0:
+        ok = fine >= -err and (least >= 0 or pair.shared(i, t).volume() <= SPECK_MM3)
+    else:
+        ok = fine >= need - err
     at = pair.run.pose(i, t)
     out.update(least_mm=round(max(fine, 0.0), 3), at=at, measured=how, accuracy_mm=round(err, 3))
     if least < 0:
@@ -699,7 +727,8 @@ def _clearance(pair, need):
         return {**out, 'status': 'not_modelled', 'spacing_mm': round(spacing, 2)}, \
             (f'{pair.names[0]} and {pair.names[1]} run close over so long a path that poses stayed {spacing:.1f} mm apart', 'Split it into shorter motions, or give the pair less to prove')
     if ok:
-        return {**out, 'status': 'pass', 'spacing_mm': round(spacing, 3), 'certain_mm': round(certain, 3)}, None
+        return {**out, 'status': 'pass', 'spacing_mm': math.ceil(spacing * 1000 - 1e-9) / 1000,
+                'certain_mm': math.floor(certain * 1000) / 1000, 'sampled_only': bool(certain < need or need < 0)}, None
     a, b = pair.names
     begins = min(((j, u) for g, j, u in measured if g < need - err), default=(i, t))
     out.update(status='fail', first_at=pair.run.pose(*begins))
@@ -766,7 +795,28 @@ def _stop(pair, spec):
                 return float((proj.max(axis=0) - proj.min(axis=0)).min())
             thin = min(_min_thickness(verts_a), _min_thickness(verts_b))
     delta = min(SOFT_MM, max(0.002, thin / 4)) if thin is not None and thin > 0 else SOFT_MM
-    area = lambda e: (volume(e + delta) - volume(e)) / delta
+
+    def _local_step(e, both):
+        """Actual relative displacement (mm) of the intersection centroid over e -> e + delta."""
+        if not (pair.a.move.rigid and pair.b.move.rigid):
+            return delta
+        bb = both.bounding_box()
+        c = 0.5 * (np.array(bb[:3], float) + np.array(bb[3:], float))
+        lay0 = pair.lay(i, along(e))
+        lay1 = pair.lay(i, along(e + delta))
+        p_a = np.linalg.inv(lay1)[:3, :3] @ (c - lay1[:3, 3])
+        c0 = lay0[:3, :3] @ p_a + lay0[:3, 3]
+        step = float(np.linalg.norm(c - c0))
+        return step if step > 1e-9 else delta
+
+    def area(e):
+        v0 = volume(e)
+        both1 = pair.shared(i, along(e + delta))
+        v1 = both1.volume()
+        dv = v1 - v0
+        if dv <= 0.0:
+            return 0.0
+        return dv / _local_step(e, both1)
     low, high, hit_area = 0.0, None, 0.0
     a0 = area(0.0)
     if a0 >= FACE_MM2:
@@ -886,9 +936,20 @@ def _round(hits):
     return (longest + 1) * 2 < RAYS
 
 
-def _held(walls, ways):
-    """Whether walls, by their normals, keep a pin from leaving sideways in any direction. The sides of an open slot do not."""
-    return bool(walls) and bool(((ways @ np.array(walls).T) < -0.2).any(axis=1).all())
+def _held(ray_walls, ways):
+    """Whether walls, checked per ray against their own direction, keep a pin from leaving sideways in any direction.
+    A V-notch on an open U-slot cannot spoof 360-degree capture because rays shooting out the open mouth miss."""
+    if not ray_walls:
+        return False
+    # Each entry is (ray_index, hit_normal): the hit must oppose its own ray direction
+    # AND the captured rays must leave no unblocked gap >= 180 degrees.
+    hits = [False] * len(ways)
+    opposing_normals = []
+    for k, normal in ray_walls:
+        if float(np.dot(ways[k], normal)) < -0.2:
+            hits[k] = True
+            opposing_normals.append(normal)
+    return _round(hits) and bool(opposing_normals) and bool(((ways @ np.array(opposing_normals).T) < -0.2).any(axis=1).all())
 
 
 def _engagement_edge(engaged, outside, inside):
@@ -979,7 +1040,7 @@ def _engaged(pair, pin, spec, frame):
         pair.run.tick()
         lay = np.linalg.inv(bore.move.matrix(i, t)) @ pin.move.matrix(i, t)
         d = ring @ lay[:3, :3].T
-        starts, ends = d * start_r, d * (r + WALL_MM)
+        starts, ends = d * start_r, d * (r + max(WALL_MM, 0.75))
         bps, bore_span = _breakpoints_for_pose(lay)
         if bore_span is None:
             return 0.0
@@ -992,8 +1053,8 @@ def _engaged(pair, pin, spec, frame):
                 return False
             m = (at + s * u) @ lay[:3, :3].T + lay[:3, 3]
             rays = zip((m + starts).tolist(), (m + ends).tolist())
-            walls = [h[0].normal for a, b in rays if (h := bore.solid.ray_cast(a, b))]
-            return _held(walls, d)
+            ray_walls = [(k, h[0].normal) for k, (a, b) in enumerate(rays) if (h := bore.solid.ray_cast(a, b))]
+            return _held(ray_walls, d)
 
         for lo, hi in intervals:
             lo_c, hi_c = max(lo, b_lo), min(hi, b_hi)
@@ -1098,19 +1159,33 @@ class _Spring:
         poses = [(0, 0.0)] + [(i, 1.0) for i in range(run.parts)] + stops
         lengths = [(self.coil.at(i, t)[2], i, t) for i, t in poses]
         (short, i, t), (long, j, v) = min(lengths), max(lengths)
-        force = lambda length: s['rate_n_mm'] * max(0.0, s['free_mm'] - length)
+        # Seat length changes linearly along each travel segment. At solid height
+        # there is no further spring stroke and k * deflection cannot bound force.
+        solid, free = s['solid_mm'], s['free_mm']
+
+        def force(length):
+            if length <= solid + 1e-6:
+                return None
+            return s['rate_n_mm'] * max(0.0, free - length)
+
+        minimum, maximum = force(long), force(short)
+        stroke = max(0.0, free - short) / (free - solid)
         out = {'body': self.part.name, 'between': self.seats, 'as_used_mm': round(self.length, 2), 'shortest_mm': round(short, 2), 'shortest_at': run.pose(i, t),
-               'longest_mm': round(long, 2), 'longest_at': run.pose(j, v), 'above_solid_mm': round(short - s['solid_mm'], 2), 'least_n': round(force(long), 2), 'most_n': round(force(short), 2),
+               'longest_mm': round(long, 2), 'longest_at': run.pose(j, v), 'above_solid_mm': round(short - solid, 2), 'stroke_used_percent': round(100 * stroke, 1),
+               'least_n': None if minimum is None else round(minimum, 2), 'most_n': None if maximum is None else round(maximum, 2),
                'outer_mm': round(self.outer, 2), 'inner_mm': round(self.inner, 2), 'accuracy_mm': round(self.err, 3), 'at_stop': bool(stops)}
         name, wrong = self.part.name, []
-        if short < s['solid_mm'] + s['margin_mm'] - 1e-6:
-            wrong.append((f'{name} is pressed to {short:.2f} mm, {"below" if short < s["solid_mm"] else "too near"} its solid length of {s["solid_mm"]:g} mm (needs {s["margin_mm"]:g} mm more), with {_say(run.pose(i, t))}', 'Stop the travel earlier, move its seats apart or pick a spring with a shorter solid length'))
-        if long > s['free_mm'] - 1e-6:
-            wrong.append((f'{name} is loose: its seats are {long:.2f} mm apart and it is {s["free_mm"]:g} mm long, with {_say(run.pose(j, v))}', 'Bring its seats together or pick a longer spring'))
-        elif force(long) < s.get('least_n', 0) - 1e-6:
-            wrong.append((f'{name} presses with only {force(long):.1f} N ({s["least_n"]:g} N needed) with {_say(run.pose(j, v))}', 'Preload it more, or pick a longer or stiffer spring'))
-        if force(short) > s.get('most_n', math.inf) + 1e-6:
-            wrong.append((f'{name} presses with {force(short):.1f} N ({s["most_n"]:g} N allowed) with {_say(run.pose(i, t))}', 'Shorten the travel or pick a softer spring'))
+        remedy = 'Stop the travel earlier, move its seats apart or pick a spring with a shorter solid length'
+        if maximum is None:
+            wrong.append((f'{name} reaches coil bind at {solid:g} mm. Force is unknown at the requested {short:.3f} mm with {_say(run.pose(i, t))}', remedy))
+        elif short < solid + s['margin_mm'] - 1e-6:
+            wrong.append((f'{name} is pressed to {short:.2f} mm, too near its solid length of {solid:g} mm (needs {s["margin_mm"]:g} mm clearance), with {_say(run.pose(i, t))}', remedy))
+        if long >= free - 1e-6:
+            wrong.append((f'{name} is loose: its seats are {long:.2f} mm apart and it is {free:g} mm long, with {_say(run.pose(j, v))}', 'Bring its seats together or pick a longer spring'))
+        elif minimum is not None and minimum < s.get('least_n', 0) - 1e-6:
+            wrong.append((f'{name} presses with only {minimum:.1f} N ({s["least_n"]:g} N needed) with {_say(run.pose(j, v))}', 'Preload it more, or pick a longer or stiffer spring'))
+        if maximum is not None and maximum > s.get('most_n', math.inf) + 1e-6:
+            wrong.append((f'{name} presses with {maximum:.1f} N ({s["most_n"]:g} N allowed) with {_say(run.pose(i, t))}', 'Shorten the travel or pick a softer spring'))
         out['status'] = 'fail' if wrong else 'pass'
         return out, wrong
 
@@ -1155,6 +1230,8 @@ def _check(motion, bodies, shared, deadline, fused=()):
     for key in special:
         if key not in pairs:
             raise NotMeasured('Take ' + ' and '.join(sorted(key)) + ' out of "pairs", or move one of them: they stay as use() shows them all along the path')
+    if not pairs:
+        raise NotMeasured('No bodies move relative to each other. Model the surroundings or another body the mover must clear')
     found, wrong = [], []
     for key, pair in pairs.items():
         need = special[key]['clear_mm'] if key in special else 0.0 if key in seated else motion['clear_mm']
@@ -1171,15 +1248,23 @@ def _check(motion, bodies, shared, deadline, fused=()):
     others = [g for own, g in near if not own and g['status'] == 'pass'][:SHOWN]
     shown = [g for own, g in near if own or g['status'] != 'pass' or g in others][:4 * SHOWN]
     record.update(poses=sum(p.count for p in pairs.values()), pairs_checked=len(pairs), pairs=shown)
+    # The output list is capped, never use that cap to decide which limits to disclose.
+    loose = [g for _, g in found if g.get('sampled_only') and g['status'] == 'pass']
     if not wrong:
-        free = [g for g in shown if g['needed_mm'] > 0 and g['least_mm'] is not None]
-        tight = free[0] if free else None
-        row('clears', 'pass', (f'the least gap is {tight["least_mm"]:.2f} mm, {tight["between"][0]} to {tight["between"][1]} ({tight["needed_mm"]:g} mm needed), with {_say(tight["at"])}' if tight else
-                               'nothing that must keep clear comes near anything') + f'; {len(pairs)} pair{"s" if len(pairs) != 1 else ""} of bodies over {record["poses"]} poses')
-    loose = [g for g in shown if g.get('spacing_mm') and g['status'] == 'pass']
+        free = [g for _, g in found if g['needed_mm'] >= 0 and g['least_mm'] is not None]
+        tight = min(free, key=spare) if free else None
+        says = (f'tightest sampled clearance relative to target: {tight["least_mm"]:.3f} mm, {tight["between"][0]} to {tight["between"][1]} ({tight["needed_mm"]:g} mm needed), with {_say(tight["at"])}' if tight else
+                'no clearance violation found in the sampled positions')
+        row('clears', 'pass', says + f'. {len(pairs)} pair{"s" if len(pairs) != 1 else ""} of bodies over {record["poses"]} pair positions' +
+            ('. Clearance between poses is unverified.' if loose else ''))
+        if loose:
+            results[-1]['sampled_only'] = True
     if loose:
-        worst = max(loose, key=lambda g: g['spacing_mm'])
-        notes.append(f'{name} between the poses measured, for {len(loose)} pair{"s" if len(loose) > 1 else ""} that touch or run close: they are at most {worst["spacing_mm"]:.2f} mm apart, so a gap smaller by up to {worst["spacing_mm"] / 2:.2f} mm, or a contact that deep, could go unseen')
+        worst = max(g['spacing_mm'] for g in loose)
+        mesh = max(g['accuracy_mm'] for g in loose)
+        notes.append(f'{name} between the poses measured, for {len(loose)} pair{"s" if len(loose) > 1 else ""} that touch or run close: '
+                     f'they are at most {math.ceil(worst * 100) / 100:.2f} mm apart, so a gap smaller by up to {math.ceil(worst * 50) / 100:.2f} mm, or a contact that deep, could go unseen'
+                     + (f', plus mesh uncertainty of about {mesh:.3f} mm' if mesh else '') + '. Penetration depths are sampled estimates.')
     stops, at_stop = [], []
     for key, e in special.items():
         if e['stop']:
@@ -1206,7 +1291,7 @@ def _check(motion, bodies, shared, deadline, fused=()):
         for says, fix in bad:
             row(f'spring {got["body"]}', 'fail', says, fix)
         if not bad:
-            row(f'spring {got["body"]}', 'pass', f'{got["longest_mm"]:g} to {got["shortest_mm"]:g} mm long, {got["least_n"]:g} to {got["most_n"]:g} N, {got["above_solid_mm"]:g} mm above solid at its shortest' + (', the stop included' if at_stop else ''))
+            row(f'spring {got["body"]}', 'pass', f'{got["longest_mm"]:g} to {got["shortest_mm"]:g} mm long, nominal {got["least_n"]:g} to {got["most_n"]:g} N, {got["stroke_used_percent"]:g}% of free-to-solid travel used, {got["above_solid_mm"]:g} mm above solid at its shortest' + (', the stop included' if at_stop else ''))
     rough = {p.name: p.err for pair in pairs.values() for p in (pair.a, pair.b) if p.err > FAIR_MM}
     if rough:
         notes.append(f'{name} closer than the meshes of its curved faces: ' + ', '.join(f'{n} within {e:.2f} mm' for n, e in rough.items())[:300])
@@ -1235,6 +1320,8 @@ def check_motions(shape, motions, seconds=SECONDS, fused=()):
             record, said = {'name': motion['name'], 'status': 'not_modelled', 'says': why}, []
         record['seconds'] = round(time.monotonic() - started, 1)
         results += got; records.append(record); notes += said
+    if any(record.get('springs') for record in records):
+        notes.append('actual spring rate over the stroke, especially near coil bind. Nominal forces assume a linear rate. Check working travel, tolerances, buckling and fatigue separately')
     notes.append('in motions: bending (snap fits, soft liners), friction, wear and print tolerances, and anything use() does not show; every body was moved as a rigid one, and springs as tubes between their seats')
     if hollow:
         notes.append('in motions: ' + ', '.join(hollow)[:200] + ', which hold no solid')

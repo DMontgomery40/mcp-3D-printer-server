@@ -1,4 +1,6 @@
 import fs from "node:fs";
+import { nativeFeedback, type NativeNotice } from "../slicer/slice-notices.js";
+import { plateProcess } from "../slicer/plate-process.js";
 import { inspectSafe3mfEntries, readBoundedPrintFile } from "../safety/archive.js";
 import { plainSlicerError, UNKNOWN_SLICER_ERROR } from "../slicer/slicer-messages.js";
 
@@ -53,7 +55,9 @@ async function readFacts(filePath: string, plateIndex: number): Promise<SlicedFi
       try { await file.read(buffer, 0, buffer.length, start); } finally { await file.close(); }
       return buffer.toString("latin1");
     };
-    return { plate_count: 1, settings: headerSettings(`${await read(0)}\n${await read(Math.max(0, stat.size - size))}`) };
+    const head=await read(0),tail=stat.size>size?await read(Math.max(0,stat.size-size)):"";
+    const block=plateProcess(head).block||plateProcess(tail).block;
+    return {plate_count:1,settings:{...headerSettings(head+"\n"+tail),...headerSettings(block)}};
   }
   const archive = inspectSafe3mfEntries(await readBoundedPrintFile(filePath));
   const plates = new Set(archive.names().flatMap(name => /^Metadata\/plate_([1-9]\d*)\.gcode$/.exec(name)?.[1] ?? []));
@@ -74,8 +78,10 @@ async function readFacts(filePath: string, plateIndex: number): Promise<SlicedFi
   }
   // Only the plate G-code's header, never the whole (often hundreds of MB) as a string.
   const gcode = await archive.read(`Metadata/plate_${plateIndex + 1}.gcode`);
-  // The project settings are authoritative; the plate's G-code header adds the layer count.
-  if (gcode) settings = { ...headerSettings(gcode.subarray(0, 64 * 1024).toString("latin1")), ...settings };
+  // An actual per-plate configuration takes precedence over project
+  // defaults. Free-form comments outside a block are only a fallback.
+  if(gcode)settings={...headerSettings(gcode.subarray(0,64*1024).toString("latin1")),
+    ...settings,...headerSettings(plateProcess(gcode).block)};
   let estimate: SlicedFileFacts["estimate"];
   const info = await text("Metadata/slice_info.config");
   const plate = info?.match(/<plate(?:\s[^>]*)?>[\s\S]*?<\/plate>/g)
@@ -98,7 +104,7 @@ async function readFacts(filePath: string, plateIndex: number): Promise<SlicedFi
  * that worked), the slicer's own words for the log (`slicer_message`: the error and every plate's warning,
  * verbatim), and how many plates it sliced.
  */
-export interface SlicerReport { failed: boolean; message?: string; slicer_message?: string; plate_count?: number }
+export interface SlicerReport { failed: boolean; message?: string; slicer_message?: string; plate_count?: number; advice?: string }
 
 const clean = (text: string) => text.replace(/\r\n?/g, "\n").replace(/[\x00-\x09\x0b-\x1f\x7f]/g, " ").trim();
 
@@ -108,9 +114,11 @@ export function refusalReport(words: string): SlicerReport {
   return { failed: true, message: plainSlicerError(raw) ?? UNKNOWN_SLICER_ERROR, ...(raw ? { slicer_message: raw } : {}) };
 }
 
-export function slicerReport(result: unknown): SlicerReport | undefined {
+export function slicerReport(result: unknown, notices:NativeNotice[]=[]): SlicerReport | undefined {
+  // A successful CLI without result.json can still report a substitution.
+  if (result === undefined && notices.length) result = {return_code:0};
   if (!result || typeof result !== "object" || Array.isArray(result)) return undefined;
-  const value = result as { return_code?: unknown; error_string?: unknown; sliced_plates?: unknown };
+  const value = result as Record<string,unknown>;
   const plates = Array.isArray(value.sliced_plates) ? value.sliced_plates as Record<string, unknown>[] : [];
   const ids = plates.map(plate => plate && typeof plate === "object" ? plate.id : undefined);
   const plateCount = ids.length && ids.every(id => typeof id === "number" && Number.isSafeInteger(id) && id > 0) ? new Set(ids).size : undefined;
@@ -120,5 +128,7 @@ export function slicerReport(result: unknown): SlicerReport | undefined {
   const error = typeof value.error_string === "string" ? clean(value.error_string) : "";
   const words = [...new Set([...(failed && error ? [error] : []), ...warnings])].join("\n").slice(0, 2000);
   if (failed) return refusalReport(words || `return code ${String(value.return_code)}`);
-  return { failed, ...(words ? { message: words, slicer_message: words } : {}), ...(plateCount ? { plate_count: plateCount } : {}) };
+  const {review,advice}=nativeFeedback(value,warnings,notices);
+  return { failed, ...(review ? { message:review, slicer_message:words || review } : {}), ...(advice?{advice}:{}),
+    ...(plateCount ? { plate_count: plateCount } : {}) };
 }

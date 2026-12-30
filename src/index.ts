@@ -2,9 +2,12 @@
 
 // Must stay first: Node.js 18 needs the global crypto before any SDK transport code runs.
 import "./ensure-web-crypto.js";
+import { SliceReviewError, reviewAutoSlice } from "./slicer/slice-review.js";
 import { SELF_CHECK_OUTPUT_SCHEMA, selfCheck } from "./counterpart/self-check.js";
 import { DIAGNOSTICS_INPUT_PROPERTIES, DIAGNOSTICS_OUTPUT_SCHEMA, appVersion, buildDiagnostics, captureServerLog, diagnosticsBudget, jsonText, recordToolError, rememberSecretArguments, serverLogText, settingsSnapshot, toolErrorsText, type DiagnosticsSource } from "./counterpart/diagnostics.js";
 import {FLIGHT_RECORD_PROPERTIES,FLIGHT_RECORD_DESCRIPTION,FLIGHT_RECORD_OUTPUT_SCHEMA,flightReadOptions,flightRecordResult,FLIGHT_ASSESS_PROPERTIES,FLIGHT_ASSESS_REQUIRED,FLIGHT_ASSESS_DESCRIPTION,PRINT_EVIDENCE_GUIDANCE,visualSubmission} from "./counterpart/flight-tools.js";
+import { FILAMENT_NOZZLES, configureFilamentNozzles } from "./slicer/nozzle-request.js";
+import { readFilamentNozzles } from "./h3c-nozzles.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -25,6 +28,11 @@ import path from "path";
 import os from "node:os";
 import { CadEngine } from "./cad-engine.js";
 import { CadRefusal } from "./cad/refusal.js";
+import { cadMaterials } from "./cad/materials.js";
+import { PASS_PROMPT, passGuidance } from "./cad/design-pass.js";
+import { workerAllows, workerTools, inDesignWorker } from "./cad/worker-tools.js";
+import { resolvePrinterProfile as resolvePassProfile } from "./design-guidance.js";
+import { readPassSource, sourceTools } from "./cad/read-pass-source.js";
 import { CAD_TOOLS, cadEnabled } from "./cad/contracts.js";
 import { cadExamplesTool } from "./cad/examples.js";
 import {
@@ -58,6 +66,7 @@ import {
   type CustomFilamentSpec,
 } from "./slicer/filament-presets.js";
 import { sliceCapabilities } from "./slicer/capabilities.js";
+import { captureDesignSliceSource, recordDesignSlice, type DesignSliceMachine } from "./slicer/design-slices.js";
 import {
   FUSION_CALL_OUTPUT_SCHEMA,
   FUSION_EXPORT_OUTPUT_SCHEMA,
@@ -72,12 +81,17 @@ import { createServer as createHttpServer, type IncomingMessage, type Server as 
 import { createHash, randomUUID } from "node:crypto";
 import type * as THREE from 'three';
 import { PrinterFactory } from "./printers/printer-factory.js";
-import { STLManipulator, SUPPORT_TYPES, type BambuSliceOptions, type ProcessOverrides, type SliceOutput } from "./stl/stl-manipulator.js";
+import { STLManipulator, SUPPORT_TYPES, type BambuSliceOptions, type SliceOutput } from "./stl/stl-manipulator.js";
 import { parsePauseLayers, readPlateGcode, pausedLayers, machinePauseGcode } from "./slicer/layer-pauses.js";
+import { parseProcessOverrides } from "./slicer/process-overrides.js";
+import { processSchema } from "./slicer/process-plan.js";
 import { PRINT_QUALITY_PROPERTIES, withPrintQuality } from "./slicer/print-quality.js";
 import { assertSupportedTarget, isStatusOnlyModel, statusOnlyModelFromSerial, statusOnlyModelValueMessage, statusOnlyPrinterName } from "./safety/status-only-models.js";
 import { FilamentSlotsError, PrinterRefusal, withPrintDispatch, markPrintCommandSent, printOutcome } from "./refusal.js";
-import { isH3cExternal } from "./ams-rack.js";
+import { h3cManualFeedNote, h3cRackSlot, isH3cExternal } from "./ams-rack.js";
+import { h3cFeeds } from "./safety/h3c.js";
+import { inspectSlicedPlate, readSlicedProject } from "./counterpart/sliced-plate.js";
+import { EXPECTED_SPOOLS_INPUT, readExpectedSpools, type ExpectedSpool } from "./safety/expected-spools.js";
 import { uploadProgressReporter } from "./upload-progress.js";
 import { isBambuProjectSlicer, usesBambuCli } from "./slicer/capabilities.js";
 import { CounterpartService, type BambuControlRoute, type PrinterTarget } from "./counterpart/service.js";
@@ -91,8 +105,8 @@ import { feedVerdict, sliceColours, UNKNOWN_FEED } from "./slicer/filament-feed.
 import { listModelPlates } from "./counterpart/model-plates.js";
 
 /** The slicer's verdict beside its result.json (`slicer_report`). */
-function reportOf(result: unknown): { slicer_report?: ReturnType<typeof slicerReport> } {
-  const report = slicerReport(result);
+function reportOf(result: unknown, notices?: import('./slicer/slice-notices.js').NativeNotice[]): { slicer_report?: ReturnType<typeof slicerReport> } {
+  const report = slicerReport(result,notices);
   return report ? { slicer_report: report } : {};
 }
 /** A failed slice's report from its result.json, saying the plain sentence its text leads with. */
@@ -103,8 +117,10 @@ function refusedReport(result: unknown, plain: string | undefined): { slicer_rep
   if (!report.failed) return { slicer_report: { failed: true, message: plain ?? "The slicer finished but wrote no printable file.", ...(report.message ? { slicer_message: report.message } : {}) } };
   return { slicer_report: plain ? { ...report, message: plain } : report };
 }
-function withSlicerReport<T extends { slicer_result?: unknown }>(sliced: T): T & { slicer_report?: ReturnType<typeof slicerReport> } {
-  return { ...sliced, ...reportOf(sliced.slicer_result) };
+function withSlicerReport<T extends { slicer_result?: unknown; source_regions?: unknown; notices?: import("./slicer/slice-notices.js").NativeNotice[] }>(sliced: T) {
+  // The local snapshot only informs the selected plate's section check.
+  const { source_regions: _regions, notices, ...receipt } = sliced;
+  return { ...receipt, ...reportOf(sliced.slicer_result,notices) };
 }
 import {
   CAMERA_SNAPSHOT_OUTPUT_SCHEMA,
@@ -139,6 +155,7 @@ import { studioAmsMapping,
   bridgeAmsMapping2Entry,
   bridgeAmsMappingValue,
   externalTrayForNozzle,
+  h3cUseAms,
   hasAmsMappingInput,
   normalizeAmsMappingObject,
   normalizeBridgeAmsTrayValue,
@@ -148,9 +165,12 @@ import { studioAmsMapping,
 import { isDualNozzleModel } from "./safety/limits.js";
 import { BambuNetworkBridge, bridgeSnapshotRoot, describeBambuNetworkPrintError, type BridgeJobUpdate } from "./bambu-network-bridge.js";
 import { PRINT_ROUTES, connectionForRoute, routeOf, routeOptions, writeEnvValues, type PrintRoute } from "./counterpart/route.js";
-import { resolveStudioPrintOptions, usedNozzleCount, type CallerPrintOptions } from "./studio-print-options.js";
+import { resolveStudioPrintOptions, type CallerPrintOptions } from "./studio-print-options.js";
 import { inspectPrintFile } from "./safety/print-file.js";
 import { previewPrintFile } from "./safety/print-preview.js";
+import {cacheMissResult,cachedSliceOrMiss,recipeOnlyResult,type SliceProbe} from "./slicer/slice-cache.js";
+import { includeMixedSlots } from "./slicer/optical.js";
+import { inspectSection, sectionProbeInput, validatedProbe } from "./slicer/section-probe.js";
 import { inspectSafe3mfEntries } from "./safety/archive.js";
 
 /** inspect_print_file's preview: drawn from the snapshot's own bytes, refused if they aren't the inspected ones. */
@@ -171,7 +191,7 @@ async function previewOfSnapshot(snapshot: string, plateIndex: number, sha256: s
   const preview = await previewPrintFile({ gcode, ...(projectColours ? { projectColours } : {}) });
   return preview ? { ...preview, artifact_sha256: sha256, plate_index: plateIndex } : undefined;
 }
-import { assertSameTerminalJob, externalStorageState, validatePrinterState } from "./safety/printer-state.js";
+import { SERIAL_MODELS, assertLanBridgeStorage, assertSameTerminalJob, externalStorageState, internalPrintingSupported, validatePrinterState } from "./safety/printer-state.js";
 import { uniquePrintName, withPrinterOperation, withPrintSnapshot } from "./safety/artifact.js";
 import { CONFIRMATION_UNAVAILABLE, confirmationTimedOut, confirmationTimeoutMs } from "./safety/confirmation.js";
 import { validateExpectedPeaks, type ExpectedPeakTemperatures, type PrintSafetyOptions } from "./safety/expected-peaks.js";
@@ -334,8 +354,9 @@ async function amsSlotFilamentProfile(name: string): Promise<FilamentProfileFiel
  */
 function changesProcess(args: Record<string, unknown>): boolean {
   // slice_stl's own validation of these values (quality, strength, layer height, walls, infill, supports).
-  parseProcessOverrides(withPrintQuality(args, Number(args.nozzle_diameter || DEFAULT_NOZZLE_DIAMETER)));
-  return ["layer_height", "wall_loops", "sparse_infill_density", "enable_support", "support_type", "support_threshold_angle"].some(key => args[key] !== undefined)
+  const nozzle=Number(args.nozzle_diameter || DEFAULT_NOZZLE_DIAMETER);
+  parseProcessOverrides(withPrintQuality(args, nozzle), nozzle);
+  return ["process_intent", "layer_height", "wall_loops", "sparse_infill_density", "enable_support", "support_type", "support_threshold_angle"].some(key => args[key] !== undefined)
     || (args.quality !== undefined && args.quality !== "standard") || (args.strength !== undefined && args.strength !== "standard");
 }
 
@@ -439,7 +460,7 @@ function callerPrintOptions(args: Record<string, any> | undefined): CallerPrintO
   return Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined)) as CallerPrintOptions;
 }
 
-const VALID_BAMBU_MODELS = ["p1s", "p1p", "x1c", "x1e", "a1", "a1mini", "h2d"] as const;
+const VALID_BAMBU_MODELS = ["p1s", "p1p", "x1c", "x1e", "a1", "a1mini", "h2d", "h3c"] as const;
 type BambuModel = typeof VALID_BAMBU_MODELS[number];
 
 const VALID_BED_TYPES = ["textured_plate", "cool_plate", "engineering_plate", "hot_plate", "supertack_plate", "3d_effect_plate"] as const;
@@ -453,15 +474,18 @@ const BAMBU_MODEL_PRESETS: Record<string, (nozzle: string) => string> = {
   a1: (n) => `Bambu Lab A1 ${n} nozzle`,
   a1mini: (n) => `Bambu Lab A1 mini ${n} nozzle`,
   h2d: (n) => `Bambu Lab H2D ${n} nozzle`,
+  h3c: (n) => `Bambu Lab H3C ${n} nozzle`,
 };
 
 // Models whose bundled machine presets the Bambu-compatible CLI slicing path
 // can target. The installed slicer must still contain the exact
 // "<model> <nozzle> nozzle" preset; a missing preset stops the slice.
-const SLICE_BAMBU_MODELS = ["p1s", "p1p", "p2s", "x1c", "x1e", "a1", "a1mini", "h2d", "h2s", "h2c"] as const;
+const SLICE_BAMBU_MODELS = ["p1s", "p1p", "p2s", "x1c", "x1e", "x2d", "a1", "a1mini", "h2d", "h2dpro", "h2s", "h2c", "h3c"] as const;
 const SLICE_BAMBU_MODEL_PRESETS: Record<string, (nozzle: string) => string> = {
   ...BAMBU_MODEL_PRESETS,
   p2s: (n) => `Bambu Lab P2S ${n} nozzle`,
+  x2d: (n) => `Bambu Lab X2D ${n} nozzle`,
+  h2dpro: (n) => `Bambu Lab H2D Pro ${n} nozzle`,
   h2s: (n) => `Bambu Lab H2S ${n} nozzle`,
   h2c: (n) => `Bambu Lab H2C ${n} nozzle`,
 };
@@ -480,7 +504,27 @@ function resolveNozzleType(value: unknown): string | undefined {
 }
 
 // Shared slice_stl / slice_with_template argument schema.
+/** BambuStudio's nozzle_volume_type value for each tool argument value. */
+const NOZZLE_VOLUME_TYPES = { standard: "Standard", high_flow: "High Flow" } as const;
+const VALID_NOZZLE_VOLUME_TYPES = Object.keys(NOZZLE_VOLUME_TYPES) as (keyof typeof NOZZLE_VOLUME_TYPES)[];
+
+/** The installed nozzle's flow type. Bambu machine presets assume Standard; the print gate compares this with the printer. */
+function resolveNozzleVolumeType(value: unknown): "Standard" | "High Flow" | undefined {
+  const raw = value === undefined || value === null || value === "" ? process.env.BAMBU_NOZZLE_VOLUME_TYPE?.trim() : value;
+  if (raw === undefined || raw === "") return undefined;
+  const normalized = String(raw).trim().toLowerCase().replace(/[\s-]+/g, "_");
+  if (!(VALID_NOZZLE_VOLUME_TYPES as readonly string[]).includes(normalized)) {
+    throw new Error(`Invalid nozzle volume type "${raw}". Valid types: ${VALID_NOZZLE_VOLUME_TYPES.join(", ")}`);
+  }
+  return NOZZLE_VOLUME_TYPES[normalized as keyof typeof NOZZLE_VOLUME_TYPES];
+}
 const SLICE_TOOL_PROPERTIES = {
+  filament_nozzles: FILAMENT_NOZZLES,
+  nozzle_volume_type: {
+    type: "string",
+    enum: [...VALID_NOZZLE_VOLUME_TYPES],
+    description: "Installed Bambu nozzle flow for the whole machine preset. For H3C tool changes use filament_nozzles instead.",
+  },
   pause_at_layers: { type: "array", items: { type: "integer", minimum: 2 }, description: "Pause before these 1-based layers, for example to insert magnets. Bambu-compatible CLI only; the slicer writes the printer's own pause G-code. Existing project pauses are preserved." },
   bambu_model: {
     type: "string",
@@ -491,6 +535,7 @@ const SLICE_TOOL_PROPERTIES = {
   },
   nozzle_diameter: {
     type: "string",
+    default: DEFAULT_NOZZLE_DIAMETER,
     description: "Nozzle diameter in mm (default: NOZZLE_DIAMETER or 0.4). Selects the '<model> <diameter> nozzle' machine preset.",
   },
   slicer_type: {
@@ -557,12 +602,12 @@ const SLICE_TOOL_PROPERTIES = {
   uptodate: { type: "boolean", description: "Bambu-compatible slicing: refresh 3MF preset configs to the installed slicer version (--uptodate)." },
   repetitions: { type: "number", description: "Bambu-compatible slicing: print N identical copies. STL inputs use --clone-objects; selected 3MF plates retain --repetitions. Do not combine with clone_objects for STL." },
   orient: { type: "boolean", description: "Bambu-compatible slicing: auto-orient for printability (--orient)." },
-  arrange: { type: "boolean", description: "Bambu-compatible slicing: auto-arrange objects on the plate (--arrange); STL input is arranged by default. Set false to keep an existing layout: an STL that is not already on the plate then fails to slice." },
+  arrange: { type: "boolean", description: "Bambu-compatible slicing: auto-arrange objects on the plate (--arrange); STL input is arranged by default, and a 3MF with several plates keeps its layout. Set false to keep a single-plate layout too: an STL that is not already on the plate then fails to slice." },
   ensure_on_bed: { type: "boolean", description: "Bambu-compatible slicing: lower floating models onto the bed (--ensure-on-bed)." },
   clone_objects: { type: "string", description: "Bambu-compatible slicing: clone the loaded model, total copies as a single integer, e.g. '3' (--clone-objects). The Bambu-style CLIs count copies per input file and this tool loads one file, so a comma-separated list is rejected by the slicer." },
   skip_objects: { type: "string", description: "Bambu-compatible slicing: skip these object copies, by identify_id, comma-separated (e.g. '78,92'). The ids are the instances list_3mf_plates gives for each plate; they are not positions." },
   enable_timelapse: { type: "boolean", description: "Bambu-compatible slicing: insert timelapse parking moves (--enable-timelapse)." },
-  allow_mix_temp: { type: "boolean", description: "Bambu-compatible slicing: allow filaments with different temperature requirements on one plate." },
+  allow_mix_temp: { type: "boolean", description: "Bambu-compatible slicing: allow filaments with different temperature requirements on one plate. Bambu Studio refuses such a plate without it, for example PLA with ABS. PLA with PETG needs no flag." },
   scale: { type: "number", description: "Bambu-compatible slicing: uniform scale factor applied before slicing (1.0 = original size)." },
   rotate: { type: "number", description: "Bambu-compatible slicing: Z-axis rotation in degrees before slicing." },
   rotate_x: { type: "number", description: "Bambu-compatible slicing: X-axis rotation in degrees before slicing." },
@@ -570,7 +615,7 @@ const SLICE_TOOL_PROPERTIES = {
   min_save: { type: "boolean", description: "Bambu-compatible slicing: write a smaller output 3MF (--min-save)." },
   skip_modified_gcodes: { type: "boolean", description: "Bambu-compatible slicing: ignore custom G-code embedded in an input 3MF (--skip-modified-gcodes)." },
   slice_plate: { type: "number", description: "Bambu-compatible slicing: plate number to slice; 0 slices all plates (default)." },
-  ...PRINT_QUALITY_PROPERTIES,
+  process_intent: processSchema, ...PRINT_QUALITY_PROPERTIES,
   layer_height: {
     type: "number", exclusiveMinimum: 0, maximum: 2,
     description: "Layer height in mm, written over the selected process profile (Orca/Bambu Studio layer_height; PrusaSlicer --layer-height). Not mapped for Cura.",
@@ -587,7 +632,7 @@ const SLICE_TOOL_PROPERTIES = {
   support_type: { type: "string", enum: [...SUPPORT_TYPES], description: "Support style (Orca/Bambu Studio support_type), written over the selected process profile. Bambu Studio and OrcaSlicer only." },
   support_threshold_angle: {
     type: "integer", minimum: 0, maximum: 90,
-    description: "Overhang threshold in degrees for automatic supports (Orca/Bambu Studio support_threshold_angle; 0 lets the slicer decide). Bambu Studio and OrcaSlicer only.",
+    description: "Overhang threshold in degrees for automatic supports (Orca/Bambu Studio support_threshold_angle; 0 leaves it to the slicer, and Bambu Studio keeps its preset's angle). Bambu Studio and OrcaSlicer only.",
   },
 };
 
@@ -646,64 +691,13 @@ const BAMBU_WRITE_TOOLS = new Set([
 
 /** Tools that declare an outputSchema: their errors carry no structuredContent, which clients would validate. */
 const OUTPUT_SCHEMA_TOOLS = new Set([
-  "cad_status", "cad_setup", "cad_run", "cad_check_fit", "cad_view", "cad_examples",
+  "cad_status", "cad_setup", "cad_run", "cad_check_fit", "cad_view", "cad_examples", "cad_materials", "cad_read_source",
   "counterpart_discover_printers", "counterpart_setup_fields", "counterpart_propose_filaments", "counterpart_filament_presets",
   "counterpart_printer_info", "counterpart_design_context", "counterpart_self_check", "counterpart_diagnostics", "counterpart_print_progress", "counterpart_make_3mf", "counterpart_part_meshes", "camera_snapshot", "get_printer_filaments", "pause_print", "resume_print",
   "camera_stream_start", "camera_frame", "camera_stream_stop",
   "fusion_mcp_status", "fusion_mcp_call", "fusion_mcp_new_design", "fusion_mcp_export",
   "blender_mcp_setup", "fusion_mcp_setup", "connect_printer", "octoprint_request_api_key",
 ]);
-
-/** layer_height / wall_loops / sparse_infill_density / support settings (PRD §8.4), validated before slicing. */
-function parseProcessOverrides(args: Record<string, unknown> | undefined): ProcessOverrides {
-  const overrides: ProcessOverrides = {};
-  if (args?.layer_height !== undefined) {
-    const value = args.layer_height;
-    if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || value > 2) {
-      throw new Error("Invalid layer_height: expected a number of millimetres greater than 0 and at most 2.");
-    }
-    overrides.layerHeight = value;
-  }
-  if (args?.wall_loops !== undefined) {
-    const value = args.wall_loops;
-    if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 100) {
-      throw new Error("Invalid wall_loops: expected an integer from 0 to 100.");
-    }
-    overrides.wallLoops = value;
-  }
-  if (args?.sparse_infill_density !== undefined) {
-    const raw = args.sparse_infill_density;
-    const text = typeof raw === "number" ? String(raw) : typeof raw === "string" ? raw.trim() : "";
-    const match = text.match(/^(\d+(?:\.\d+)?)\s*%?$/);
-    const value = match ? Number(match[1]) : NaN;
-    if (!Number.isFinite(value) || value < 0 || value > 100) {
-      throw new Error("Invalid sparse_infill_density: expected a percentage such as \"15%\" from 0% to 100%.");
-    }
-    overrides.sparseInfillDensity = `${value}%`;
-  }
-  // Written by withPrintQuality for strong/max, never by a caller: they only raise the process's own values.
-  if (typeof args?.wall_loops_floor === "number") overrides.wallLoopsFloor = args.wall_loops_floor;
-  if (typeof args?.sparse_infill_density_floor === "string") overrides.sparseInfillDensityFloor = args.sparse_infill_density_floor;
-  if (args?.enable_support !== undefined) {
-    if (typeof args.enable_support !== "boolean") throw new Error("Invalid enable_support: expected true or false.");
-    overrides.enableSupport = args.enable_support;
-  }
-  if (args?.support_type !== undefined) {
-    const value = args.support_type;
-    if (typeof value !== "string" || !(SUPPORT_TYPES as readonly string[]).includes(value)) {
-      throw new Error(`Invalid support_type: expected one of ${SUPPORT_TYPES.join(", ")}.`);
-    }
-    overrides.supportType = value;
-  }
-  if (args?.support_threshold_angle !== undefined) {
-    const value = args.support_threshold_angle;
-    if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 90) {
-      throw new Error("Invalid support_threshold_angle: expected an integer number of degrees from 0 to 90.");
-    }
-    overrides.supportThresholdAngle = value;
-  }
-  return overrides;
-}
 
 function validateSliceBambuModel(model: string): string {
   const normalized = model.trim().toLowerCase();
@@ -853,6 +847,15 @@ function optionalBambuModelHint(value: unknown, serial: string, configured?: str
   if (name) throw new Error(`Bambu Lab ${name} feeds are unavailable for slicing. Check get_printer_status for the printer's report.`);
   const requested = (value?.trim() || configured || "").trim().toLowerCase();
   return requested ? validateBambuModel(requested) : undefined;
+}
+
+/** Read-only preset discovery accepts every Bambu model supported for slicing (including x2d and h2dpro). */
+function optionalSliceBambuModelHint(value: unknown, serial: string, configured?: string): string | undefined {
+  if (value !== undefined && typeof value !== "string") throw new Error("bambu_model must be a string.");
+  const name = statusOnlyPrinterName(serial, configured);
+  if (name) throw new Error(`Bambu Lab ${name} feeds are unavailable for slicing. Check get_printer_status for the printer's report.`);
+  const requested = (value?.trim() || configured || "").trim().toLowerCase();
+  return requested ? validateSliceBambuModel(requested) : undefined;
 }
 
 function resolveBedTypeWithSource(bedType: string | undefined): { bedType: string; source: string } {
@@ -1031,6 +1034,16 @@ class ThreeDPrinterMCPServer {
   private readonly octoPrintAppKeys = new OctoPrintAppKeys(axios.create({ timeout: 10000 }));
   private readonly counterpart: CounterpartService;
   private stlManipulator: STLManipulator;
+
+  private async sliceForPrint(...args: Parameters<STLManipulator["sliceSTLWithResult"]>): Promise<string> {
+    const output = await this.stlManipulator.sliceSTLWithResult(...args);
+    const signal = args[9];
+    const client = this.server.getClientCapabilities()?.elicitation;
+    const canAsk = !!client && ("form" in client || Object.keys(client).length === 0);
+    return reviewAutoSlice(output, canAsk ? params => this.server.elicitInput(params,
+      { timeout: confirmationTimeoutMs(), ...(signal ? { signal } : {}) }) : undefined);
+  }
+
   /** FULU's BambuNetwork bridge host, started on first use by the bambu_network route. */
   private bambuNetwork = new BambuNetworkBridge();
   private readonly runtimeConfig: RuntimeConfig;
@@ -1057,7 +1070,7 @@ class ThreeDPrinterMCPServer {
           resources: {},
           tools: {}
         },
-        instructions: SERVER_INSTRUCTIONS + PRINT_EVIDENCE_GUIDANCE + (CAD_ENABLED ? " For headless dimensioned designs and parameter edits, read the cad_design prompt before using cad_run." : "")
+        instructions: inDesignWorker ? "Use the design pass instructions. Read design_guidance by topic and cad_materials help by operation as needed." : SERVER_INSTRUCTIONS + PRINT_EVIDENCE_GUIDANCE + (CAD_ENABLED ? " For headless dimensioned designs and parameter edits, read the cad_design prompt before using cad_run." : "")
       }
     );
 
@@ -1200,6 +1213,7 @@ class ThreeDPrinterMCPServer {
                 { const: "a1", title: "A1" },
                 { const: "a1mini", title: "A1 Mini" },
                 { const: "h2d", title: "H2D" },
+                { const: "h3c", title: "H3C" },
               ],
             },
           },
@@ -1246,17 +1260,27 @@ class ThreeDPrinterMCPServer {
   }
 
   /** Shared slice_stl / slice_with_template implementation. */
-  private async runSliceTool(toolName: string, args: Record<string, unknown> | undefined, signal: AbortSignal, provenanceOut?: FilamentProvenanceHint[]): Promise<SliceOutput> {
+  private async runSliceTool(toolName: string, args: Record<string, unknown> | undefined, signal: AbortSignal, provenanceOut?: FilamentProvenanceHint[], probe?: SliceProbe, machineOut?: DesignSliceMachine): Promise<SliceOutput> {
     if (!args?.stl_path) {
       throw new Error("Missing required parameter: stl_path");
     }
-    const processOverrides = parseProcessOverrides(withPrintQuality(args, Number(args.nozzle_diameter || DEFAULT_NOZZLE_DIAMETER)));
+    const nozzles = args.filament_nozzles === undefined ? undefined : readFilamentNozzles(args.filament_nozzles);
+    const layerNozzle = nozzles ? Math.min(...nozzles.map(n => n.diameter)) : Number(args.nozzle_diameter || DEFAULT_NOZZLE_DIAMETER);
+    const processOverrides = parseProcessOverrides(withPrintQuality(args, layerNozzle), layerNozzle);
+    if (nozzles && processOverrides.layerHeight !== undefined && processOverrides.layerHeight > layerNozzle)
+      throw new Error("layer_height cannot exceed the smallest selected nozzle diameter.");
+    if (processOverrides.processIntent && nozzles?.some(n => n.diameter !== 0.4)) {
+      const trial = JSON.parse(processOverrides.processIntent).trial;
+      if (trial && trial !== "preset") throw new Error("The named trial calls for a 0.4 mm nozzle on every participating tool.");
+    }
     const slicerType = normalizeSlicerType(String(args.slicer_type || DEFAULT_SLICER_TYPE));
     const explicitModel =
       typeof args.bambu_model === "string" && args.bambu_model.trim() ? args.bambu_model : undefined;
     // Generic OrcaSlicer keeps its user-supplied machine profile unless the
     // call explicitly targets a Bambu model.
     const bambuCli = usesBambuCli(slicerType, explicitModel !== undefined);
+    if (!bambuCli && (nozzles || args.nozzle_volume_type !== undefined))
+      throw new Error("These hotend choices require a Bambu-compatible slicer and machine.");
     if (!bambuCli && parsePauseLayers(args.pause_at_layers)) {
       throw new Error(`Pausing at a layer needs the Bambu Studio or OrcaSlicer CLI, not ${slicerType}.`);
     }
@@ -1274,6 +1298,11 @@ class ThreeDPrinterMCPServer {
       sliceModel = model;
       printerPreset = SLICE_BAMBU_MODEL_PRESETS[model](nozzleDiameter);
       options = buildBambuSliceOptions(args);
+      if (!nozzles) options.nozzleVolumeType = resolveNozzleVolumeType(args.nozzle_volume_type);
+    }
+    if (machineOut) {
+      if (sliceModel) machineOut.model = sliceModel;
+      if (Number.isFinite(layerNozzle)) machineOut.nozzleDiameterMm = layerNozzle;
     }
 
     // Process profile precedence: explicit slicer_profile, then a template, then SLICER_PROFILE.
@@ -1353,7 +1382,8 @@ class ThreeDPrinterMCPServer {
           profilesRoot,
           slicerType,
           model: sliceModel,
-          nozzleDiameter,
+          nozzleDiameter: nozzles?.[i] ? String(nozzles[i].diameter) : nozzleDiameter,
+          nozzle: nozzles?.[i],
           filamentIndex: i,
           tempDir: customDir,
         });
@@ -1373,6 +1403,13 @@ class ThreeDPrinterMCPServer {
       if (provenanceOut) provenanceOut.push(...provenance);
     }
 
+    if (options && nozzles) {
+      // Keep the explicit profile list intact until the project material check.
+      options.loadFilaments ??= filamentProfile;
+      await configureFilamentNozzles(args, sliceModel!, slicerType, options);
+      filamentProfile = options.loadFilaments;
+    }
+
     // A filament chosen for this call replaces the default riding in "machine;process|filament",
     // or Orca would keep that default as slot 1 and add the chosen one as slot 2.
     if (!bambuCli && (explicitLoad ?? explicitFilament ?? (args.custom_filaments !== undefined ? filamentProfile : undefined)) && slicerProfile?.includes("|")) {
@@ -1387,7 +1424,8 @@ class ThreeDPrinterMCPServer {
       undefined, // progressCallback
       printerPreset,
       filamentProfile,
-      options,
+      args.cache_only===true||args.include_insert_diagrams===true||probe
+        ?{...options,...(probe?{probe}:{}),...(args.cache_only===true?{cacheOnly:true}:{}),...(args.include_insert_diagrams===true?{insertMaps:true}:{})}:options,
       processOverrides,
       signal
     );
@@ -1417,7 +1455,7 @@ class ThreeDPrinterMCPServer {
     args: Record<string, unknown> | undefined,
     model?: string
   ): { useAMS: boolean; amsMapping?: number[]; amsSlots?: number[] } {
-    const trayOptions = { dualNozzle: isDualNozzleModel(model) };
+    const trayOptions = { dualNozzle: isDualNozzleModel(model), ams3h: model === "h3c" };
     let finalAmsMapping: number[] | undefined;
     let finalAmsSlots: number[] | undefined;
     if (parsed3MFData?.slicerConfig?.ams_mapping) {
@@ -1458,6 +1496,9 @@ class ThreeDPrinterMCPServer {
       useAMS = false;
     }
     if ((!finalAmsMapping || finalAmsMapping.length === 0) && (!finalAmsSlots || finalAmsSlots.length === 0)) {
+      if (args?.use_ams === true || (args?.use_ams !== false && (hasUserAmsMapping || hasUserAmsSlots))) {
+        throw new Error("AMS printing requires a nonempty ams_mapping or ams_slots.");
+      }
       useAMS = false;
     }
     return { useAMS, amsMapping: finalAmsMapping, amsSlots: finalAmsSlots };
@@ -1477,10 +1518,14 @@ class ThreeDPrinterMCPServer {
     args: Record<string, any>; host: string; serial: string; token: string; threeMFPath: string; signal?: AbortSignal;
     model: string; nozzleDiameters?: number[]; bedType: string; bedTypeSource?: string; connectionType: string;
     ams: { useAMS: boolean; amsMapping?: number[]; amsSlots?: number[] };
+    expectedSpools?: ExpectedSpool[];
     /** The zero-based plate print_3mf validated: inspected and dispatched as the same plate. */
     plateIndex: number;
   }): Promise<Record<string, unknown>> {
     const { args, model, bedType, bedTypeSource, connectionType } = options;
+    if (args?.try_emmc_print !== undefined && typeof args.try_emmc_print !== "boolean") {
+      throw new Error("try_emmc_print must be true or false.");
+    }
     const devId = options.serial.trim();
     const devIp = options.host.trim();
     const password = options.token.trim();
@@ -1498,9 +1543,11 @@ class ThreeDPrinterMCPServer {
     const presetName = `${projectName}_plate_${plateIndex + 1}`;
     const clientJobId = Date.now();
     const bambu = await this.printerFactory.getImplementation("bambu") as unknown as BambuImplementation;
-    const { checkedFile, resolveTimelapse } = await import("./printers/bambu.js");
+    const { checkedFile, checkRackSpools, rackSpools, resolveTimelapse } = await import("./printers/bambu.js");
     const printTimelapse = resolveTimelapse(args?.timelapse);
     const dualNozzle = isDualNozzleModel(model);
+    const rack = model === "h3c";
+    const virtualBridge = dualNozzle || rack;
 
     return withPrinterOperation(devIp, devId, (assertActive) => withPrintSnapshot(options.threeMFPath, async (snapshot, retainForDispatchedUpload) => {
       const inspection = await inspectPrintFile(snapshot, { model, nozzleDiameters: options.nozzleDiameters, plateIndex, bedType, bedTypeSource });
@@ -1509,7 +1556,7 @@ class ThreeDPrinterMCPServer {
       }
       const resumeFile = await checkedFile(inspection, snapshot);
       // The options Bambu Studio's Send dialog would send; explicit ones win.
-      const studio = resolveStudioPrintOptions(model, callerPrintOptions(args), { usedNozzles: usedNozzleCount(inspection) });
+      const studio = resolveStudioPrintOptions(model, callerPrintOptions(args), { plate: inspection });
       const { useAMS, amsSlots } = options.ams;
       // Bambu Studio maps only the plate's own filaments; every other project filament is -1 (SelectMachine.cpp:1463-1500).
       let mapping = options.ams.amsMapping ? studioAmsMapping(options.ams.amsMapping, inspection.usedFilamentPositions) : undefined;
@@ -1518,7 +1565,17 @@ class ThreeDPrinterMCPServer {
         mapping = Array<number>(inspection.materials.length).fill(-1);
         inspection.usedFilamentPositions.forEach((position, index) => { mapping![position] = amsSlots[index]; });
       }
-      if (!useAMS) {
+      if (rack) {
+        if (!mapping) throw new Error("H3C requires AMS-3H slots 28–36, or 247–255 for a dock external spool, in ams_slots or ams_mapping.");
+        for (const position of inspection.usedFilamentPositions) {
+          if (mapping[position] === undefined || mapping[position] < 0) {
+            throw new Error(`Missing physical filament mapping for project filament ${position}.`);
+          }
+          if (args?.use_ams === false && !isH3cExternal(mapping[position])) {
+            throw new Error("This H3C plate maps an AMS-3H tray, so it can't be sent with use_ams: false. Leave use_ams out, or map only external spools (247–255).");
+          }
+        }
+      } else if (!useAMS) {
         mapping ??= Array<number>(inspection.materials.length).fill(-1);
         for (const position of inspection.usedFilamentPositions) {
           if (mapping[position] === undefined || mapping[position] < 0) {
@@ -1534,18 +1591,27 @@ class ThreeDPrinterMCPServer {
           throw new Error(`Missing physical filament mapping for project filament ${position}. Pass ams_slots (one tray per used filament), ams_mapping, or use_ams:false for the external spool.`);
         }
       }
-      const requirements = { ...inspection, amsMapping: mapping, useAMS };
+      const requirements = { ...inspection, amsMapping: mapping, useAMS: rack || useAMS, expectedSpools: options.expectedSpools };
       const initialStatus = await bambu.getSafetyStatus(devIp, devId, password);
       validatePrinterState(initialStatus, requirements);
+      const initialRackSpools = rack ? rackSpools(initialStatus.raw, requirements) : undefined;
       const confirmedStatus = await bambu.getSafetyStatus(devIp, devId, password);
       validatePrinterState(confirmedStatus, requirements);
+      if (initialRackSpools) checkRackSpools(rackSpools(confirmedStatus.raw, requirements), initialRackSpools);
       assertSameTerminalJob(initialStatus, confirmedStatus, model);
       if (cloudFallbackMethod && externalStorageState(confirmedStatus.raw) !== "normal") {
         // Studio sends straight through the cloud when the printer has no storage for the LAN upload.
         bridgeMethod = cloudFallbackMethod;
         cloudFallbackMethod = undefined;
       }
-      const wireMapping = mapping!.map((value) => bridgeAmsMappingValue(value, dualNozzle));
+      const tryEmmcPrint = args?.try_emmc_print !== undefined
+        ? args.try_emmc_print
+        : (rack && externalStorageState(confirmedStatus.raw) !== "normal" && internalPrintingSupported(confirmedStatus.raw));
+      if (isLocalBridgePrint) {
+        assertLanBridgeStorage(confirmedStatus.raw, tryEmmcPrint, args?.try_emmc_print !== undefined);
+      }
+      const wireUseAMS = rack ? h3cUseAms(mapping!, confirmedStatus.raw ?? {}) : useAMS;
+      const wireMapping = mapping!.map((value) => bridgeAmsMappingValue(value, virtualBridge));
       const remoteFileName = uniquePrintName(options.threeMFPath);
       const checkedName = remoteFileName.replace(/(?:\.gcode)?\.3mf$/i, "");
       const params: Record<string, unknown> = {
@@ -1563,12 +1629,12 @@ class ThreeDPrinterMCPServer {
         ftp_file_md5: "",
         nozzle_mapping: "",
         ams_mapping: JSON.stringify(wireMapping),
-        ams_mapping2: JSON.stringify(mapping!.map((value) => bridgeAmsMapping2Entry(value, dualNozzle))),
+        ams_mapping2: JSON.stringify(mapping!.map((value) => rack && value >= 0 ? h3cRackSlot(value) : bridgeAmsMapping2Entry(value, dualNozzle))),
         // Bambu Studio and FULU's slicer send this with every job (get_ams_mapping_result).
         ams_mapping_info: inspection.projectFilaments?.length
           ? JSON.stringify(studioAmsMappingInfo(inspection.projectFilaments, mapping!, (tray) => trayColour(confirmedStatus.raw, tray)))
           : "",
-        nozzles_info: "",
+        nozzles_info: rack ? "[]" : "",
         connection_type: connectionType,
         comments: "",
         origin_profile_id: 0,
@@ -1587,7 +1653,7 @@ class ThreeDPrinterMCPServer {
         task_vibration_cali: studio.task_vibration_cali,
         task_layer_inspect: studio.task_layer_inspect,
         task_record_timelapse: printTimelapse,
-        task_use_ams: useAMS,
+        task_use_ams: wireUseAMS,
         task_bed_type: bedType,
         extra_options: "",
         auto_bed_leveling: studio.auto_bed_leveling,
@@ -1595,9 +1661,10 @@ class ThreeDPrinterMCPServer {
         auto_offset_cali: studio.auto_offset_cali,
         extruder_cali_manual_mode: studio.extruder_cali_manual_mode,
         task_ext_change_assist: false,
-        try_emmc_print: false,
+        try_emmc_print: tryEmmcPrint,
       };
       assertActive();
+      let manualFeedSlots: number[] = [];
       const bridgeOptions = {
         // Trusted in-process preflight immediately before the print frame.
         beforeDispatch: async (method: string) => {
@@ -1605,7 +1672,10 @@ class ThreeDPrinterMCPServer {
           assertActive();
           const dispatchStatus = await bambu.getSafetyStatus(devIp, devId, password);
           validatePrinterState(dispatchStatus, requirements);
+          if (initialRackSpools) checkRackSpools(rackSpools(dispatchStatus.raw, requirements), initialRackSpools);
           assertSameTerminalJob(initialStatus, dispatchStatus, model);
+          if (isLocalBridgePrint) assertLanBridgeStorage(dispatchStatus.raw, tryEmmcPrint, args?.try_emmc_print !== undefined);
+          if (rack) manualFeedSlots = [...h3cFeeds(dispatchStatus.raw, requirements)].flatMap(([index, feed]) => feed.handFeed ? [index] : []);
         },
         assertDispatchAllowed: (method: string) => { if (method === bridgeMethod || method === cloudFallbackMethod) { options.signal?.throwIfAborted(); assertActive(); bambu.recordFlightDispatch(devIp,devId,remoteFileName,requirements,resumeFile); markPrintCommandSent(); } },
         onDispatched: (method: string) => { if (method === bridgeMethod || method === cloudFallbackMethod) retainForDispatchedUpload(); },
@@ -1643,7 +1713,9 @@ class ThreeDPrinterMCPServer {
       bambu.recordCheckedJob(devIp, devId, remoteFileName, requirements, resumeFile, false);
       return {
         status: "success",
-        message: `FULU BambuNetwork ${bridgeMethod.replace(/^net\./, "")} command for ${threeMfFilename} sent successfully.${firstAttempt}`,
+        message: `FULU BambuNetwork ${bridgeMethod.replace(/^net\./, "")} command for ${threeMfFilename} sent successfully.${firstAttempt}` +
+          manualFeedSlots.map(index => ` ${h3cManualFeedNote(index)}`).join(""),
+        ...(manualFeedSlots.length ? { manualFeedSlots } : {}),
         connectionMode: "bambu_network",
         connectionType,
         bridgeMethod,
@@ -1653,8 +1725,9 @@ class ThreeDPrinterMCPServer {
         plateIndex,
         bridgePlateIndex: plateIndex + 1,
         printerJobName: checkedName,
-        useAMS,
+        useAMS: wireUseAMS,
         amsMapping: mapping,
+        ...(inspection.insert_plan ? { insert_plan: inspection.insert_plan } : {}),
         timelapse: printTimelapse,
         sha256: inspection.sha256,
         params: { ...params, password: "[redacted]" },
@@ -1992,10 +2065,17 @@ class ThreeDPrinterMCPServer {
   /** The FDM design guidance as MCP prompts: the client decides when to attach each one. */
   setupPromptHandlers() {
     this.server.setRequestHandler(ListPromptsRequestSchema, async () => ({
-      prompts: [...DESIGN_PROMPTS.filter(p => CAD_ENABLED || p.name !== "cad_design"), FDM_SLICING_PROMPT].map(({ name, title, description }) => ({ name, title, description })),
+      prompts: [...[...DESIGN_PROMPTS.filter(p => CAD_ENABLED || p.name !== "cad_design"), FDM_SLICING_PROMPT].map(({ name, title, description }) => ({ name, title, description })), ...(CAD_ENABLED ? [PASS_PROMPT] : [])],
     }));
     this.server.setRequestHandler(GetPromptRequestSchema, async (request) => {
       const ctx = this.printerGuidanceContext();
+      if (request.params.name === PASS_PROMPT.name && CAD_ENABLED) {
+        // The slicer slice_stl uses by default, and what it applies there (as counterpart_printer_info reports it).
+        const bambu = DEFAULT_TYPE.toLowerCase() === "bambu";
+
+        const scoped = passGuidance(request.params.arguments?.context, resolvePassProfile(ctx), slicingGuidance(DEFAULT_SLICER_TYPE, sliceCapabilities(DEFAULT_SLICER_TYPE, bambu), ctx));
+        return {description:PASS_PROMPT.description, messages:[{role:"user" as const, content:{type:"text" as const, text:JSON.stringify(scoped)}}]};
+      }
       if (request.params.name === FDM_SLICING_PROMPT.name) {
         // The slicer slice_stl uses by default, and what it applies there (as counterpart_printer_info reports it).
         const bambu = DEFAULT_TYPE.toLowerCase() === "bambu";
@@ -2114,7 +2194,7 @@ class ThreeDPrinterMCPServer {
     // List available tools
     this.server.setRequestHandler(ListToolsRequestSchema, async () => {
       return {
-        tools: annotateTools([
+        tools: workerTools(annotateTools([
           {
             name: "get_printer_status",
             description: "Get the current status of the 3D printer",
@@ -2355,6 +2435,11 @@ class ThreeDPrinterMCPServer {
               type: "object",
               properties: {
                 ...PRINTER_TARGET_PROPERTIES,
+                bambu_model: {
+                  type: "string",
+                  enum: [...SLICE_BAMBU_MODELS],
+                  description: "Bambu printer model for filament preset discovery (e.g. x1c, h2d, x2d, h2dpro).",
+                },
                 nozzle_diameter: { type: "string", description: "Nozzle diameter in mm (default NOZZLE_DIAMETER or 0.4)." },
                 material: { type: "string", maxLength: 48, description: "Filter by material family (e.g. PLA, PETG, TPU)." },
                 query: { type: "string", maxLength: 120, description: "Filter presets by name, vendor, material or opacity." },
@@ -2434,6 +2519,7 @@ class ThreeDPrinterMCPServer {
                 ...PRINTER_TARGET_PROPERTIES,
                 bambu_model: { type: "string", description: "Bambu only: printer model (default BAMBU_MODEL). Selects the filament profiles that decide which spools can slice." },
                 nozzle_diameter: { type: "string", description: "Bambu only: nozzle diameter (default NOZZLE_DIAMETER or 0.4)." },
+                nozzle_volume_type: { type: "string", enum: [...VALID_NOZZLE_VOLUME_TYPES], description: "Flow for a new H3C slice. Use the same option as slice_stl. Defaults to BAMBU_NOZZLE_VOLUME_TYPE or the stock Standard flow." },
               },
               required: ["filaments"],
               additionalProperties: false,
@@ -2506,16 +2592,16 @@ class ThreeDPrinterMCPServer {
               additionalProperties: false,
               properties: {
                 ...PRINTER_TARGET_PROPERTIES,
-                ams_id: { type: "number", description: "AMS unit: 0 to 3, or 128 to 135 for an AMS-HT. Use with tray_id." },
-                tray_id: { type: "number", description: "Slot within the unit: 0 to 3 (an AMS-HT has only 0). A1 is ams_id 0 tray_id 0, B2 is ams_id 1 tray_id 1." },
+                ams_id: { type: "number", description: "AMS unit: 0 to 3, 32 for an H3C AMS-3H, or 128 to 135 for an AMS-HT. Use with tray_id." },
+                tray_id: { type: "number", description: "Slot within the unit: 0 to 3 (0 to 8 for an H3C AMS-3H; an AMS-HT has only 0). A1 is ams_id 0 tray_id 0, B2 is ams_id 1 tray_id 1." },
                 slot: { type: "string", enum: ["external"], description: "The external spool, instead of ams_id/tray_id." },
                 nozzle: { type: "string", enum: ["main", "deputy"], description: "Dual-nozzle printers only, with slot external: main = right nozzle, deputy = left nozzle." },
                 filament_profile: { type: "string", description: "Bambu filament profile name as the slicer lists it, e.g. \"Bambu PLA Basic @BBL X1C\" or \"PolyLite PLA @BBL X1C\". Its filament_id becomes the slot's tray_info_idx." },
                 tray_info_idx: { type: "string", description: "Filament id (e.g. GFL00) when not using filament_profile. Overrides the profile's id." },
                 tray_type: { type: "string", description: "Filament type (e.g. PLA, PETG) when not using filament_profile. Overrides the profile's type." },
                 color: { type: "string", description: "Spool colour, #RRGGBB or #RRGGBBAA. Required unless clear is true; slicers match slots by it." },
-                nozzle_temp_min: { type: "number", description: "Integer °C, 1-300. Defaults to the profile's nozzle_temperature_range_low." },
-                nozzle_temp_max: { type: "number", description: "Integer °C, 1-300, not below nozzle_temp_min. Defaults to the profile's nozzle_temperature_range_high." },
+                nozzle_temp_min: { type: "number", description: "Positive integer °C within this printer’s nozzle limit. Defaults to the profile's nozzle_temperature_range_low." },
+                nozzle_temp_max: { type: "number", description: "Positive integer °C within this printer’s nozzle limit, not below nozzle_temp_min. Defaults to the profile's nozzle_temperature_range_high." },
                 spool_name: { type: "string", minLength: 1, maxLength: 128, description: "User-entered name of a manually assigned spool. Kept locally after a matching printer readback." },
                 clear: { type: "boolean", description: "Reset the slot to no filament, as Studio's Reset does. Takes no filament fields." },
               },
@@ -2643,6 +2729,10 @@ class ThreeDPrinterMCPServer {
             inputSchema: {
               type: "object",
               properties: {
+                section_probe: sectionProbeInput,
+                 cache_only: {type:"boolean",description:"Only return a slice matching the resolved inputs and executable. A miss returns cache_miss without invoking the slicer."},
+                 recipe_only: {type:"boolean",description:"Resolve the exact slicer invocation and return structuredContent.slice_recipe without launching the slicer or reading/writing the slice cache."},
+                  include_insert_diagrams: { type: "boolean", description: "For a graphical client only. Include small pause-layer PNGs in insert_plan.steps, showing the upward poles from the verified slice. Omit for text answers." },
                 manual_filament_changes: { type: "boolean", description: "The person will change filament by hand: a slice in more colours than the printer can feed (no AMS) is returned, with the number of changes, instead of refused with needs-more-filaments." },
                 stl_path: {
                   type: "string",
@@ -2718,7 +2808,7 @@ class ThreeDPrinterMCPServer {
                 sparse_infill_density: { type: "string", description: "For own_process: the sparse_infill_density slice_stl would be given." },
                 enable_support: { type: "boolean", description: "For own_process: the enable_support slice_stl would be given." },
                 support_type: { type: "string", description: "For own_process: the support_type slice_stl would be given." },
-                ...PRINT_QUALITY_PROPERTIES,
+                process_intent: processSchema, ...PRINT_QUALITY_PROPERTIES,
                 template_name: { type: "string", description: "Named template from the local registry. Without source_path it is the source read; with source_path it is the slice's template, for own_process." },
                 template_dir: { type: "string", description: "Template directory override when resolving template_name." }
               }
@@ -2790,7 +2880,7 @@ class ThreeDPrinterMCPServer {
                 },
                 bambu_model: {
                   type: "string",
-                  enum: ["p1s", "p1p", "x1c", "x1e", "a1", "a1mini", "h2d"],
+                  enum: ["p1s", "p1p", "x1c", "x1e", "a1", "a1mini", "h2d", "h3c"],
                   description: "Bambu Lab printer model. Required for Bambu print operations."
                 },
                 bed_type: {
@@ -3065,7 +3155,7 @@ class ThreeDPrinterMCPServer {
                 plate_index: { type: "integer", minimum: 0, description: "Zero-based selected plate; defaults to 0. The same plate is inspected and printed; auto-slicing uses its one-based CLI plate number." },
                 bambu_model: {
                   type: "string",
-                  enum: ["p1s", "p1p", "x1c", "x1e", "a1", "a1mini", "h2d"],
+                  enum: ["p1s", "p1p", "x1c", "x1e", "a1", "a1mini", "h2d", "h3c"],
                   description: "REQUIRED: Bambu Lab printer model. Ensures correct G-code generation — wrong model can crash the bed into the nozzle."
                 },
                 bed_type: {
@@ -3104,13 +3194,14 @@ class ThreeDPrinterMCPServer {
                     { type: "array", items: { type: "number" } },
                     { type: "object", additionalProperties: { type: "number" } },
                   ],
-                  description: "Project-level AMS mapping. Array: position = project filament index, value = absolute AMS tray (0-3 = AMS 0, 4-7 = AMS 1, 8-11 = AMS 2, 12-15 = AMS 3, 128+ = AMS-HT, 254 = external spool, -1 = unused); on dual-nozzle printers (H2D, H2D Pro, H2C, X2D) 254 is the left/deputy nozzle external spool and 255 the right/main one. Object: trays keyed by project filament index (numeric keys first, in order), e.g. {\"0\": 2}. Prefer ams_slots unless you know the project-level layout.",
+                  description: "Project-level AMS mapping. Array: position = project filament index, value = absolute AMS tray (0-3 = AMS 0, 4-7 = AMS 1, 8-11 = AMS 2, 12-15 = AMS 3, 28-36 = H3C AMS-3H docks 1-9, 128+ = AMS-HT, 254 = external spool, -1 = unused); on dual-nozzle printers (H2D, H2D Pro, H2C, X2D) 254 is the left/deputy nozzle external spool and 255 the right/main one; on H3C 247-255 are per-dock external spools (255 = dock 1 .. 247 = dock 9). Object: trays keyed by project filament index (numeric keys first, in order), e.g. {\"0\": 2}. Prefer ams_slots unless you know the project-level layout.",
                 },
                 ams_slots: {
                   type: "array",
                   items: { type: "number" },
-                  description: "Preferred AMS input: one absolute tray per USED filament in plate order, e.g. [1] for a single-filament print from AMS 0 slot 1. Use 254 for the external spool (on dual-nozzle printers 254 = left/deputy, 255 = right/main). Expanded to the project-level ams_mapping from the 3MF's plate_N.json and G-code header. Overrides ams_mapping.",
+                  description: "Preferred AMS input: one absolute tray per USED filament in plate order, e.g. [1] for a single-filament print from AMS 0 slot 1, or [28] for H3C AMS-3H dock 1. Use 254 for the external spool (on dual-nozzle printers 254 = left/deputy, 255 = right/main; on H3C 255..247 = external spools for docks 1..9). Expanded to the project-level ams_mapping from the 3MF's plate_N.json and G-code header. Overrides ams_mapping.",
                 },
+                expected_spools: EXPECTED_SPOOLS_INPUT,
                 slicer_type: {
                   type: "string",
                   enum: [...SLICER_TYPE_ENUM],
@@ -3151,6 +3242,10 @@ class ThreeDPrinterMCPServer {
                 timelapse: {
                   type: "boolean",
                   description: "Override timelapse flag for the Bambu print command (default: BAMBU_DEFAULT_TIMELAPSE, else false)."
+                },
+                try_emmc_print: {
+                  type: "boolean",
+                  description: "BambuNetwork bridge only: print from internal storage when the printer reports no USB drive (defaults automatically for H3C when internal printing is supported)."
                 }
               },
               required: ["three_mf_path", "bambu_model"]
@@ -3239,7 +3334,7 @@ class ThreeDPrinterMCPServer {
                 },
                 bambu_model: {
                   type: "string",
-                  enum: ["p1s", "p1p", "x1c", "x1e", "a1", "a1mini", "h2d"],
+                  enum: ["p1s", "p1p", "x1c", "x1e", "a1", "a1mini", "h2d", "h3c"],
                   description: "Informational only. Raw FULU print RPC methods are disabled; use print_3mf."
                 }
               },
@@ -3294,6 +3389,7 @@ class ThreeDPrinterMCPServer {
           },
           DESIGN_GUIDANCE_TOOL,
           ...(CAD_ENABLED ? CAD_TOOLS : []),
+          ...(CAD_ENABLED ? sourceTools : []),
           {
             name: "blender_mcp_status",
             description: "Inspect Blender MCP configuration or connect and discover the remote server's tools. Lists tool names and summaries; pass tool_names for the full input schemas of the tools you will call. Connecting does not edit the scene; use get_scene_info through blender_mcp_call to check the Blender addon.",
@@ -3439,7 +3535,7 @@ class ThreeDPrinterMCPServer {
             },
             outputSchema: FUSION_EXPORT_OUTPUT_SCHEMA,
           }
-        ]).map(withRemote)
+        ]).map(withRemote))
       };
     });
 
@@ -3447,6 +3543,7 @@ class ThreeDPrinterMCPServer {
     // A designer's settings extracted for this call are removed when it settles.
     this.server.setRequestHandler(CallToolRequestSchema, (request, extra) => withPrintDispatch(() => withExtractedSettingsCleanup(async () => {
       const { name, arguments: args } = request.params;
+      if (!workerAllows(name)) throw new McpError(ErrorCode.MethodNotFound,"Not a design tool.");
       rememberSecretArguments(args);
       // counterpart/1: print_3mf reports its FTPS upload as MCP progress (src/upload-progress.ts).
       const progressToken = extra._meta?.progressToken;
@@ -3552,7 +3649,9 @@ class ThreeDPrinterMCPServer {
               ? undefined
               : detectProfilesRoot(slicerPath, slicerType === "bambustudio" ? "bambustudio" : "orcaslicer");
             const bambu = type.toLowerCase() === "bambu";
-            const presetModel = bambu ? optionalBambuModelHint(args?.bambu_model, bambuSerial, configuredModel) : undefined;
+            const presetModel = (bambu || args?.bambu_model !== undefined)
+              ? optionalSliceBambuModelHint(args?.bambu_model, bambuSerial, bambu ? configuredModel : undefined)
+              : undefined;
             return structured(discoverFilamentPresets({
               profilesRoot,
               slicerType,
@@ -3611,18 +3710,22 @@ class ThreeDPrinterMCPServer {
 
           case "counterpart_propose_filaments": {
             const single = args?.single !== undefined ? readSingleSpoolRequest(args) : undefined;
+            const slicedProject = readSlicedProject(args);
             const bambu = type.toLowerCase() === "bambu";
             const proposalModel = bambu ? optionalBambuModelHint(args?.bambu_model, bambuSerial, configuredModel) : undefined;
+            const perTool = bambu && args?.per_filament_nozzles === true && !args?.sliced && this.counterpart.hasRackSlicing();
             // A multi-colour choice needs the same fresh source as a single spool.
             // Never resolve a choice against the cached display report.
             const inventory = await this.counterpart.filaments(target, bambu ? {
               freshSpools: true,
               bambuModel: proposalModel,
               nozzleDiameter: String(args?.nozzle_diameter || DEFAULT_NOZZLE_DIAMETER),
+              nozzleVolumeType: resolveNozzleVolumeType(args?.nozzle_volume_type),
+              perFilamentNozzles: perTool,
             } : {});
             // A dual-nozzle plate binds each external holder to one nozzle. With no binding in this
             // request, exclude those holders before matching so a usable AMS spool can still win.
-            const dualExternal = args?.sliced === true && isDualNozzleModel(inventory.verifiedModel);
+            const dualExternal = args?.sliced === true && !slicedProject && isDualNozzleModel(inventory.verifiedModel);
             const incomplete: IncompleteSpool[] = [];
             const isExternalSlot = (number: number) => number >= 254 || (inventory.verifiedModel === "h3c" && isH3cExternal(number));
             const trays: ProposalTray[] = inventory.slots.flatMap(slot => {
@@ -3631,27 +3734,44 @@ class ThreeDPrinterMCPServer {
               const colour = normalizeFilamentColour(slot.color) ?? undefined;
               const opacity = filamentOpacity(slot.color, slot.name ?? slot.material);
               const externalSlot = isExternalSlot(number);
+              const hwIssue = inventory.h3cHardwareIssues?.[number];
+              const profIssue = inventory.h3cNozzleIssues?.[number];
               if (!colour || !slot.material || (bambu && !externalSlot && !slot.filamentId)) {
                 if (bambu) incomplete.push({slot: number, label: slot.label ?? slot.id, feed: externalSlot ? "external" : "ams",
-                  ...(colour ? { colour, ...(opacity !== "opaque" ? { opacity } : {}) } : {}), material: slot.material, name: slot.name, filamentId: slot.filamentId});
+                  ...(colour ? { colour, ...(opacity !== "opaque" ? { opacity } : {}) } : {}), material: slot.material, name: slot.name, filamentId: slot.filamentId,
+                  ...(hwIssue ? { nozzleIssue: hwIssue } : {})});
                 return [];
               }
+              const nozzleIssue = hwIssue ?? (args?.sliced === true ? undefined : profIssue);
+              const nozzle = inventory.h3cNozzles?.[number];
+              const manualFeedNote = inventory.h3cManualFeedNotes?.[number];
               return [{ slot: number, label: slot.label ?? slot.id, name: slot.name ?? slot.material, colour,
                 ...(opacity !== "opaque" ? { opacity } : {}), material: slot.material,
-                filamentId: slot.filamentId ?? "", feed: externalSlot ? "external" : "ams", sliceable: Boolean(slot.profile),
+                filamentId: slot.filamentId ?? "", feed: externalSlot ? "external" : "ams",
+                sliceable: !nozzleIssue && Boolean(slot.profile),
+                ...(slot.nameSource?{nameSource:slot.nameSource}:{}), ...(slot.profileSource?{profileSource:slot.profileSource}:{}),
+                ...(nozzleIssue ? { nozzleIssue } : {}),
+                ...(nozzle ? { nozzle } : {}),
+                ...(manualFeedNote ? { manualFeedNote } : {}),
                 ...(dualExternal && number >= 254 ? {nozzleIssueCode: "external-nozzle-unverified",
                   nozzleIssue: "The external spool for each nozzle can’t be checked here. Use an AMS spool or choose the external spool in Bambu Studio."} : {}),
                 ...(slot.profile ? { profile: slot.profile } : {}) }];
             });
+            const slicedPlate = slicedProject && await inspectSlicedPlate(
+              slicedProject,
+              inventory.verifiedModel ?? proposalModel ?? "",
+              new Map(Object.entries(inventory.h3cTools ?? {}).map(([k, v]) => [Number(k), v] as const)),
+            );
             // When the printer has no material sensor, the configured profile is
             // only usable if it matches the requested preference.
             const preferredProfile = !bambu && single?.preferredMaterial && !single.material
               && !inventory.slots.some(slot => slot.material?.trim())
               ? await resolveFilamentProfile(single.preferredMaterial, defaultFilamentProfileContext())
               : undefined;
-            const proposal = proposeFilaments({ trays, incomplete, single: args?.single, ...(inventory.verifiedModel ? { printerModel: inventory.verifiedModel } : {}), currentSlot: inventory.current_slot ?? (inventory.current_source === "external" ? 254 : undefined),
+            const proposal = proposeFilaments({ trays, incomplete, ...(slicedPlate ? { slicedPlate } : {}), single: args?.single, ...(inventory.verifiedModel ? { printerModel: inventory.verifiedModel } : {}), currentSlot: inventory.current_slot ?? (inventory.current_source === "external" ? 254 : undefined),
               ...(!bambu ? {fixedFeeds: inventory.slots, preferredProfile} : {}), filaments: Array.isArray(args?.filaments) ? args.filaments : [],
               ...(Array.isArray(args?.painted) ? { painted: args.painted } : {}), ...(Array.isArray(args?.chosen) ? { chosen: args.chosen } : {}),
+              ...(Array.isArray(args?.library_labels) ? { libraryLabels: args.library_labels } : {}),
               sliced: args?.sliced === true, // Colour words ("White") come from Bambu Studio's colour table whatever the printer.
               names: bambuColourNames({ slicerType: DEFAULT_SLICER_TYPE, slicerPath: DEFAULT_SLICER_PATH || undefined }) });
             return structured(proposal);
@@ -3660,8 +3780,7 @@ class ThreeDPrinterMCPServer {
           case "get_printer_filaments": {
             const filamentOptions = type.toLowerCase() === "bambu" ? {
               inventoryOnly: true,
-              bambuModel: statusOnlyPrinterName(bambuSerial, target.bambuModel) === "H3C" ? "h3c"
-                : optionalBambuModelHint(args?.bambu_model, bambuSerial, configuredModel),
+              bambuModel: optionalBambuModelHint(args?.bambu_model, bambuSerial, configuredModel),
               nozzleDiameter: String(args?.nozzle_diameter || DEFAULT_NOZZLE_DIAMETER),
             } : {};
             return structured(await this.counterpart.filaments(target, filamentOptions));
@@ -3684,7 +3803,7 @@ class ThreeDPrinterMCPServer {
               profile = await amsSlotFilamentProfile(slotArgs.filament_profile);
             }
             // Validate everything before any printer traffic.
-            const slotRequest = buildAmsSlotRequest(slotArgs, profile);
+            const slotRequest = buildAmsSlotRequest(slotArgs, profile, SERIAL_MODELS[bambuSerial.trim().toUpperCase().slice(0,3)]);
             const bambu = await this.printerFactory.getImplementation("bambu") as unknown as BambuImplementation;
             result = await bambu.setAmsSlot(host, bambuSerial, bambuToken, slotRequest);
             break;
@@ -3789,7 +3908,7 @@ class ThreeDPrinterMCPServer {
             const bedType = args.bed_type === undefined ? undefined : resolveBedType(args.bed_type);
             if (extra.signal.aborted) throw new Error("File inspection cancelled.");
             result = await withPrintSnapshot(args.file_path, async snapshot => {
-              const inspection = await inspectPrintFile(snapshot, { model, nozzleDiameters: nozzles, plateIndex, bedType });
+              const {insert_plan,...inspection} = await inspectPrintFile(snapshot, { model, nozzleDiameters: nozzles, plateIndex, bedType, insertMaps:args.include_preview===true });
               if (extra.signal.aborted) throw new Error("File inspection cancelled.");
               const byteLength = (await fs.promises.stat(snapshot)).size;
               // The picture is drawn from these same snapshot bytes, so it is of exactly the file inspected.
@@ -3802,6 +3921,7 @@ class ThreeDPrinterMCPServer {
                 selection: { bambu_model: model, plate_index: plateIndex, ...(nozzles === undefined ? {} : { nozzle_diameters: nozzles }), ...(bedType === undefined ? {} : { bed_type: bedType }) },
                 inspection,
                 // The plate's estimate and slice settings, and the file's plate count, read here so clients don't parse slicer files.
+                ...(insert_plan ? {insert_plan} : {}),
                 sliced: await slicedFileFacts(snapshot, plateIndex),
                 ...(preview ? { preview } : {}),
               };
@@ -3894,8 +4014,18 @@ class ThreeDPrinterMCPServer {
             break;
             
           case "slice_stl": {
+            const args = await includeMixedSlots(request.params.arguments);
+            if (args?.section_probe !== undefined) await validatedProbe(args.section_probe);
             const customFilamentProvenance: FilamentProvenanceHint[] = [];
-            const sliced = await this.runSliceTool("slice_stl", args as Record<string, unknown> | undefined, extra.signal, customFilamentProvenance);
+            const probe: SliceProbe = { only: args?.recipe_only === true };
+            const resolvedMachine: DesignSliceMachine = {};
+            const designSliceSource = await captureDesignSliceSource(args as Record<string, unknown> | undefined);
+            const sliced = await cachedSliceOrMiss(this.runSliceTool("slice_stl", args as Record<string, unknown> | undefined, extra.signal, customFilamentProvenance, probe, resolvedMachine));
+            if (probe.only) {
+              if (!probe.result) throw new Error("Could not resolve a deterministic slice recipe for this invocation.");
+              return recipeOnlyResult(probe.result);
+            }
+            if(!sliced)return cacheMissResult(probe.result);
             // The text stays the sliced file's path; slicer_result is the slicer's own result.json, verbatim, and
             // slicer_report its verdict and words, so clients don't read the slicer's format. A warning about floating
             // regions comes with where they are and the rule that bounds chasing it (scan-to-make #859).
@@ -3906,6 +4036,7 @@ class ThreeDPrinterMCPServer {
             const located = await floatingWarningFacts(reported.slicer_report, String(args?.stl_path), turned);
             const slicePlateIdx = typeof args?.slice_plate === "number" && args.slice_plate > 0 ? args.slice_plate - 1 : 0;
             const manufacturing_report = await analyzeSlicedArtifact(sliced.path, {
+              regionalSectionSettings: sliced.source_regions,
               plateIndex: slicePlateIdx,
               allPlates: typeof args?.slice_plate !== "number" || args.slice_plate === 0,
               filamentProvenance: customFilamentProvenance.length ? customFilamentProvenance : undefined,
@@ -3919,12 +4050,33 @@ class ThreeDPrinterMCPServer {
               const feed = args?.use_printer_filaments === false ? UNKNOWN_FEED("use_printer_filaments is false, so the printer wasn't asked")
                 : await this.counterpart.printerFeed(target, model);
               const verdict = feedVerdict(sliced.slicer_result, feed, args?.manual_filament_changes === true);
-              if (verdict.refusal) throw Object.assign(verdict.refusal, { slicerResult: sliced.slicer_result });
+              if (verdict.refusal) {
+                await recordDesignSlice(designSliceSource, {
+                  args: args as Record<string, unknown> | undefined,
+                  slicedPath: sliced.path,
+                  slicerResult: sliced.slicer_result,
+                  slicerReport: reported.slicer_report,
+                  manufacturingReport: manufacturing_report,
+                  machine: resolvedMachine,
+                  invalidated: true,
+                });
+                throw Object.assign(verdict.refusal, { slicerResult: sliced.slicer_result });
+              }
               if (verdict.facts) feedFacts = { filament_feed: verdict.facts };
               if (verdict.note && reported.slicer_report)
                 reported.slicer_report = { ...reported.slicer_report, message: reported.slicer_report.message ? `${reported.slicer_report.message}\n${verdict.note}` : verdict.note };
             }
-            return { content: [{ type: "text", text: sliced.path }], structuredContent: { ...reported, ...located, ...feedFacts, manufacturing_report } };
+            await recordDesignSlice(designSliceSource, {
+              args: args as Record<string, unknown> | undefined,
+              slicedPath: sliced.path,
+              slicerResult: sliced.slicer_result,
+              slicerReport: reported.slicer_report,
+              manufacturingReport: manufacturing_report,
+              machine: resolvedMachine,
+            });
+            return { content: [{ type: "text", text: sliced.path }], structuredContent: { ...reported, ...located, ...feedFacts, manufacturing_report,
+              ...(probe.result ? { slice_recipe: probe.result } : {}),
+              ...(args?.section_probe!==undefined ? {section_probe:await inspectSection(sliced.path,slicePlateIdx,args.section_probe)} : {}) } };
           }
 
           case "slice_with_template": {
@@ -3936,6 +4088,7 @@ class ThreeDPrinterMCPServer {
             const reported = withSlicerReport(sliced);
             const slicePlateIdx = typeof args?.slice_plate === "number" && args.slice_plate > 0 ? args.slice_plate - 1 : 0;
             const manufacturing_report = await analyzeSlicedArtifact(sliced.path, {
+              regionalSectionSettings: sliced.source_regions,
               plateIndex: slicePlateIdx,
               allPlates: typeof args?.slice_plate !== "number" || args.slice_plate === 0,
               filamentProvenance: customFilamentProvenance.length ? customFilamentProvenance : undefined,
@@ -4000,7 +4153,9 @@ class ThreeDPrinterMCPServer {
               }
             );
             const manufacturing_report = await analyzeSlicedArtifact(String(args.gcode_path));
-            result = { ...temps, manufacturing_report };
+            const {assemblyForFile}=await import("./slicer/insert-receipt.js");
+            const insert_plan=await assemblyForFile(String(args.gcode_path));
+            result = { ...temps, manufacturing_report,...(insert_plan?{insert_plan}:{}) };
             break;
           }
             
@@ -4040,7 +4195,7 @@ class ThreeDPrinterMCPServer {
             if (processModel && isBambuProjectSlicer(slicerType)) {
               processPreset = BAMBU_MODEL_PRESETS[processModel]?.(processNozzle);
             }
-            const gcodePath = await this.stlManipulator.sliceSTL(
+            const gcodePath = await this.sliceForPrint(
               extendedStlPath,
               slicerType,
               this.resolveExecutableSelectorArg(
@@ -4144,6 +4299,7 @@ class ThreeDPrinterMCPServer {
               filename,
               status: "Checked print job started",
               print: printResult,
+              ...(printResult?.insert_plan?{insert_plan:printResult.insert_plan}:{}),
             };
             break;
             
@@ -4400,7 +4556,7 @@ class ThreeDPrinterMCPServer {
                 const printProfile = await slicesWithOwnProcess(threeMFPath, usesBambuCli(slicerType, true), explicitPrintProfile)
                   ? await resolveTemplateSlicerProfilePath(threeMFPath, path.join(TEMP_DIR, "templates"))
                   : slicerProfile || undefined;
-                threeMFPath = await this.stlManipulator.sliceSTL(
+                threeMFPath = await this.sliceForPrint(
                   threeMFPath,
                   slicerType,
                   printSlicerPath,
@@ -4459,8 +4615,10 @@ class ThreeDPrinterMCPServer {
                 threeMfFilename = path.basename(threeMFPath); // Assign to outer scope variable
                 projectName = threeMfFilename.replace(/\.3mf$/i, ''); // Assign to outer scope variable
 
+                const expectedSpools = readExpectedSpools(args?.expected_spools);
                 printOptions = { // Assign to outer scope variable
                     ...amsOptions,
+                    expectedSpools,
                     bambuModel: printModel,
                     nozzleDiameters: requestedPrintNozzles,
                     bedType: printBedType,
@@ -4485,6 +4643,7 @@ class ThreeDPrinterMCPServer {
                 model: printModel, nozzleDiameters: requestedPrintNozzles, bedType: printBedType, bedTypeSource: printBedTypeSource,
                 connectionType: printConnection.type, plateIndex: printPlate,
                 ams: { useAMS: printOptions.useAMS, amsMapping: printOptions.amsMapping, amsSlots: printOptions.amsSlots },
+                expectedSpools: printOptions.expectedSpools,
               });
               break;
             }
@@ -4613,6 +4772,12 @@ class ThreeDPrinterMCPServer {
             return structured(designGuidance(args ?? {}, guidanceCtx));
           }
 
+          case "cad_materials":
+            return structured(await cadMaterials(args ?? {}, this.server));
+
+          case "cad_read_source":
+            return structured(await readPassSource(args ?? {}));
+
           case "cad_examples":
             return structured(cadExamplesTool(args ?? {}));
 
@@ -4623,19 +4788,38 @@ class ThreeDPrinterMCPServer {
           case "cad_run":
           case "cad_check_fit":
           case "cad_view": {
-            const started = Date.now();
             let sequence = 0;
+            let currentStage = "preparing";
+            let stageStarted = Date.now();
+            const sendCadProgress = (stage: string, message: string) => {
+              if (progressToken === undefined) return;
+              progressNotifications = progressNotifications.then(() => extra.sendNotification({
+                method: "notifications/progress",
+                params: {
+                  progressToken,
+                  progress: ++sequence,
+                  message: `${name}: ${message}`,
+                  _meta: { "counterpart/stage": stage },
+                },
+              })).catch(() => {});
+            };
+            const onProgress = progressToken === undefined ? undefined : (event: { stage: string; message: string }) => {
+              if (event.stage !== currentStage) {
+                currentStage = event.stage;
+                stageStarted = Date.now();
+              }
+              sendCadProgress(event.stage, event.message);
+            };
             const heartbeat = progressToken === undefined ? undefined : setInterval(() => {
-              progressNotifications = progressNotifications.then(() => extra.sendNotification({method: "notifications/progress", params: {
-                progressToken, progress: ++sequence, message: `${name}: working for ${Math.round((Date.now()-started)/1000)} seconds`,
-              }})).catch(() => {});
+              sendCadProgress(currentStage, `${currentStage} (${Math.round((Date.now() - stageStarted) / 1000)} s)`);
             }, 5000);
             try {
-              result = name === "cad_setup" ? await this.cad.setup(args ?? {}, extra.signal)
-                : name === "cad_run" ? await this.cad.run(args ?? {}, extra.signal)
-                : name === "cad_view" ? await this.cad.view(args ?? {}, extra.signal)
-                : await this.cad.checkFit(args ?? {}, extra.signal);
+              result = name === "cad_setup" ? await this.cad.setup(args ?? {}, extra.signal, onProgress)
+                : name === "cad_run" ? await this.cad.run(args ?? {}, extra.signal, onProgress)
+                : name === "cad_view" ? await this.cad.view(args ?? {}, extra.signal, onProgress)
+                : await this.cad.checkFit(args ?? {}, extra.signal, onProgress);
             } finally { if (heartbeat) clearInterval(heartbeat); }
+            await progressNotifications;
             if (name === "cad_view") {
               const { receipt, jpeg } = result as unknown as Awaited<ReturnType<CadEngine["view"]>>;
               return { content: [...structured(receipt).content, { type: "image" as const, data: jpeg, mimeType: "image/jpeg" }], structuredContent: receipt };
@@ -4702,6 +4886,7 @@ class ThreeDPrinterMCPServer {
         };
       } catch (error: unknown) {
         recordToolError(name, error);
+        if (error instanceof SliceReviewError) return error.toolError(name);
         if (name.startsWith("cad_")) {
           const failure = await this.cad.failure(error, name);
           return {isError: true, content: [{type: "text" as const, text: failure.message}], structuredContent: failure};

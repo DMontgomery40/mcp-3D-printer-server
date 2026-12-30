@@ -30,6 +30,29 @@ def near(a, b, tol):
 
 with tempfile.TemporaryDirectory() as tmp:
     os.chdir(tmp)
+    # Calibration changes the scan unit scale, preserving its native origin
+    # and the check pose. It cannot warp a single axis or change the file.
+    source = mesh(mf.Manifold.cube((41, 25, 18)).translate((19, 73, -8)))
+    source.apply_scale(0.001)
+    source.export("offset.stl")
+    load_offset = scan_loader({"offset": "offset.stl"})
+    options = dict(source_units="m", up_axis="y", ground=False)
+    baseline = load_offset("offset", **options)
+    for span in [38.5, 44]:
+        placed = load_offset("offset", reference_mm=(41, span), **options)
+        np.testing.assert_allclose(placed.bounds, baseline.bounds * span / 41, atol=1e-5)
+        assert near(placed.extents, [span, 18*span/41, 25*span/41], 1e-5)
+        assert placed.metadata["cad_scan_frame"]["reference_mm"] == [41, span]
+        assert not placed.metadata["cad_scan_frame"]["scale_to_fit"]
+        grounded = load_offset("offset", **{**options, "ground": True}, reference_mm=[41, span])
+        assert abs(grounded.bounds[0, 2]) < 1e-6
+    for bad in [0, (4,), (4, 0), (-1, -1), (True, 1), (50, 20), (2, 3, 4), (1, float("nan"))]:
+        try:
+            load_offset("offset", **options, reference_mm=bad)
+            raise AssertionError("accepted invalid calibration")
+        except ValueError:
+            pass
+    np.testing.assert_allclose(load_offset("offset", **options).bounds, baseline.bounds)
     disc = mf.Manifold.cylinder(15, 110, 110, 96).translate((0, 0, -15))
     sign = mf.Manifold.cube((190, 20, 100)).translate((-95, -10, -1))
     chunk = mf.Manifold.cube((60, 50, 40)).translate((-30, -25, -90))

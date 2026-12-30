@@ -10,7 +10,7 @@ def left():
     return Pos(20 - P["foot"] / 2, 0, 3) * Box(P["foot"], 60, 6) + Pos(15, 0, 36) * Box(10, 60, 60) + Pos(20 - P["arm"] / 2, 0, 71) * Box(P["arm"], 60, 10)
 def design():
     lid = [("Lid", Pos(40, 0, 78) * Box(30, 50, 4))] if P["lid"] else []
-    return [("Left post", left()), ("Right post", Pos(110, 0, 38) * Box(100, 60, 76))] + lid
+    return [("Left post", left()), ("Right post", Pos(130, 0, 38) * Box(140, 60, 76))] + lid
 def build():
     project = project_3mf()
     for name, piece in design():

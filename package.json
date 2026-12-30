@@ -1,11 +1,11 @@
 {
     "name": "mcp-3d-printer-server",
     "mcpName": "io.github.DMontgomery40/mcp-3d-printer-server",
-    "version": "1.2.116",
+    "version": "1.2.117",
     "description": "MCP server for connecting Claude with 3D printer management systems",
     "counterpart": {
         "contract": "counterpart/1",
-        "notes": "Installs as about 300 files instead of 7,352, starts in about half the time, and checks every installed file against what was published.",
+        "notes": "Fixes engineering physics, scan touch-up, multi-plate bed and prime-tower relocation, X2D/H2D Pro preset parity, and 3MF XML/cache safety.",
         "autoUpdate": true
     },
     "main": "dist/index.js",

@@ -38,6 +38,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { PrintFileInspection } from "./safety/print-file.js";
 
 export type StudioOptionValue = "off" | "on" | "auto";
 type Offers = readonly StudioOptionValue[];
@@ -62,6 +63,7 @@ const STUDIO_PRINTERS: Record<string, { types: string[]; pSeries: boolean; bedLe
   h2s: { types: ["O1S"], pSeries: false, bedLeveling: 2, autoFlow: true, dualNozzle: false },
   h2d: { types: ["O1D"], pSeries: false, bedLeveling: 2, autoFlow: true, dualNozzle: true },
   h2dpro: { types: ["O1E"], pSeries: false, bedLeveling: 2, autoFlow: true, dualNozzle: true },
+  h3c: { types: ["N10"], pSeries: false, bedLeveling: 2, autoFlow: true, dualNozzle: false },
   h2c: { types: ["O1C", "O1C2"], pSeries: false, bedLeveling: 2, autoFlow: true, dualNozzle: true },
 };
 
@@ -149,12 +151,25 @@ function loaded(saved: string | undefined, offers: Offers): { value: StudioOptio
   return { value: offers.includes("auto") ? "auto" : "on", source: "studio-default" };
 }
 
+type StudioPlate = Pick<PrintFileInspection,
+  "usedFilamentPositions" | "filamentNozzleIndices" | "filamentTypes" | "projectFilaments" | "materials">;
+
+// Studio v02.09.02.65 SelectMachine.cpp:3557-3584,4020,4811 applies this
+// default after mapping. Use only declarations for this plate's selected
+// positions. Live tray validation is independent and still runs before send.
+function allTpuOrAero(plate: StudioPlate): boolean {
+  return plate.usedFilamentPositions.length > 0 && plate.usedFilamentPositions.every(position => {
+    const type = plate.filamentTypes?.[position] || plate.projectFilaments?.[position]?.type || plate.materials[position];
+    return !!type && /(?:^|[^A-Z0-9])(?:TPU|AERO)(?=$|[^A-Z])/i.test(type);
+  });
+}
+
 /**
  * What Studio's Send dialog would send for this model, with the caller's
  * explicit choices taking precedence. usedNozzles is the number of nozzles the
  * job uses, for dual-nozzle printers.
  */
-export function resolveStudioPrintOptions(model: string, caller: CallerPrintOptions = {}, options: { usedNozzles?: number; configPath?: string } = {}): StudioPrintOptions {
+export function resolveStudioPrintOptions(model: string, caller: CallerPrintOptions = {}, options: { plate?: StudioPlate; usedNozzles?: number; configPath?: string } = {}): StudioPrintOptions {
   const printer = STUDIO_PRINTERS[model];
   const saved = printer ? readStudioSavedOptions(printer.types, "configPath" in options ? options.configPath : studioConfigPath()) ?? {} : {};
   const printerType = printer?.types[0];
@@ -162,11 +177,19 @@ export function resolveStudioPrintOptions(model: string, caller: CallerPrintOpti
   const bedOffers = !printer || printer.bedLeveling !== 1 ? AUTO_ON_OFF : ON_OFF;
   const flowOffers = !printer || printer.pSeries || printer.autoFlow ? AUTO_ON_OFF : ON_OFF;
   const bed = loaded(saved.bed_leveling, bedOffers);
-  const flow = loaded(saved.flow_cali, flowOffers);
+  const flow: ReturnType<typeof loaded> = printer && !printer.pSeries && options.plate && allTpuOrAero(options.plate)
+    ? { value: "off", source: "studio-default" }
+    : loaded(saved.flow_cali, flowOffers);
   let offset = loaded(saved.nozzle_offset_cali, AUTO_ON_OFF);
-  if (printer?.dualNozzle && options.usedNozzles !== undefined) {
-    if (options.usedNozzles >= 2) offset = { value: "auto", source: "studio-default" };
-    else if (options.usedNozzles === 1) offset = { value: "off", source: "studio-default" };
+  if (model === "h3c") {
+    if (caller.autoOffsetCali !== undefined && caller.autoOffsetCali !== 0)
+      throw new Error("H3C only supports auto_offset_cali 0 on the direct LAN route.");
+    offset = { value: "off", source: "studio-default" };
+  }
+  const usedNozzles = options.plate ? usedNozzleCount(options.plate) : options.usedNozzles;
+  if (printer?.dualNozzle && usedNozzles !== undefined) {
+    if (usedNozzles >= 2) offset = { value: "auto", source: "studio-default" };
+    else if (usedNozzles === 1) offset = { value: "off", source: "studio-default" };
   }
 
   const choose = (current: { value: StudioOptionValue; source: StudioOptionSource }, auto: number | undefined, flag: boolean | undefined, label: string) =>

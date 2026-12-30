@@ -474,9 +474,8 @@ test('StringSequenceBambuClient and normalizeMqttSequenceIds coerce numeric sequ
   ]);
 });
 
-// The H3C is recognised for status only (src/safety/status-only-models.ts). Synthetic reports: model id N10 and serial
-// prefix 32X come from Bambu Studio 56a57d00 resources/printers/N10.json, not from a captured H3C report.
-test('a fresh H3C report resolves to its status-only identity instead of timing out', async () => {
+// H3C (model id N10, serial prefix 32X) resolves to printable identity "h3c" and still rejects mismatches.
+test('a fresh H3C report resolves to its printable h3c identity and rejects mismatched models', async () => {
   for (const [label, message, expectedSource] of [
     ['model id', p => p.pushing && {print:{command:'push_status',model_id:'N10',gcode_state:'IDLE',print_error:0,hms:[]}}, 'report'],
     ['returned serial', p => p.pushing ? {print:{command:'push_status',gcode_state:'IDLE',print_error:0,hms:[]}} : {info:{command:'get_version',module:[{name:'ota',sn:'32XTEST'}]}}, 'module-serial'],
@@ -490,9 +489,8 @@ test('a fresh H3C report resolves to its status-only identity instead of timing 
     assert.equal(status.model,'h3c',label);
     assert.equal(status.observation.identitySource,expectedSource,label);
     for (const model of ['p1s','h2c','h2d','x2d']) {
-      assert.throws(() => check(status,req({model,serial:'32XTEST',nozzleDiameters:[],verifyMaterials:false})),/Bambu Lab H3C.*status only/i,`${label} as ${model}`);
+      assert.throws(() => check(status,req({model,serial:'32XTEST',nozzleDiameters:[],verifyMaterials:false})),/Printer model identity mismatch.*observed h3c/i,`${label} as ${model}`);
     }
-    assert.throws(() => safety.manualHeatingRequirements(status,'p1s',0.4,'PLA'),/Bambu Lab H3C.*status only/i,label);
   }
 });
 test('H3C identity still rejects contradictions with H2C, P1S and other serials', () => {
@@ -506,23 +504,27 @@ test('H3C identity still rejects contradictions with H2C, P1S and other serials'
   }
   assert.throws(() => check(fresh({model_id:'N10-V2'})),/model|identity/i,'a subseries label is not substituted for the published model_id');
 });
-test('the H3C stays out of every printable model, limit and route table', async () => {
+test('H3C is in printable model, limit and route tables while P3C stays status-only', async () => {
   const limits = await import('../../dist/safety/limits.js');
   const statusOnly = await import('../../dist/safety/status-only-models.js');
-  assert.equal(limits.normalizeModel('h3c'),undefined);
-  assert.equal(limits.normalizeModel('Bambu Lab H3C'),undefined);
-  assert.equal(Object.hasOwn(limits.MACHINE_LIMITS,'h3c'),false);
+  assert.equal(limits.normalizeModel('h3c'),'h3c');
+  assert.equal(limits.normalizeModel('Bambu Lab H3C'),'h3c');
+  assert.equal(Object.hasOwn(limits.MACHINE_LIMITS,'h3c'),true);
   assert.equal(limits.DUAL_NOZZLE_MODELS.has('h3c'),false);
   assert.equal(limits.isDualNozzleModel('h3c'),false);
-  assert.equal(safety.CANCELLED_JOB_MODELS.has('h3c'),false);
-  assert.equal(Object.hasOwn(safety.MODEL_IDS,'N10'),false,'setup/discovery model ids stay bambu_model values');
-  assert.equal(Object.hasOwn(safety.SERIAL_MODELS,'32X'),false,'setup/discovery serial prefixes stay bambu_model values');
-  for (const component of ['nozzle','bed','chamber']) {
-    assert.throws(() => limits.validateTemperature(component,50,'h3c',['PLA']),/Unknown printer model/i);
-  }
-  assert.equal(statusOnly.statusOnlyModel('N10'),'h3c');
-  assert.equal(statusOnly.statusOnlyModel('Bambu Lab H3C'),'h3c');
-  assert.equal(statusOnly.statusOnlyModelFromSerial('32xtest'),'h3c');
+  assert.equal(safety.CANCELLED_JOB_MODELS.has('h3c'),true);
+  assert.equal(safety.MODEL_IDS['N10'],'H3C');
+  assert.equal(safety.SERIAL_MODELS['32X'],'H3C');
+  assert.equal(limits.validateTemperature('nozzle',220,'h3c',['PLA']),220);
+  assert.throws(() => limits.validateTemperature('nozzle',351,'h3c',['PA']),/350 C hardware limit/i);
+  assert.equal(statusOnly.statusOnlyModel('N10'),undefined);
+  assert.equal(statusOnly.statusOnlyModel('Bambu Lab H3C'),undefined);
+  assert.equal(statusOnly.statusOnlyModelFromSerial('32xtest'),undefined);
+  // P3C stays strictly status-only and out of printable tables
+  assert.equal(limits.normalizeModel('p3c'),undefined);
+  assert.equal(Object.hasOwn(limits.MACHINE_LIMITS,'p3c'),false);
+  assert.equal(statusOnly.statusOnlyModel('N11'),'p3c');
+  assert.equal(statusOnly.statusOnlyModelFromSerial('331test'),'p3c');
   for (const other of ['O1C2','H2C','N6','C12','',undefined,'N10-V2']) assert.equal(statusOnly.statusOnlyModel(other),undefined,String(other));
   for (const serial of ['31BTEST','239TEST','20PTEST']) assert.equal(statusOnly.statusOnlyModelFromSerial(serial),undefined,serial);
 });

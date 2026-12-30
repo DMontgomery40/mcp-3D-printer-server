@@ -183,12 +183,22 @@ test("runs queue FIFO, include wait duration and refuse an expired queued reques
     timeout_ms: 10000,
   });
   await waiting;
+  const queue = path.join(f.engine.dataDir, "queue");
+  const previous = new Set(await fs.readdir(queue));
   const second = f.engine.run({
     script: source,
     output_dir: f.root,
     name: "second",
     timeout_ms: 10000,
   });
+  // Preparation is asynchronous and does not count as time waiting
+  // for the lock. Start the expiring request once the second ticket
+  // is actually in the queue, including on a busy CI machine.
+  const deadline = performance.now() + 5000;
+  while (!(await fs.readdir(queue)).some(name => name.endsWith(".json") && !previous.has(name))) {
+    assert.ok(performance.now() < deadline, "second run did not join the queue");
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
   await assert.rejects(
     f.engine.run({
       script: source,

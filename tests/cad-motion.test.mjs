@@ -64,7 +64,7 @@ for delta, expected in [(-0.000003, 'pass'), (0.000003, 'fail')]:
 // Three processes at once, each starting the CAD kernel only once.
 const groups = [
   ["insertion", "insertion_blocked", "thin_vane", "swallowed", "coarse_sphere", "rail_wraps", "rail_open", "roles", "bounded", "declarations"],
-  ["jaw_opens", "jaw_opens_aimed", "jaw_stops_short", "jaw_too_far", "pin_too_short", "spring_goes_solid", "spring_loose", "spring_forces", "spring_unseated", "spring_rubs", "spring_hits_spring"],
+  ["sweep_limits", "jaw_opens", "jaw_opens_aimed", "jaw_stops_short", "jaw_too_far", "pin_too_short", "spring_goes_solid", "spring_binds", "spring_crushed", "spring_loose", "spring_forces", "spring_unseated", "spring_rubs", "spring_hits_spring"],
   ["sliding_fit_is_no_stop", "bearing", "bearing_undeclared", "press_allowed", "press_too_deep", "bar_through_bearing", "ball_joint", "hinge", "lofted", "cones", "pin_disengaged", "pin_stepped", "thin_stop", "pin_narrow_overreport", "ultra_thin_stop", "pin_multi_land_overreport", "ultra_thin_stop_rotated_45", "pin_square_guide"],
 ];
 let running;
@@ -147,6 +147,9 @@ test("a spring jaw opens on its pin to its stop: gap, engagement, spring length 
     near(spring.least_n, 5, 0.01);
     near(spring.most_n, 9, 0.01);
     near(spring.above_solid_mm, 2, 0.02);
+    near(spring.stroke_used_percent, 90, 0.01);
+    assert.match(row(r, "spring hardware:spring").says, /nominal.*90%/);
+    assert.match(r.notes.join(" "), /spring rate.*coil bind/i);
     assert.equal(spring.at_stop, true);
     assert.deepEqual(spring.shortest_at, { jaw: [8, 0, 0] });
   }
@@ -172,6 +175,19 @@ test("a pin counts as engaged only where its bore holds it on every side", runti
   const open = await results("rail_open");
   assert.equal(row(open, "Pin engaged").status, "fail");
   assert.equal(open.record.engagement[0].least_mm, 0);
+});
+
+test("a zero margin cannot waive coil bind or justify a force at or past solid height", runtime, async () => {
+  for (const name of ["spring_binds", "spring_crushed"]) {
+    const r = await results(name);
+    const spring = r.record.springs[0];
+    assert.equal(spring.status, "fail");
+    assert.equal(spring.most_n, null);
+    assert.equal(spring.least_n, 5);
+    assert.ok(spring.stroke_used_percent >= 100);
+    assert.match(row(r, "spring hardware:spring").says, /coil bind.*jaw at .8, 0, 0./i);
+    assert.doesNotMatch(JSON.stringify(r.rows), /presses with 9/);
+  }
 });
 
 test("a spring near solid, loose, or outside its forces fails, each with the pose", runtime, async () => {
@@ -330,4 +346,22 @@ test("a 4 mm round pin inside a 4.6 mm square guide still measures 10 mm engagem
   assert.equal(r.record.status, "pass", JSON.stringify(r.rows));
   assert.equal(row(r, "Pin engaged").status, "pass");
   assert.ok(Math.abs(r.record.engagement[0].least_mm - 10.0) <= 0.1, JSON.stringify(r.record.engagement[0]));
+});
+
+test("a swept path catches sub-step crossings, and endpoints alone never prove their gap along the path",runtime,async()=>{
+  const {shims,together,passing}=await results("sweep_limits");
+  const crossed=pair(shims,"Slider","Stop");
+  assert.equal(crossed.status,"fail");
+  assert.ok(crossed.overlap_mm3>.1);
+  assert.deepEqual(statuses(together),["not_modelled"]);
+  const clear=pair(passing,"Slider","Stop");
+  assert.equal(clear.status,"pass");
+  assert.ok((clear.more_than_mm??clear.least_mm)<=1.5,JSON.stringify(clear));
+});
+
+test("unresolved clearance between sampled poses is visible on the check itself",runtime,async()=>{
+  const r=await results("jaw_opens");
+  assert.equal(row(r,"clears").sampled_only,true);
+  assert.ok(r.record.pairs.some(p=>p.sampled_only));
+  assert.match(row(r,"clears").says,/sampled|between poses/);
 });

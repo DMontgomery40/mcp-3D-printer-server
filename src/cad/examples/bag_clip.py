@@ -1,10 +1,10 @@
-"""Bag-sealing clip: two hinged bars, ridge into groove, snap latch, printed in place
-Use for: closing a bag of food or sealing film; any clip with two hinged bars and a latch
+"""Bag clip: two hinged bars, ridge into groove, snap latch, printed in place
+Use for: closing a bag or folding film; any clip with two hinged bars and a latch
 Pattern: bar cross-section drawn in YZ and extruded along the bar; revolved waisted pin in a C-socket; ridge and its offset as the groove; modelled SHUT, then one bar swung open for printing
 Modelled on: Linden Sweden Twixit! bag clip (https://www.webstaurantstore.com/linden-sweden-411-8-twixit-blue-4-1-4-pastry-bag-clips-pack/534411.8.html); mechanism as in the hinged-bar clip patent US 4656697, Naslund (https://patents.google.com/patent/US4656697)
 Published sizes used: 108 mm (4 1/4 in) = overall length (retailer, https://www.webstaurantstore.com/linden-sweden-411-8-twixit-blue-4-1-4-pastry-bag-clips-pack/534411.8.html); nothing else is published, the other sizes are design choices
-Concept: Closes an opened bag of coffee, crisps or frozen peas. Two bars are hinged at one end and latched at the other; a ridge along one bar pushes the bag film into a groove along the other, so the film is pinched on both flanks of the ridge for the whole length, which is what seals it (the bought clip does the same with two thin legs in a wedge channel). 2 bodies: bar A carries the ridge, the hinge pin on a neck, the yoke round the socket and the latch arm; bar B carries the groove and a C-shaped socket. The bag pushes the bars apart: at the hinge that load goes from the socket's closed side into the pin (the socket's opening faces backwards, away from the load), at the other end from B's back into the latch nose and down the arm. It is printed lying flat with the pin vertical and bar B swung 30 degrees open, because then the hinge is plain vertical walls with a 0.4 mm gap, the latch arm bends in the layer plane, and the 45 degree ridge, groove and pin waist need no support. The pin's V-waist stops B lifting off; the socket wraps 270 degrees of the pin so it cannot pull off sideways. The arm is 3 lines (1.26 mm) wide and 12.7 mm long: the 0.9 mm snap strains it about 1 percent. Push the round bead outward to open. PETG (PLA works, with a shorter life), 0.2 mm layers, no supports.
-What makes this good: every working surface is either a vertical wall or a 45 degree flank, so the mechanism is exactly what the slicer prints, and the backs of the bars are bulged where the fingers squeeze.
+Concept: Two bars fold film into a groove. The film gap, the thickness and number of folded layers, and bar flex determine whether the film is pinched. A gap wider than the stack may give no compression. Check the hinge and latch over the full swing, then test retention and leakage on the intended film. The waisted pin, yoke and socket are intended to capture the two halves. Print the bars open with the pin upright so the latch arm bends in the layer plane. Check the 45 degree flanks and hinge clearance in the slice.
+What makes this good: The nominal closed gap is independent of the hinge clearance and opening angle.
 """
 from build123d import *
 from math import cos, radians, sin, sqrt
@@ -65,6 +65,9 @@ def build():
     n = P["catch"] + clear
     y_top = y_c + 0.5 + 1.5 * n
     arm = rect(x_a - 2, xi + P["arm_t"], y_a, y_a + P["foot"]) + rect(xi, xi + P["arm_t"], y_a, y_top)
+    root_v = [v for v in arm.vertices() if abs(v.X - xi) < 0.05 and abs(v.Y - (y_a + P["foot"])) < 0.05]
+    if root_v:
+        arm = fillet(root_v, min(0.45, P["arm_slot"] * 0.55))
     nose = Polygon((xi + 0.1, y_c), (xi + 0.1, y_top), (xi - n, y_c + 0.5), (xi - n, y_c), align=None)   # anticlockwise, so it extrudes up
     bead = Pos(xi + P["grip_r"], y_top) * Circle(P["grip_r"])
     a = bar_a + extrude(yoke + neck + arm + nose + bead, h) + waisted(P["pin_r"], P["waist"])
@@ -84,4 +87,6 @@ def build():
     b = extrude(section(1), x_b) + extrude(socket, h)
     b -= waisted(P["pin_r"] + gap, P["waist"] - gap * (sqrt(2) - 1)) + groove      # pin shape grown by gap, measured square to the surface
 
-    return Compound([a, Rot(0, 0, P["print_open"]) * b])
+    open_bar = Rot(0, 0, P["print_open"]) * b
+    a.label, open_bar.label = "ridge", "groove"
+    return Compound(children=[a, open_bar])

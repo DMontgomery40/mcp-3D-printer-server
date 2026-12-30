@@ -3,6 +3,7 @@ from pathlib import Path
 import hashlib
 import io
 import json
+import math
 import numpy as np
 
 
@@ -18,7 +19,7 @@ def _xyz(values, field):
     return np.array(values, dtype=float)
 
 
-def _patch(entry, tri, support):
+def _patch(entry, tri, support, build_scale=0.0):
     """All facets on a named outer plane. Never infer force or restraint from mere proximity."""
     keys = 'name normal constrain can_pull' if support else 'name normal force_n point_mm'
     _keys(entry, keys, 'each support' if support else 'each load')
@@ -26,8 +27,9 @@ def _patch(entry, tri, support):
     if np.linalg.norm(normal) < 1e-9:
         raise ValueError('Give the outward normal of a flat outer face')
     at = tri @ (normal / np.linalg.norm(normal))
-    # Export is binary STL. Allow float32 rounding when a flat face is tilted.
-    eps = max(1e-6, 2 * float(np.spacing(np.float32(np.abs(tri).max()))))
+    # Export is binary STL. Allow float32 rounding from both the build() and use() frames when tilted.
+    scale = max(float(np.abs(tri).max()), float(build_scale))
+    eps = max(1e-6, 4 * float(np.spacing(np.float32(scale))))
     flat = (at.max() - at.min(axis=1)) <= eps
     if not flat.any():
         raise ValueError('The selected outside plane has no flat face. Use a planar load or restraint face')
@@ -35,6 +37,35 @@ def _patch(entry, tri, support):
         for key in ('force_n', 'point_mm'):
             _xyz(entry.get(key), key)
     return {**{k: v for k, v in entry.items() if k != 'normal'}, 'patch': {'faces': np.nonzero(flat)[0].tolist()}}
+
+
+def _bearing(outer, payload, normal):
+    """Direct weight on a horizontal seat. Use only the coincident flat
+    faces shared by the actual payload and the selected print surface."""
+    import shapely
+    from purpose import _shadow
+    if normal[2] <= 0 or np.linalg.norm(normal[:2]) > 1e-8 * normal[2]:
+        raise ValueError('weight_of needs an upward horizontal seat. Give explicit force_n reactions for a grip, slope or suspension.')
+    origin = outer[0, 0]
+    plane = outer - origin
+    # A proximity allowance used to locate a payload in a holder must
+    # not create structural bearing across an air gap.
+    eps = 1e-4
+    if np.max(np.abs(plane[:, :, 2])) > eps:
+        raise ValueError('The selected weight_of surface is not one horizontal plane.')
+    underside = payload.triangles[payload.face_normals[:, 2] < -1 + 1e-10] - origin
+    flat = underside[(np.abs(underside[:, :, 2]) <= eps).all(axis=1)]
+    footprint = _shadow(flat, eps) if len(flat) else None
+    if footprint is None:
+        raise ValueError('The weight_of payload has no flat face on the selected seat. Check the pose or supply explicit reactions.')
+    cover = shapely.intersection(_shadow(plane, eps), footprint, grid_size=1e-5)
+    if cover.area < .01:
+        raise ValueError('The weight_of payload has no resolved bearing area on the selected seat.')
+    # Constrained triangulation preserves bores and separate feet. Give
+    # the triangles the outward orientation required by the grid solver.
+    pieces = shapely.get_parts(shapely.constrained_delaunay_triangles(cover))
+    xy = shapely.get_coordinates(shapely.orient_polygons(pieces)).reshape(-1, 4, 2)[:, :3]
+    return np.concatenate((xy, np.zeros((*xy.shape[:2], 1))), axis=2) + origin
 
 
 def _print(base, built, name, project, material, declared):
@@ -55,6 +86,17 @@ def _print(base, built, name, project, material, declared):
         declared = stock[number - 1]
         path = _safe_path(Path(str(base) + '.parts') / f'{index}.stl', Path(base).parent)
         solid = built.children[k]
+        offset = obj.get('inspection_offset_mm')
+        if offset is not None:
+            multi_plate = len({o.get('plate', 1) for o in objects}) > 1
+            if (not multi_plate
+                    or not isinstance(offset, list) or len(offset) != 3
+                    or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in offset)
+                    or offset[0] < 0 or offset[1] != 0 or offset[2] != 0):
+                raise ValueError('Invalid multi-plate inspection offset in project manifest')
+            if offset[0] > 0:
+                from build123d import Location
+                solid = solid.moved(Location((-float(offset[0]), 0.0, 0.0)))
     else:
         path = _safe_path(Path(str(base) + '.stl'), Path(base).parent)
         solid = built
@@ -125,7 +167,9 @@ def _place(base, solid, name, angles, mesh, run):
 def _bound(case, base, built, project, declared, payloads, run=None):
     from purpose import _number
     from structural import screen
-    _keys(case, 'body print_to_use_deg material infill_percent temperature supports loads max_displacement_mm tolerance budget', 'structural')
+    _keys(case, 'body print_to_use_deg material infill_percent temperature supports loads max_displacement_mm tolerance budget duty', 'structural')
+    if case.get('duty', 'instantaneous') != 'instantaneous':
+        raise ValueError('Static displacement covers instantaneous elastic response only. Sustained loads need creep or relaxation data, cycles need fatigue data and impacts need dynamic tests.')
     name = case.get('body')
     if not isinstance(name, str) or not name.strip() or ':' in name:
         raise ValueError('Choose one printed object by name')
@@ -141,25 +185,52 @@ def _bound(case, base, built, project, declared, payloads, run=None):
     path, solid = _print(base, built, name, project, case['material'].get('name'), declared)
     angles = _xyz(case.get('print_to_use_deg', [0, 0, 0]), 'print_to_use_deg')
     printed, raw_stl = _printed_mesh(path, Path(base).parent)
+    build_scale = float(np.abs(printed.vertices).max()) if len(printed.vertices) else 0.0
     v, turn, shift = _place(base, solid, name, angles, printed, run)
     faces = np.asarray(printed.faces)
     tri = v[faces]
-    supports = [_patch(s, tri, True) for s in case['supports']]
-    loads = []
+    supports = [_patch(s, tri, True, build_scale) for s in case['supports']]
+    loads, weights = [], {}
     for entry in case['loads']:
         if isinstance(entry, dict) and 'weight_of' in entry:
             _keys(entry, 'name normal weight_of point_mm', 'a weight load')
             held = [p for p in payloads if p['body'] == entry['weight_of']]
             if len(held) != 1:
                 raise ValueError('weight_of must name one payload declared with holds')
-            from purpose import G
+            from purpose import EXACT_MM, G
+            body = held[0]['body']
+            if body in weights.values():
+                raise ValueError('Count the full weight of each held object once. For shared loads give the actual reactions as forces.')
+            payload = run.payloads.get(body) if run else None
+            if payload is None:
+                raise ValueError('weight_of needs the named held body in use() to determine its centre of mass')
+            com = payload['com']
+            # Gravity is vertical. Sliding a point along its line of action preserves its moment.
+            point = _xyz(entry['point_mm'], 'point_mm') if 'point_mm' in entry else com
+            if np.linalg.norm(point[:2] - com[:2]) > EXACT_MM:
+                raise ValueError('The weight_of line of action must pass through the held body centre of mass. Omit point_mm to use it, or specify a separate reaction force.')
+            weights[len(loads)] = body
             entry = {k: val for k, val in entry.items() if k != 'weight_of'}
+            # The optional point only selects height on that line. Do not
+            # turn a small coordinate-rounding allowance into a real torque.
+            entry['point_mm'] = [float(com[0]), float(com[1]), float(point[2])]
             entry['force_n'] = [0, 0, -held[0]['mass_g'] * G / 1000]
-        loads.append(_patch(entry, tri, False))
+            load = _patch(entry, tri, False, build_scale)
+            area = _bearing(tri[load['patch']['faces']], payload['mesh'], entry['normal'])
+            loads.append({**load, 'patch': {'triangles': area}, 'compression_only': True})
+        else:
+            loads.append(_patch(entry, tri, False, build_scale))
     request = {k: case[k] for k in ('material', 'temperature', 'max_displacement_mm', 'tolerance', 'budget') if k in case}
     result = screen({**request, 'body': {'id': name}, 'mesh': {'vertices': v, 'faces': faces},
                      'print': {'build_direction': turn[:, 2].tolist(), 'infill_percent': case.get('infill_percent')},
                      'supports': supports, 'loads': loads})
+    for i, load in enumerate(result.get('loads', [])):
+        if i in weights:
+            load.update(weight_of=weights[i], centre_basis='uniform density of the held body in use()',
+                        contact_basis='full weight with linear pressure on the shared horizontal footprint')
+    result['duty'] = 'instantaneous'
+    if 'duty' not in case and any('weight_of' in entry for entry in case['loads']):
+        result['duty_review'] = 'Weight can be sustained. State instantaneous duty for the initial movement only. Use a creep test at the working load, temperature and duration for service movement.'
     result['binding'] = {'stl_sha256': hashlib.sha256(raw_stl).hexdigest(), 'rotation': turn.tolist(),
                          'translation_mm': shift.tolist(), 'frame': 'use' if Path(str(base) + '.use.step').exists() else 'print'}
     return result
@@ -181,6 +252,8 @@ def inspect_structural(case, base, built, project, declared, payloads, run=None)
         name = result['body']['id']
         row.update(status={'within': 'pass', 'uncertain': 'not_modelled', 'exceeds': 'fail'}[verdict],
                    says=f'{name}: predicted maximum movement {a:.5g} to {b:.5g} mm. Limit {limit:g} mm ({verdict})')
+        if verdict == 'within' and result.get('duty_review'):
+            row.update(status='not_modelled', fix=result['duty_review'], says=row['says'] + ' Initial movement only.')
         if verdict != 'within':
             row['fix'] = f'Check the load, support and stiffness of {name}. Its predicted movement reaches {b:.5g} mm for a limit of {limit:g} mm'
     return row, result

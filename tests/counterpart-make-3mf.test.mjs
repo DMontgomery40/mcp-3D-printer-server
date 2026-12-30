@@ -214,7 +214,6 @@ test("layout plate keeps independent STL origins, scale and spool groups on one 
 test("layout plate is offered only for printable Bambu models sliced by a Bambu-compatible CLI", async t => {
   const cases = [
     [{}, "an OctoPrint printer has no verified plate area"],
-    [{ ...BAMBU_P1S, BAMBU_MODEL: "h3c", BAMBU_SERIAL: "32XFIXTURE" }, "H3C is status-only"],
     [{ ...BAMBU_P1S, BAMBU_MODEL: "", BAMBU_SERIAL: "331FIXTURE" }, "P3C is status-only"],
     [{ ...BAMBU_P1S, SLICER_TYPE: "prusaslicer" }, "PrusaSlicer does not slice a Bambu project"],
   ];
@@ -231,6 +230,10 @@ test("layout plate is offered only for printable Bambu models sliced by a Bambu-
     assert.match(made.content[0].text, env.PRINTER_TYPE ? /status-only/ : /BAMBU_MODEL/, reason);
     assert.equal(fs.existsSync(out), false, reason);
   }
+  // Printable H3C advertises plateLayout and arranges a valid shared plate.
+  const h3cSrv = await server(t, { ...BAMBU_P1S, BAMBU_MODEL: "h3c", BAMBU_SERIAL: "32XFIXTURE" });
+  const h3cInfo = (await h3cSrv.client.callTool({ name: "counterpart_printer_info", arguments: { configured_only: true } })).structuredContent;
+  assert.equal(h3cInfo.capabilities.plateLayout, true, "H3C has a verified 330x320x325 plate area");
 });
 
 test("layout plate handles 64 projects in shared groups. An impossible layout writes nothing", async t => {
@@ -238,7 +241,8 @@ test("layout plate handles 64 projects in shared groups. An impossible layout wr
   const item = { stl_path: f.base, name: "Box" };
   const out_path = path.join(f.directory, "rejected.3mf");
   const attempt = (list, model = "h2d") => makeCounterpart3mf({ out_path, layout: "plate", parts: list }, model);
-  await assert.rejects(attempt([item, item], "h3c"), /status-only/);
+  await assert.rejects(attempt([item, item], "p3c"), /status-only/);
+  await assert.rejects(attempt(Array.from({ length: 10 }, (_, i) => ({ ...item, filament: i + 1 })), "h3c"), /nine docks/);
   await assert.rejects(makeCounterpart3mf({ out_path, layout: "plate", parts: [item, item] }), /BAMBU_MODEL/, "no model");
   await assert.rejects(attempt([item, item], "x2d"), /BAMBU_MODEL/, "no verified plate area for this model here");
   await assert.rejects(attempt([item]), /at least two/);

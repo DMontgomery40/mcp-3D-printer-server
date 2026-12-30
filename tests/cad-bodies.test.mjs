@@ -178,3 +178,59 @@ test("one pair that cannot be measured does not cost the rest of the evidence", 
   assert.match(r.errors[0], /boom/);
   assert.ok(r.problems.some((p) => /1 near pair\(s\) were not measured/.test(p)));
 });
+
+test("compare raw gaps, keep the support search independent of the requested separation",runtime,()=>{
+  const got=probe(`${row}
+import tempfile, pathlib
+with tempfile.TemporaryDirectory() as d:
+ p=pathlib.Path(d)/"params.json"
+ def check(g,c,w=20):
+  p.write_text(json.dumps({"print_in_place_clearance_mm":c}))
+  part=Compound(children=[Pos(0,0,5)*Box(w,w,10),Pos(0,0,11+g)*Box(20,20,2)])
+  return geometry.bodies(part,{"parameters":str(p)})
+ print(json.dumps([geometry.bodies(row(2,.29996),{}),check(3,4),check(.4,.1),check(.4,.3,1)]))
+`);
+  const [near,high,lid,post]=got;
+  assert.ok(near.too_close[0].gap_mm<.3);
+  assert.equal(high.above_bed[0].rests_on,undefined);
+  assert.match(high.problems.join(" "),/printed on air/i);
+  assert.doesNotMatch(high.problems.join(" "),/weld/i);
+  assert.equal(lid.above_bed[0].rests_on,"solid 1");
+  assert.equal(lid.above_bed[0].projection_fraction,1);
+  assert.equal(lid.above_bed[0].support_verified,false);
+  assert.ok(post.above_bed[0].projection_fraction<.003);
+});
+
+test("cap exhaustion cannot certify contact or report an exact clearance violation",runtime,()=>{
+  const [near,overlap,duplicate]=probe(`${row}
+geometry.EXACT_CAP=0
+a=row(2,1)
+a.children[1].label=a.children[0].label
+print(json.dumps([geometry.bodies(row(2,.25),{}),geometry.bodies(row(2,-.1),{}),geometry.bodies(a,{})]))
+`);
+  for (const report of [near,overlap]) {
+    assert.equal(report.unconfirmed.length,1);
+    assert.deepEqual(report.too_close,[]);
+    assert.deepEqual(report.fused,[]);
+    assert.match(report.problems.join(" "),/not measured exactly/);
+  }
+  assert.match(duplicate.problems.join(" "),/distinct.*label/);
+});
+
+test("nearby material is the union of projections, independent of part order",runtime,()=>{
+  const rows=probe(`
+def evaluate(rev):
+ parts=[]
+ for x,w,name in [(-8,4,"small"),(4,12,"large")]:
+  f=Pos(x,0,5)*Box(w,20,10);f.label=name;parts.append(f)
+ f=Pos(0,0,11.4)*Box(20,20,2);f.label="top";parts.append(f)
+ return geometry.bodies(Compound(children=parts[::-1] if rev else parts),{})["above_bed"][0]
+print(json.dumps([evaluate(False),evaluate(True)]))
+`);
+  for (const row of rows) {
+    assert.equal(row.rests_on,"large");
+    assert.deepEqual(row.support_candidates,["large","small"]);
+    assert.ok(Math.abs(row.projection_fraction-.8)<1e-6);
+    assert.equal(row.support_verified,false);
+  }
+});

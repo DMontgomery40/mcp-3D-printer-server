@@ -571,7 +571,7 @@ test("bambu defaults: FULU Orca project slicer type and auto-slice on unsliced 3
   );
   assert.deepEqual(
     print3mfTool.inputSchema.properties.bambu_model.enum,
-    ["p1s", "p1p", "x1c", "x1e", "a1", "a1mini", "h2d"],
+    ["p1s", "p1p", "x1c", "x1e", "a1", "a1mini", "h2d", "h3c"],
     "bambu_model enum must list all valid models"
   );
 });
@@ -711,7 +711,26 @@ test("tool registry advertises every implemented call handler", async (t) => {
 
   await client.connect(transport);
   const listToolsResult = await client.listTools();
-  const listedNames = listToolsResult.tools.map((tool) => tool.name).sort();
+  const names = listToolsResult.tools.map((tool) => tool.name);
+  assert.ok(!names.includes("cad_read_source"), "ordinary connections have no staged source");
+
+  const cwd = await trackedMkdtemp(path.join(os.tmpdir(), "revision-tools-"));
+  const file = path.join(cwd, "design", "touched.py");
+  await fs.mkdir(path.dirname(file));
+  await fs.writeFile(file, "width = 12\n");
+  const revision = new StdioClientTransport({
+    command: process.execPath,
+    args: [SERVER_ENTRY],
+    cwd,
+    env: { ...process.env, MCP_TRANSPORT: "stdio", COUNTERPART_DESIGN_PASS: "code", COUNTERPART_PASS_SOURCE: file },
+    stderr: "pipe",
+  });
+  const designer = createClient();
+  t.after(() => closeTransport(revision));
+  await designer.connect(revision);
+  const revisionNames = (await designer.listTools()).tools.map((tool) => tool.name);
+  assert.ok(revisionNames.includes("cad_read_source"), "the revision can read its own staged source");
+  const listedNames = [...new Set([...names, ...revisionNames])].sort();
   const handlerNames = await readCallToolHandlerNames();
 
   assert.deepEqual(

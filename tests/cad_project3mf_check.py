@@ -244,6 +244,29 @@ def case_nested_assembly_refused(folder):
     return {'ok': False, 'refused': False, 'inspection_bodies': found}
 
 
+def case_replace_inch_unit(folder):
+    """Replacing a part from a non-millimeter sub-model restores its native unit scale in the exported part STL while
+    keeping millimeter dimensions in the combined inspection STL."""
+    root = (f'<?xml version="1.0"?><model unit="millimeter" {CORE} {PROD}><resources>'
+            '<object id="2" type="model"><components>'
+            '<component p:path="/3D/Objects/inch_part.model" objectid="1" transform="1 0 0 0 1 0 0 0 1 10 0 0"/>'
+            '</components></object></resources><build><item objectid="2"/></build></model>')
+    files = {
+        '3D/Objects/inch_part.model': f'<?xml version="1.0"?><model unit="inch" {CORE}><resources>{mesh_xml(1, box([0, 0, 0], [1, 1, 1]))}</resources><build/></model>',
+    }
+    settings = '<config><object id="2"><metadata key="name" value="InchBox"/><metadata key="extruder" value="1"/><part id="1" subtype="normal_part"/></object></config>'
+    project = Project3mf('kit', write_3mf(folder, root, files, settings))
+    part = project.objects[0].parts[0]
+    project.replace_part(part, part.mesh.copy())
+    out = run(project, folder)
+    part_stl = load_mesh(str(Path(str(out) + '.parts') / '0.stl'))
+    combined_stl = load_mesh(str(out) + '.stl')
+    part_extents = [round(float(v), 4) for v in part_stl.extents]
+    combined_bounds = [[round(float(v), 3) for v in combined_stl.bounds[0]], [round(float(v), 3) for v in combined_stl.bounds[1]]]
+    ok = part_extents == [1.0, 1.0, 1.0] and combined_bounds == [[10.0, 0.0, 0.0], [35.4, 25.4, 25.4]]
+    return {'ok': ok, 'part_extents': part_extents, 'combined_bounds': combined_bounds}
+
+
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as tmp:
         print(json.dumps(globals()['case_' + sys.argv[1]](tmp)))

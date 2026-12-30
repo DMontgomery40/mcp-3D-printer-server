@@ -160,11 +160,14 @@ export class PrusaImplementation extends GenericPrinterImplementation {
     return { name: nonEmptyText(info?.name) ?? nonEmptyText(info?.hostname), serial: nonEmptyText(info?.serial) };
   }
 
-  /** PrusaLink's GET /api/v1/info nozzle_diameter. PrusaLink reports no build volume. */
+  /** Buddy get_info reads physical tool zero. The scalar says nothing about
+   * other tools on an XL. MMU is separately configured, never a tool count. */
   async counterpartDesignFacts(host: string, port: string, apiKey: string): Promise<GenericDesignFacts> {
     const info = (await this.apiClient.get(`${this.buildBaseUrl(host, port)}/api/v1/info`, { headers: this.buildAuthHeaders(apiKey) })).data;
     const nozzle = finiteNumber(info?.nozzle_diameter);
-    return nozzle !== undefined && nozzle > 0 ? { nozzleDiameterMm: nozzle } : {};
+    const diameter = nozzle!==undefined && nozzle>0 && nozzle<=10 ? nozzle : undefined;
+    return diameter===undefined && typeof info?.mmu!=="boolean" ? {} : {nozzleReport:{
+      toolIndex:0,...(diameter===undefined?{}:{diameterMm:diameter}),...(typeof info?.mmu==="boolean"?{mmu:info.mmu}:{})}};
   }
 
   /** PUT /api/v1/job/{id}/pause; the OctoPrint-compatible POST /api/job on older firmware. */

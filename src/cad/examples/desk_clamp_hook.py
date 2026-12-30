@@ -3,32 +3,33 @@ Use for: hanging headphones, a bag or a cable coil from a desk, shelf or table e
 Pattern: one rounded section swept along a filleted S path (top jaw, spine, lower jaw, drop, hook, tip); a boss for the nut thread; the screw and nut threads are one section on one helix, the nut's moved out by the fit; "pose" shows it clamped or on the plate
 Modelled on: Brainwavz Hoist headphone hanger with adjustable clamp (https://brainwavzaudio.com/de/products/brainwavz-hoist-headphone-hanger-with-adjustable-clamp)
 Published sizes used: 5 to 40 mm = desk thickness the bought clamp takes, 50 mm = its hanger width (maker's listing, URL above); this printed one is sized for 18 to 30 mm desks and every other size is a design choice
-Concept: Hangs a headset under the desk edge with nothing stuck or screwed to the desk. 2 bodies: the frame and the thumbscrew. Frame as used: the desk edge is at x = 0 and the desk runs towards +x; the top jaw lies on the desk, the spine passes in front of the edge, the lower jaw runs back under the desk and carries the threaded boss, then the frame drops and comes forward again as the hook, with an upturned tip at the front so the headband lifts on and off from where you sit. The screw comes up through the boss and presses the underside of the desk, so one frame takes any desk from 18 to 30 mm; the headphones' weight pulls the frame down onto the top jaw, so the clamp only has to stop it sliding. The knob hangs in the hook's opening, above where the headband rests. The frame is printed on its side so every layer holds the whole S and no bend is a layer joint; its threaded hole then lies level, which a 4 mm pitch, 45 degree thread survives without supports. The screw prints standing on its knob. Stick felt on the top jaw and the screw tip. PETG or PLA, 4 walls.
-What makes this good: the whole frame is a single swept bar with large bends, so it reads as a bent-steel hanger, not a bracket, and the load goes round the bends inside the layers.
+Concept: A frame wraps the desk edge. A screw advances through the lower jaw and bears on the underside of the desk. The offset headband load applies a moment as well as a downward force. Check preload, contact pressure, sliding, thread stripping and creep. The default screw length targets bare desk thicknesses of 18 to 30 mm. Include any pads in the model. Print the frame on its side and the screw on its knob. The horizontal internal thread needs a slice check and a mating gauge. The assembled pose represents contact before tightening.
+What makes this good: The frame is a continuous swept bar. Its print pose keeps the main bending plane parallel to the layers.
 """
 from build123d import *
 
 P = {
     "pose": "plate",       # "plate": as printed, frame on its side and screw on its knob; "assembled": clamped on desk_t, standing as used (the screw is then off the plate, which cad_run notes: that pose is for looking, not printing)
     "desk_t": 25.0,        # the desk it is shown clamped on (assembled pose only)
-    "opening": 32.0,       # between the jaws; takes desks up to 30 mm with a felt pad
-    "min_desk": 18.0,      # thinnest desk the screw still reaches
+    "opening": 32.0,       # bare gap between the jaws
+    "min_desk": 18.0,      # thinnest target desk with knob clearance
     "reach": 46.0,         # jaws over the desk, from the desk edge
     "bar_t": 10.0,         # frame bar thickness, in the bending direction
     "width": 26.0,         # frame width = what the headband rests on
-    "edge_r": 3.0,         # rounding of the bar's four long edges
+    "edge_r": 3.0,         # rounding of the bar's two upper long edges (bed side uses a 45 degree chamfer)
+    "bed_chamfer": 1.2,    # chamfer on the bed-facing edges of frame and knob
     "bend_r": 13.0,        # centreline radius of every bend
     "drop": 84.0,          # lower jaw down to the hook arm (centrelines): knob plus a padded headband
     "hook_len": 60.0,      # hook arm, back towards the desk edge
     "tip_h": 24.0,         # upturned tip, centreline rise
-    "boss_h": 18.0,        # threaded length through the lower jaw and its boss (4.5 turns)
+    "boss_h": 18.0,        # boss height; helix spans boss_h minus two 2.5 mm runouts
     "boss_l": 28.0,        # boss length along the jaw
     "thread_d": 14.0,      # screw outside diameter
     "pitch": 4.0,          # coarse, so it prints lying level in the frame
     "thread_depth": 1.2,   # 45 degree flanks
     "crest": 0.8,          # flat on the thread crest
     "fit": 0.4,            # radial clearance, screw to nut
-    "knob_d": 32.0,
+    "knob_d": 28.0,
     "knob_h": 11.0,
     "flutes": 8,
     "gap_on_plate": 10.0,  # frame to screw on the plate
@@ -37,7 +38,7 @@ P = {
 
 # What it is for, as data: cad_run compiles it into requirements and evaluates them on use() below.
 PURPOSE = {
-    "for": "a hook that clamps under my 25 mm desk to hang my headphones",
+    "for": "a hook that clamps under my desk to hang my headphones",
     "modelled_on": "Brainwavz Hoist headphone hanger with adjustable clamp",
     "holds": [{"body": "headphones", "mass_g": 350}],
     "mounts": [{"body": "desk", "by": "clamp"}],
@@ -58,18 +59,29 @@ def thread(root_r, crest_r, z0, length):
 def build():
     t, w, r = P["bar_t"], P["width"], P["bend_r"]
     major, root = P["thread_d"] / 2, P["thread_d"] / 2 - P["thread_depth"]
+    if P["pose"] not in ("plate", "assembled") or not 0 < P["min_desk"] <= P["desk_t"] < P["opening"]:
+        raise ValueError("Choose plate or assembled, with desk thickness inside the jaw range.")
+    if not 0 < P["fit"] < P["thread_depth"] or root <= 0 or P["boss_h"] <= 5:
+        raise ValueError("Leave positive thread overlap, a solid core and room for both runouts.")
+    if P["crest"] <= 0 or P["pitch"] <= max(P["crest"] + 2 * (P["thread_depth"] + .3),
+                                            2 * (P["crest"] + P["thread_depth"] - P["fit"])):
+        raise ValueError("Increase pitch to clear adjacent turns and both mating thread flanks.")
     low = -P["opening"] - t / 2                # lower jaw centreline; the desk top is y = 0
     x_spine = -(r - t / 2) - t / 2             # the inside of the bend ends at the desk edge
-    x_screw = P["reach"] - P["boss_l"] / 2
+    x_screw = P["reach"] - P["boss_l"] / 2 - 4.0
 
     # frame, drawn lying on the bed: X into the desk, Y up as used, Z across the width
     path = Polyline((P["reach"], t / 2), (x_spine, t / 2), (x_spine, low), (P["reach"] + r, low),
                     (P["reach"] + r, low - P["drop"]), (P["reach"] + r - P["hook_len"], low - P["drop"]),
                     (P["reach"] + r - P["hook_len"], low - P["drop"] + P["tip_h"]))
     path = Pos(0, 0, w / 2) * fillet(path.vertices(), r)
-    frame = sweep(Plane(path @ 0, x_dir=(0, 0, 1), z_dir=path % 0) * RectangleRounded(w, t, P["edge_r"]), path=path)
+    # 45 degree chamfer on the bed side (-X in section plane -> Z=0) and rounded edges on top (+X -> Z=w)
+    bar_sec = Rectangle(w, t)
+    bar_sec = chamfer(bar_sec.vertices().sort_by(Axis.X)[:2], P["bed_chamfer"])
+    bar_sec = fillet(bar_sec.vertices().sort_by(Axis.X)[-2:], P["edge_r"])
+    frame = sweep(Plane(path @ 0, x_dir=(0, 0, 1), z_dir=path % 0) * bar_sec, path=path)
     ends = [frame.faces().sort_by_distance(path @ u)[0] for u in (0, 1)]
-    frame = fillet(ends[0].edges() + ends[1].edges(), P["edge_r"] - 0.5)   # soft jaw end and hook tip; a radius over edge_r exports open
+    frame = chamfer(ends[0].edges() + ends[1].edges(), min(P["bed_chamfer"], 1.0))
     boss = Pos(x_screw, -P["opening"] - P["boss_h"] / 2) * RectangleRounded(P["boss_l"], P["boss_h"], 5)
     frame += extrude(boss, w)
 
@@ -80,10 +92,12 @@ def build():
     frame -= to_frame * Cylinder(major + P["fit"], 3 * P["boss_h"])
     frame += to_frame * thread(major + P["fit"], root + P["fit"], z_nut, P["boss_h"] - 5)
 
-    # screw: fluted knob, threaded shank long enough for the thinnest desk, tip and thread ends cut to a chamfer
+    # screw: fluted knob (bed edge chamfered, top rounded), threaded shank long enough for the thinnest desk
     shank = P["boss_h"] + P["opening"] - P["min_desk"] + 4
     kh = P["knob_h"]
-    knob = fillet(Cylinder(P["knob_d"] / 2, kh, align=(Align.CENTER, Align.CENTER, Align.MIN)).edges(), 2.0)
+    knob = Cylinder(P["knob_d"] / 2, kh, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    knob = chamfer(knob.edges().group_by(Axis.Z)[0], P["bed_chamfer"])
+    knob = fillet(knob.edges().group_by(Axis.Z)[-1], 2.0)
     flute = Pos(P["knob_d"] / 2 + 1.5, 0, 0) * Cylinder(4.0, kh, align=(Align.CENTER, Align.CENTER, Align.MIN))
     knob -= [Rot(0, 0, i * 360 / P["flutes"]) * flute for i in range(P["flutes"])]
     # the envelope is wider than the thread (a surface shared with the crest breaks the cut) and chamfers the tip

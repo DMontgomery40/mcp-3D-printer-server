@@ -2,9 +2,9 @@
 Use for: holding a cased phone upright on a narrow flat panel, with an optional rear wallet, side controls and a charging lead
 Pattern: A fixed cradle and a sliding jaw on two steel pins. A sleeved spring closes it. The pad and ball print together.
 Modelled on: RAM Quick-Grip (https://rammount.com/products/ram-hol-pd3u), turned sideways with two rests.
-Published sizes used: Lee LCM060C13M, 6 OD, 35 free, 9.91 solid, 3.35 lb/in (https://www.leespring.com/sites/default/files/2023-03/lee-spring-catalog-us.pdf#page=139). Bench candidate only.
-Concept: Measure over the case and loaded wallet. Print the companion spring_grip_gauge design first. Roll TPU keys into the short jaws, check for 5 mm between witness bars, try the pins and test the whole tile for flat contact. Print PC with both bowls up and supports under the rests. Bond two 3 x 50 pins into the slide only. Use an M3 x 35 with a washer, stop tube and spring, and two M4 x 30 bolts to pinch the ball.
-What makes this good: The rests carry weight, the lined lips capture just the rim and the rear beam clears the wallet. Test with a dummy before trusting grip or adhesion. Remove the load for storage.
+Published sizes used: Lee LCM060C13M, 6 OD, 35 free, 9.91 solid, 3.35 lb/in (https://www.leespring.co.uk/sites/default/files/2020-01/Compression_Springs_Lee_Spring_UK_Eng.pdf#page=51). Bench candidate only.
+Concept: Measure over the case and loaded wallet. Print the companion spring_grip_gauge design first. Roll TPU keys into the short jaws, check for 5 mm between witness bars, try the pins and test the full 108 × 38 mm footprint for flat contact. Print PC with both bowls up and supports under the rests and under the Foot ball neck; verify Z-layer shear strength in the vertical ball stem before trusting cabin jolts. Bond two 3 x 50 pins into the slide only. Use an M3 x 35 with a washer, a 4 OD × 3.2 ID steel stop tube cut to installed length minus travel, and the spring, and two M4 x 30 bolts to pinch the ball.
+What makes this good: The rests carry weight, the lined lips capture just the rim and the rear beam clears the wallet. Test with a dummy before trusting grip or adhesion. Sizing the pad does not verify peel resistance, durability in a hot cabin or occupant safety. Remove the load for storage.
 """
 from functools import cache
 from build123d import *
@@ -18,8 +18,9 @@ P = {
     "screen_side":4.465, "screen_end":4.605, "camera_h":42., "camera_w":41., "camera_d":3.5,
     "plug_w":12.45, "plug_gap":.775, "liner":1.4, "rim_gap":.25, "lip":3.3,
     "guide_d":3.1, "pin_socket_d":3.2, "spring_od":6., "spring_id":4.8, "spring_rate":.587,
-    "spring_free":35., "spring_solid":9.91, "installed":19.5, "travel":8.5,
-    "pad_w":42., "pad_h":38., "pad_r":4., "pad_x":-6., "pad_z":-6.,
+    "spring_free":35., "spring_solid":9.91, "installed":21.5, "travel":8.,
+    "stop_mass_g":.48, # 13.5 mm of steel tube at 7.85 g/cm³. Update with the cut length.
+    "pad_w":108., "pad_h":38., "pad_r":4., "pad_x":18., "pad_z":-6.,
     "flat_h":40., "standoff":20.2, "yaw":28., "pitch":11.,
 }
 # variant mount
@@ -30,7 +31,7 @@ PURPOSE = {
     "holds":[{"body":"phone","mass_g":{"$param":"mass_g"}}],
     "hardware":[{"body":"upper_pin","mass_g":2.8},
              {"body":"lower_pin","mass_g":2.8},{"body":"axle","mass_g":2.94},
-             {"body":"spring","mass_g":.6},{"body":"stop","mass_g":.39},
+             {"body":"spring","mass_g":.6},{"body":"stop","mass_g":{"$param":"stop_mass_g"}},
              {"body":"bolt1","mass_g":5.89},{"body":"bolt2","mass_g":5.89}],
     "mounts":[{"body":"panel","by":"tape","tape_mm":{"$param":"tape_mm"}}],
     "joints":[{"name":"swivel","between":["Foot","Bridge","Cap"],"at":[0,0,0],"holds_nm":{"$param":"joint_nm"}}],
@@ -41,10 +42,11 @@ PURPOSE = {
             "name": "insert",
             "frame": [["z",{"$param":"yaw","scale":-1}],["x",{"$param":"pitch","scale":-1}]],
             "movers": {"phone":["held:phone"],"jaw":["Shuttle","Right","hardware:upper_pin","hardware:lower_pin"]},
-            "path": [{"phone":[4,-22,1],"jaw":[8,0,0]},
-                    {"phone":[4,0,1],"jaw":[8,0,0]},
-                    {"phone":[0,0,1],"jaw":[8,0,0]},
-                    {"phone":[0,0,0],"jaw":[8,0,0]},
+            # Keep 5% of the jaw stroke in reserve and centre the phone between the open jaws.
+            "path": [{"phone":[{"$param":"travel","scale":0.475},-22,1],"jaw":[{"$param":"travel","scale":0.95},0,0]},
+                    {"phone":[{"$param":"travel","scale":0.475},0,1],"jaw":[{"$param":"travel","scale":0.95},0,0]},
+                    {"phone":[0,0,1],"jaw":[{"$param":"travel","scale":0.95},0,0]},
+                    {"phone":[0,0,0],"jaw":[{"$param":"travel","scale":0.95},0,0]},
                     {"phone":[0,0,0],"jaw":[0,0,0]}],
             "pairs": [{"between":["held:phone","Left"],"clear_mm":0},
                      {"between":["held:phone","Bridge"],"clear_mm":0},
@@ -120,7 +122,7 @@ if not 16<=P["clear_low"]<=Z-13 or not Z+13<=P["clear_high"]<=A-16:
     raise ValueError("Need 26 mm free of buttons on both straight sides")
 if C+3>F or C+6>W-16 or P["plug_gap"]<=0:
     raise ValueError("Cable slot leaves too little support")
-if not 2*P["lip"]+1<=travel<=10 or stop<P["spring_solid"]+1 or P["spring_free"]<=P["installed"]+2.2:
+if .95*travel<2*P["lip"]+1 or travel>10 or stop<P["spring_solid"]+1 or P["spring_free"]<=P["installed"]+2.2:
     raise ValueError("Check spring preload, opening and stop before coil bind")
 if not 4.2<=P["spring_id"]<P["spring_od"]<=6.2 or P["spring_rate"]<=0:
     raise ValueError("Check spring fit over sleeve and inside slide")
@@ -211,7 +213,8 @@ def fixed():
 def shuttle():
     s=jaw(True)+block(S,W,B,B+8.7,L,H)
     tab=rounded(block(W+.6,W+4.3,-T-8.5,-T-2.6,L,H),1.65)
-    s+=fillet(tab.edges().filter_by(Axis.Z,reverse=True),1.25)
+    tab=chamfer(tab.edges().group_by(Axis.Z)[0],.8)
+    s+=fillet(tab.edges().group_by(Axis.Z)[-1],1.25)
     return drill(s,S-1,S+16,P["pin_socket_d"],1.75)-through(seat,W+10,G,Z,P["spring_od"]/2+.45)
 
 def tile(h):
@@ -279,7 +282,7 @@ def use():
         if max(s.bounding_box().max.Y for s in a.values())>D-.5:
             raise ValueError("Reduce aim or increase standoff to clear panel")
         a["Foot"]=foot
-        a["world:panel"]=Pos(P["pad_x"],D+P["tape_mm"]+5,P["pad_z"])*Box(230,10,P["flat_h"])
+        a["world:panel"]=Pos(P["pad_x"],D+P["tape_mm"]+5,P["pad_z"])*Box(360,10,P["flat_h"])
     for n,s in a.items():
         s.label=n
     return Compound(children=list(a.values()))
@@ -293,7 +296,9 @@ def build():
         names=["PC carriage and swivel","TPU case liners"]
         a["Bridge"]=Rot(180,0,0)*a["Bridge"]
         a["Foot"]=Rot(-90,0,0)*a["Foot"]
-        print("Spring N, docked and at stop",*[round(P["spring_rate"]*(P["spring_free"]-h),2) for h in (P["installed"],stop)])
+        forces=[P["spring_rate"]*(P["spring_free"]-h) for h in (P["installed"],stop)]
+        print(f"Stop tube {stop:g} mm. Nominal spring force {forces[0]:.2f} N docked, {forces[1]:.2f} N at stop. "
+              f"{stop-P['spring_solid']:.2f} mm above solid. Check actual working stroke, preload and tolerances.")
     project=project_3mf(plate_names=names,materials=["PC","TPU"])
     y=next_y=0
     for k,(n,s) in enumerate(a.items()):

@@ -12,7 +12,7 @@ the solved displacement. Three nested grids (4h, 2h, h) are solved by conjugate 
 preconditioner. Because each grid's functions contain the coarser grid's, the external work can only rise with
 refinement: a fall means the analysis is wrong, and is refused. The largest displacement is the solved field's own, on
 faces, edges and inside, not the largest at the mesh's corners. It and the pull on supports that cannot pull are
-followed over the whole stated Poisson range.
+sampled over the stated Poisson range. Cell-average strain guards against gross violation of small-deformation theory.
 
 Units are mm, N, MPa and N*mm throughout; every vector is in the mesh's own frame. Forces, points and lever arms are
 used and returned unrounded.
@@ -76,6 +76,7 @@ LIMITATIONS = (
     'Displacement only. No stress, strength, fatigue or safety factor is computed, and none may be inferred.',
     'One static load case with every listed load acting together; no impact, vibration, buckling or self weight.',
     'Linear elastic, isotropic material. Layer direction, infill and temperature enter only through the stated modulus range.',
+    'The 5% displacement and cell-average deformation cutoffs are numerical screening rules. Local peaks, small-strain material limits and nonlinear behaviour still require separate checks.',
     'Creep is not modelled: a plastic part under a sustained load keeps moving past this displacement.',
     'Supports are rigid ground held over their whole patch: no friction, lift-off, screw or adhesive compliance.',
     'A support that cannot pull may still pull on part of its patch by up to 5% of its own force, or 0.02% of the load, and what letting go there would add is not in the range.',
@@ -176,6 +177,37 @@ LATTICE, TRIANGLE_CONTROLS, CELL_CONTROLS = _controls()
 QUARTERS = np.array([[[2, 0, 0], [1, 1, 0], [1, 0, 1]], [[1, 1, 0], [0, 2, 0], [0, 1, 1]], [[1, 0, 1], [0, 1, 1], [0, 0, 2]], [[1, 1, 0], [0, 1, 1], [1, 0, 1]]]) / 2
 INSIDE = np.stack(np.meshgrid(*[np.linspace(-1, 1, 9)] * 3, indexing='ij'), -1).reshape(-1, 3)
 INSIDE_BASIS = _tensor(*(_shape(INSIDE[:, i]) for i in range(3)))
+
+
+def _gradient_table():
+    """Legendre coefficients of the 27 shape-function derivatives in each reference direction."""
+    x, w = roots_legendre(6)
+    terms = [np.einsum('g,ga,gm->am', w, basis(x), _legendre(x)) for basis in (_shape, _shape_slope)]
+    return np.stack([np.einsum('am,bn,co->abcmno', *(terms[int(d == i)] for d in range(3))).reshape(27, 125)
+                     for i in range(3)]).reshape(81, 125)
+
+
+GRADIENTS = _gradient_table()
+
+
+def _mean_gradients(level):
+    # Integrate only the physical part of each cut cell. Ignore empty numerical slivers where the
+    # stabilising fictitious material is at least as important as the solid. dx/dxi = h/2.
+    active = level.moments[:, 0] > FULL * EMPTY
+    moments = level.moments[active]
+    weights = (moments @ GRADIENTS.T) * (2 / (level.h * FULL * moments[:, :1]))
+    return level.link[active], weights.reshape(-1, 3, 27)
+
+
+def _linearity(means, displacement, scale):
+    """A large mean is sufficient to refuse. Small cell means cannot certify small local peaks."""
+    nodes, derivative = means
+    gradient = (derivative @ displacement[nodes]) * scale
+    transpose = gradient.transpose(0, 2, 1)
+    strain = (gradient + transpose) / 2
+    # The quadratic term discarded by linearisation can be large in nearly pure rotation.
+    quadratic = (gradient @ transpose) / 2
+    return np.array([np.abs(np.linalg.eigvalsh(strain)).max(), np.linalg.eigvalsh(quadratic).max()])
 
 
 def _elastic(modulus, poisson):
@@ -359,9 +391,16 @@ def _entries(request, solid):
                 force, point = _vector(entry.get('force_n'), f'{name}: force_n'), _vector(entry.get('point_mm'), f'{name}: point_mm')
                 arm = point - out[-1]['centroid']
                 out[-1].update(force=force, point=point, arm=arm, moment=np.cross(arm, force))
-                # The one linear traction over the patch whose resultant is the force acting at the point
+                # Minimum-norm linear traction with the prescribed resultant and moment.
                 second = out[-1]['second']
                 out[-1]['twist'] = np.linalg.solve(np.trace(second) * np.eye(3) - second, out[-1]['moment'])
+                if entry.get('compression_only'):
+                    # Linear pressure reaches its extremes at triangle vertices.
+                    patch = out[-1]
+                    traction = force / patch['area'] + np.cross(patch['twist'], patch['tri'] - patch['centroid'])
+                    if np.max(traction @ patch['normal']) > 1e-9 * np.linalg.norm(force) / patch['area']:
+                        raise Refusal('load-would-lift', f'{name}: the linear pressure would pull on part of the seat. '
+                                      'Partial contact needs separate reactions or a different bearing footprint.')
                 continue
             if entry.get('constrain') not in ('all', 'normal'):
                 raise Refusal('bad-request', f'{name}: constrain must be "all" (bonded) or "normal" (held only square to its face).')
@@ -450,7 +489,7 @@ class _Pieces:
         self.tri, self.parent = _clip(x, np.arange(len(x)))
         # A triangle this narrow is export rounding along an edge: its normal says nothing about the surface
         edge = np.linalg.norm(x - np.roll(x, 1, axis=1), axis=2).max(1)
-        self.broad = (np.linalg.norm(np.cross(x[:, 1] - x[:, 0], x[:, 2] - x[:, 0]), axis=1) > 1e-3 * edge)[self.parent]
+        self.broad = (np.linalg.norm(np.cross(x[:, 1] - x[:, 0], x[:, 2] - x[:, 0]), axis=1) > 1e-3 * edge * edge)[self.parent]
         self.vector = np.cross(self.tri[:, 1] - self.tri[:, 0], self.tri[:, 2] - self.tri[:, 0]) / 2
         self.area = np.linalg.norm(self.vector, axis=1)
         self.keep(self.area > 1e-14)
@@ -712,8 +751,8 @@ class _Level:
 
     def stiffen(self, elastic, springs, direct=False):
         """Assemble for one material, and prepare the solve: a factorization on the coarsest grid, else a smoother."""
-        moments = self.moments.copy()
-        moments[:, 0] += EMPTY * (FULL - moments[:, 0])
+        moments = self.moments * (1.0 - EMPTY)
+        moments[:, 0] += EMPTY * FULL
         local = (moments @ elastic.T * self.h).reshape(-1, 27, 3, 27, 3)
         for (cells, amount), (stiffness, hold) in zip(self.patches, springs):
             local[cells] += np.einsum('cab,ij->caibj', (amount @ MASS.reshape(729, 125).T).reshape(-1, 27, 27), stiffness * hold)
@@ -805,10 +844,18 @@ def _solve(levels, i, load, clock, start=None):
     else:
         n = len(load)
         matrix = sla.LinearOperator((n, n), lambda v: level.matvec(np.ravel(v)), dtype=float)
-        x, failed = sla.cg(matrix, load, start, rtol=1e-9, maxiter=400, callback=step,
-                           M=sla.LinearOperator((n, n), lambda r: _cycle(levels, i, np.ravel(r)), dtype=float))
+        smooth = sla.LinearOperator((n, n), lambda r: _cycle(levels, i, np.ravel(r)), dtype=float)
+        x, failed = sla.cg(matrix, load, start, rtol=1e-9, maxiter=400, callback=step, M=smooth)
+        # The running residual drifts from the true one on slender parts. Solve for what is left instead of refusing.
+        for _ in range(3):
+            rest = load - level.matvec(x)
+            if failed or not np.isfinite(x).all() or np.linalg.norm(rest) <= 1e-9 * np.linalg.norm(load):
+                break
+            more, failed = sla.cg(matrix, rest, rtol=1e-3, maxiter=400, callback=step, M=smooth)
+            x = x + more
     left = float(np.linalg.norm(level.matvec(x) - load) / np.linalg.norm(load))
-    if failed or not np.isfinite(x).all() or left > 1e-8:
+    # Far below the mesh error (about 10%) the answer is reported with.
+    if failed or not np.isfinite(x).all() or left > 1e-7:
         raise Refusal('solver-failed', 'The equations were not solved to the required accuracy. ' + NARROW, cell_mm=level.h, residual=left, iterations=steps[0])
     return x, steps[0]
 
@@ -1029,16 +1076,22 @@ def _settled(values):
     return left * last, shrink
 
 
-def _changes(grid, level, u, least):
-    """The largest change from each grid to the next at the surface's points that move at least this far. One point, or
-    the largest displacement alone, can happen to change little once or twice; all of these together do not."""
+def _changes(grid, level, u, least, spot=None):
+    """The largest change from each grid to the next at the surface's points (including triangle centroids and the peak
+    spot) that move at least this far. One point, or the largest displacement alone, can happen to change little once or
+    twice; all of these together do not."""
     pieces, out = grid['pieces'], np.zeros(u.shape[2] - 1)
     for start in range(0, len(pieces.tri), 5000):
         some = slice(start, start + 5000)
-        x = 2 * (pieces.tri[some] - pieces.cell[some][:, None]) - 1
+        pts = np.concatenate([pieces.tri[some], pieces.centre[some][:, None, :]], axis=1)
+        x = 2 * (pts - pieces.cell[some][:, None]) - 1
         moved = np.einsum('pqa,pais->pqis', _tensor(*(_shape(x[:, :, i]) for i in range(3))), u[level.link[grid['on'][some]]], optimize=True)
         far = np.linalg.norm(moved[..., -1], axis=-1) >= least
         out = np.maximum(out, np.linalg.norm(np.diff(moved[far], axis=-1), axis=1).max(0, initial=0))
+    if spot is not None:
+        at_spot = np.stack([_there(level, u[:, :, k], spot) for k in range(u.shape[2])], axis=-1)
+        if float(np.linalg.norm(at_spot[:, -1])) >= least:
+            out = np.maximum(out, np.linalg.norm(np.diff(at_spot, axis=-1), axis=0))
     return out.tolist()
 
 
@@ -1149,7 +1202,7 @@ def _analyse(request, out, pool):
     errors = {'external_work': (*_settled(work), work[-1])}
     # The largest displacement: each point is allowed the error left at that point, so one that moves nearly as far and
     # is less settled counts
-    shrink, left = _pace(*_changes(grid, fine, u, NEAR * most[-1]), most[-1])
+    shrink, left = _pace(*_changes(grid, fine, u, NEAR * most[-1], spot), most[-1])
     unsure = left * (u[:, :, 2] - u[:, :, 1])
     errors['max_displacement'] = (_farthest(grid, fine, solid, np.stack([u[:, :, 2], unsure], -1), clock)[1] - most[-1], shrink, most[-1])
     for p, told in zip(loads, out['loads']):
@@ -1173,6 +1226,9 @@ def _analyse(request, out, pool):
     error = errors['max_displacement'][0] / most[-1]
     low, high = [most[-1] * (1 - error)], [most[-1] * (1 + error)]
     ends = assumed['material']['poisson_range']
+    soft, stiff = assumed['material']['modulus_range_mpa']
+    means = _mean_gradients(fine)
+    deformation = _linearity(means, u[:, :, 2], modulus / soft)
 
     def between(ends, step):
         ends = sorted({poisson, *ends})
@@ -1196,6 +1252,7 @@ def _analyse(request, out, pool):
         _stand(supports, _reactions(supports, springs, fine, solid, np.moveaxis(u[:, :, 2] + changes[..., 0], 0, -1)), push, tried)
         for value, change in zip(tried, changes):
             terms = np.stack([u[:, :, 2] + change[..., 0], unsure, change[..., 1]], -1)
+            deformation = np.maximum(deformation, _linearity(means, terms[..., 0], modulus / soft))
             _, top, where = _farthest(grid, fine, solid, terms, clock)
             reached = max(float(np.linalg.norm(_there(fine, terms[..., 0], at))) for at in (spot, where))
             if top > reached * (1 + tolerance):
@@ -1204,12 +1261,16 @@ def _analyse(request, out, pool):
             low.append(2 * reached - top)
             high.append(top)
     factor = [min(low) / low[0], max(high) / high[0]]
-    soft, stiff = assumed['material']['modulus_range_mpa']
+    out['linearity'] = {'largest_cell_mean_principal_strain': float(deformation[0]),
+                        'largest_quadratic_term_of_mean_gradient': float(deformation[1]),
+                        'screen_limit': SMALL, 'modulus_mpa': soft, 'poisson_ratios_sampled': len(tried) + 1}
     span = [min(low) * modulus / stiff, max(high) * modulus / soft]
     out['uncertainty'].update(modulus_factor=[modulus / stiff, modulus / soft], poisson_factor=factor,
                               not_included=['how well the stated modulus range covers this print', 'real supports and load patches differing from the stated ones', 'creep'])
     if span[1] > SMALL * solid['diagonal']:
         raise Refusal('displacement-too-large', f'The part could move {span[1]:.3g} mm, past {100 * SMALL:g}% of its size: linear theory does not hold.', range_mm=span)
+    if not np.isfinite(deformation).all() or deformation.max() > SMALL:
+        raise Refusal('local-deformation-too-large', f'The mean deformation of a grid cell exceeds the {100 * SMALL:g}% small-deformation screen. A small displacement compared with the overall diagonal is insufficient for linear theory.', **out['linearity'])
     out['displacement'] = {'max_mm': most[-1], 'at_mm': _place(fine, solid, spot).tolist(), 'range_mm': span}
     if limit is not None:
         out['limit'] = {'max_displacement_mm': limit, 'verdict': 'within' if span[1] <= limit else 'exceeds' if span[0] > limit else 'uncertain'}

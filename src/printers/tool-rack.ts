@@ -1,11 +1,13 @@
+import { rackZones, remoteDrying, type RackZone } from "../ams-3h.js";
+import { AMS_3H, h3cExternalTray, h3cTrayIndex, rackBits } from "../ams-rack.js";
+
 /**
  * Read-only decoding of a tool-rack printer's report, as Bambu Studio reads it, for get_printer_status.
  *
  * Source: Bambu Studio v02.09.01.70 (commit 56a57d00a591360cf41bf21383915ee5bf357be5) and v02.09.02.62,
  * src/slic3r/GUI/DeviceCore: DevNozzleRack.h/.cpp (ParseRackInfoV1_0), DevNozzleSystem.cpp (ParseV2_0),
  * DevFilaSystem.cpp (ParseAmsInfo), DevDefs.h (DevAmsType) and DevUtil.cpp (get_flag_bits).
- * No H3C report has been captured here: the H3C field layout is Studio's. P3C fields were compared with a
- * contributor-supplied sanitized live P3C report (seven docks, B-type rack, AMS-B).
+ * Compared with live H3C (nine docks, AMS-3H) and P3C (seven docks, B-type rack, AMS-B) reports.
  *
  * This only names what the report says. It is never safety evidence: nothing here selects a nozzle, a filament or a
  * spool, and a rack position, a nozzle id, a logical filament and a profile variant stay separate values.
@@ -38,6 +40,12 @@ export interface ToolRackNozzle {
   nozzleId: number;
   onRack: boolean;
   addrId?: number;
+  /** The tray that feeds this dock's hotend, including when it is in use: its AMS-3H slot, or a TPU285 hotend's external spool. */
+  dockTray?: number;
+  printSeconds?: number;
+  switchCount?: number;
+  /** Firmware value, with no assumed scale or replacement threshold. */
+  wear?: number;
   /** DevNozzleRack::IsHotendDockingCalibrated: holder `info2` bit 5 + `addrId`, when both are reported. */
   dockCalibrated?: boolean;
   /** From `nozzle.exist`, bit `id`, when the report gives it. */
@@ -55,7 +63,13 @@ export interface ToolRackNozzle {
   filamentId?: string;
   colour?: string;
 }
-export interface ToolRackAms { id: string; type: string; trays: number }
+export interface ToolRackAms {
+  id: string;
+  type: string;
+  trays: number;
+  remoteDrying?: boolean;
+  zones?: RackZone[];
+}
 export type ToolRackModel = "h3c" | "p3c";
 export interface ToolRack {
   source: string;
@@ -68,9 +82,11 @@ export interface ToolRack {
   targetId?: number;
 }
 
-const SOURCES: Record<ToolRackModel, string> = {
-  h3c: "Bambu Studio 02.09.01.70 field layout (DevNozzleRack, DevNozzleSystem, DevFilaSystem); not verified against an H3C report",
-  p3c: "Bambu Studio 02.09.01.70 / 02.09.02.62 P3C field layout (DevNozzleRack, DevNozzleSystem V2, DevFilaSystem); status fields compared with a live P3C report",
+const SOURCE = "Bambu Studio 02.09.01.70 field layout (DevNozzleRack, DevNozzleSystem, DevFilaSystem); status fields compared with a live H3C report";
+const P3C_SOURCE = "Bambu Studio 02.09.01.70 / 02.09.02.62 P3C field layout (DevNozzleRack, DevNozzleSystem V2, DevFilaSystem); status fields compared with a live P3C report";
+const RACK_MODEL_CONFIG: Record<ToolRackModel, { source: string; ams3h: boolean }> = {
+  h3c: { source: SOURCE, ams3h: true },
+  p3c: { source: P3C_SOURCE, ams3h: false },
 };
 
 /** An integer field, as Studio's `.get<int>()` reads it: a JSON integer only, never a numeric string. */
@@ -118,7 +134,6 @@ function decodeNozzle(entry: Record<string, any>, nozzle: Record<string, any>, r
   const addrId = int(entry.addr_id);
   if (addrId !== undefined && addrId >= 0) {
     decoded.addrId = addrId;
-    // info2 and exist are 32-bit fields. A bit above 31 is not reported, so it stays unknown rather than false.
     if (rack.info2 !== undefined && 5 + addrId < 32) decoded.dockCalibrated = bits(rack.info2, 5 + addrId) === 1;
   }
   const exist = int(nozzle.exist);
@@ -133,6 +148,10 @@ function decodeNozzle(entry: Record<string, any>, nozzle: Record<string, any>, r
   const snow = int(entry.snow);
   if (snow !== undefined && snow >= 0 && bits(snow, 0, 8) !== 0xff) decoded.feedingSlot = { amsId: bits(snow, 8, 8), slotId: bits(snow, 0, 8) };
   if (Array.isArray(entry.bind_ams)) decoded.boundAms = entry.bind_ams.filter((value: unknown) => Number.isSafeInteger(value) && rack.amsIds.has(value as number));
+  // DevNozzleSystem.h and ParseV2_0: p_t is seconds, c_t counts changes.
+  if (Number.isSafeInteger(entry.p_t) && entry.p_t >= 0) decoded.printSeconds = entry.p_t;
+  if (Number.isSafeInteger(entry.c_t) && entry.c_t >= 0) decoded.switchCount = entry.c_t;
+  if (Number.isFinite(entry.wear) && entry.wear >= 0) decoded.wear = entry.wear;
   if (typeof entry.sn === "string" && entry.sn) decoded.serial = entry.sn;
   if (typeof entry.fila_id === "string" && entry.fila_id) decoded.filamentId = entry.fila_id;
   if (typeof entry.color_m === "string" && entry.color_m) decoded.colour = entry.color_m;
@@ -148,18 +167,23 @@ function amsId(unit: Record<string, any>): number | undefined {
   return id !== undefined && Number.isSafeInteger(id) && id >= 0 ? id : undefined;
 }
 /** AMS units whose `info` (a hex string) names a rack AMS type in bits 0-3, with the trays they report. */
-function rackAmsUnits(raw: Record<string, any>): ToolRackAms[] {
+function rackAmsUnits(raw: Record<string, any>, includeAms3hZones: boolean): ToolRackAms[] {
   return amsUnits(raw).flatMap(unit => {
     const id = amsId(unit);
     if (id === undefined || typeof unit.info !== "string" || !/^[0-9a-f]{1,13}$/i.test(unit.info.trim())) return [];
     const type = RACK_AMS_TYPE[bits(Number.parseInt(unit.info.trim(), 16), 0, 4)];
-    return type ? [{ id: String(id), type, trays: Array.isArray(unit.tray) ? unit.tray.length : 0 }] : [];
+    if (!type) return [];
+    const zones = includeAms3hZones && id === AMS_3H && type === "AMS-3H" ? rackZones(unit) : undefined;
+    return [{ id: String(id), type, trays: Array.isArray(unit.tray) ? unit.tray.length : 0,
+      ...(zones ? {zones, remoteDrying: remoteDrying(raw) && zones.some(zone => zone.supportsDrying)} : {}),
+    }];
   });
 }
 
 /** The tool rack, nozzles and rack AMS units a report describes, or undefined when it describes none of them. */
 export function decodeToolRack(raw: unknown, model: ToolRackModel = "h3c"): ToolRack | undefined {
   if (!object(raw)) return undefined;
+  const config = RACK_MODEL_CONFIG[model];
   const decoded = object(raw.device?.holder) ? decodeHolder(raw.device.holder) : undefined;
   const holder = decoded?.holder;
   const rack = { direct: decoded?.directlyConnected === true, info2: decoded?.info2,
@@ -171,12 +195,36 @@ export function decodeToolRack(raw: unknown, model: ToolRackModel = "h3c"): Tool
         return decodedNozzle ? [decodedNozzle] : [];
       })
     : [];
-  const rackAms = rackAmsUnits(raw);
+  const rackAms = rackAmsUnits(raw, config.ams3h);
+  if (config.ams3h) {
+    const ams3h = rackAms.some(unit => unit.id === String(AMS_3H) && unit.zones);
+    const presentBits = raw.ams?.tray_exist_bits !== undefined ? rackBits(raw.ams.tray_exist_bits) ?? 0n : undefined;
+    const virtual: any[] = Array.isArray(raw.vir_slot) ? raw.vir_slot : [];
+    const hasConfiguredExternal = (slot: number) => {
+      const matches = virtual.filter(item => String(item?.id) === String(slot));
+      return matches.length === 1 && [matches[0]?.tray_type, matches[0]?.tray_info_idx].some(v => typeof v === "string" && v.trim() !== "");
+    };
+    for (const nozzle of nozzles) {
+      if (nozzle.addrId === undefined) continue;
+      const ext = h3cExternalTray(nozzle.addrId);
+      const rackSlot = h3cTrayIndex(AMS_3H, nozzle.addrId);
+      const externalFeeding = ext !== undefined && nozzle.feedingSlot?.amsId === ext && nozzle.feedingSlot.slotId === 0;
+      const amsOccupied = rackSlot !== undefined && presentBits !== undefined && (presentBits & (1n << BigInt(rackSlot))) !== 0n;
+      // Studio skips the AMS-3H slot for a TPU285 hotend on this rack (7aff212e, DevNozzleSystem.cpp:1055).
+      // Any 1.75 mm dock can also feed its external spool (255 - addrId) when engaged with it or bypassing an empty AMS-3H bay.
+      if (rack.direct && ext !== undefined && (/^HT\d\d/i.test(nozzle.type ?? "") || externalFeeding
+          || (!amsOccupied && nozzle.feedingSlot?.amsId !== AMS_3H && hasConfiguredExternal(ext)))) {
+        nozzle.dockTray = ext;
+      } else if (ams3h) {
+        nozzle.dockTray = rackSlot;
+      }
+    }
+  }
   if (!holder && nozzles.length === 0 && rackAms.length === 0) return undefined;
   const sourceId = int(nozzle?.src_id);
   const targetId = int(nozzle?.tar_id);
   return {
-    source: SOURCES[model],
+    source: config.source,
     ...(holder ? { holder } : {}),
     nozzles,
     rackAms,

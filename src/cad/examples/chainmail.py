@@ -3,8 +3,8 @@ Use for: flexible printed fabric, a strap or a mat made of linked rigid pieces
 Pattern: one link made from a rounded ring with two box cuts (two bars stay on the bed, two become bridges), then copied on a grid as a Compound of separate solids
 Modelled on: NASA/JPL "space fabric" (https://www.jpl.nasa.gov/news/space-fabric-links-fashion-and-engineering) and Ed Nisley's printable chain mail (https://softsolder.com/2014/12/04/3d-printed-chain-mail-armor-cosplay-edition/)
 Published sizes used: 2.4 mm = bar width, 6 threads of 0.40 mm (maker, https://softsolder.com/2014/12/04/3d-printed-chain-mail-armor-cosplay-edition/); JPL publishes no sizes; the other sizes are design choices
-Concept: A flexible sheet of hard links for costume mail, a trivet, a strap or a fidget, printed flat in one go: rows x cols separate bodies (16 by default). Each link is a square ring whose two bars along X lie on the bed and whose two bars along Y are lifted one clearance higher, carried as short bridges by the four full-height corner posts. Turned 45 degrees and set on a square grid, every link's corner post stands inside the opening of each neighbour, so each pair of rings is threaded like two links of a chain; pull on the sheet and the load goes ring to ring through the posts. Flat feet (the low bars and posts) hold every link to the bed, the bridges span 7.2 mm over the two neighbour bars that pass under them, and nothing overhangs, so no supports. The raised bars are rounded for the hand; the bed edges are chamfered so first-layer squash cannot join neighbours. PETG or PLA, 0.2 mm layers.
-What makes this good: the clearances are stated numbers that the pitch is derived from, so changing the link size keeps the links free, and solid_count proves they did not fuse.
+Concept: Interlinked rings printed as one layout. Each low bar passes below a neighbouring bridge. The vertical and lateral gaps must survive slicing, first-layer spread and bridge sag. The default clear bridge span is 7.2 mm. Print a short patch on the flat feet, then check that the links move and the gaps survive before repeating across a plate. Interlocking geometry does not establish strength or heat resistance.
+What makes this good: The link pitch is derived from explicit clearances. Check the number of solids in CAD, then inspect the toolpaths at every crossing.
 """
 from build123d import *
 from math import sqrt
@@ -40,6 +40,10 @@ def link():
     return chamfer(ring.edges().group_by(Axis.Z)[0], P["foot_chamfer"])    # room for first-layer squash
 
 def build():
+    if any(type(P[k]) is not int or P[k] < 1 for k in ("rows", "cols")):
+        raise ValueError("Use positive whole ring counts.")
+    if min(P["lift"], P["gap"], P["bar"], P["bar_t"]) <= 0 or P["link"] < 4 * P["bar"] + 3 * P["gap"]:
+        raise ValueError("Leave vertical clearance and room for the posts and all three gaps.")
     pitch = P["link"] - 2 * P["bar"] - P["gap"]         # diagonal neighbour spacing that leaves `gap` beside each post
     step = pitch * sqrt(2)                              # the same lattice turned 45 degrees is a plain square grid
     one = Rot(0, 0, 45) * link()

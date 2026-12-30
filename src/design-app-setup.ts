@@ -182,7 +182,7 @@ type Installer = { command: string; packageSpec: string; packageName: string };
 
 const UNSUPPORTED_MESSAGES: Record<NonNullable<BlenderSetupReport["reason"]>, string> = {
   // Shown as it is to a new tester (scan-to-make #851): plain words; the settings it needs are in `settings`.
-  "not-configured": "Blender isn't connected to your printer software yet. Scan cleanup can use it once it is; printing never needs it.",
+  "not-configured": "Blender isn't connected. Scan cleanup and CAD run on the built-in design engine; neither design nor printing needs Blender.",
   "custom-command": "This Blender bridge uses its own command, so its add-on is updated with that bridge's installer.",
   "custom-package": "This Blender bridge uses its own package, so its add-on is updated with that bridge's installer.",
 };

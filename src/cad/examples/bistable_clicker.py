@@ -1,27 +1,27 @@
 """Pocket clicker: a bistable double curved beam in a closed frame
 Use for: a fidget or clicker; any part that must snap between two stable positions
 Pattern: a computed 2D curve (cosine beam from a formula) made into a face, extruded flat with a filleted frame round it
-Modelled on: the double curved-beam bistable mechanism of Qiu, Lang and Slocum, "A curved-beam bistable mechanism", J. Microelectromechanical Systems 13(2), 2004, pp. 137-146 (https://manuscript.isc.ac/Inventory/49/950908.htm)
-Published sizes used: bistability ratio rise / thickness must exceed about 2.31 for a cosine beam clamped at both ends with its twisting mode blocked (Qiu, Lang and Slocum 2004, URL above); here rise / thickness = 3.0. All other sizes are design choices.
-Concept: A one-piece fidget that snaps between two rest positions with a click. Two parallel beams, each pre-curved as one cosine wave, are clamped in the end walls of a closed frame and joined at the centre by a shuttle, so the centre cannot rotate and the beams must snap straight through instead of rolling over. Pushing the thumb pad squeezes the beams along their length; the two rails carry that thrust in tension, so the frame must be a closed ring that does not spread: if it spreads, the snap is lost. Travel stops on the rails catch the shuttle at 1.65 x rise, short of where the beams would come to rest on their own (a little under 2 x rise), so they keep pressing on the stop. MODELLED AS PRINTED, flat on the bed, because the beams must bend in the layer plane; each beam is 3 lines of 0.42 mm wide. Peak bending strain is about 2 pi^2 x thickness x rise / span^2 = 1.5 %, so print it in PETG, not brittle PLA. No supports. 1 body (print-in-place gap 0.4 mm at the stop).
-What makes this good: the beam is computed from the published bistability ratio, and the frame is a rounded pebble, not a sharp slab.
+Modelled on: Qiu, Lang and Slocum (2004), A Curved-Beam Bistable Mechanism, pp. 137–146, especially Fig. 6 and Eq. 46 (https://bdml.stanford.edu/twiki/pub/Main/PerchingPapers/bistable_beams.pdf#page=5)
+Published sizes used: The ideal clamped cosine profile with its asymmetric mode suppressed needs rise/thickness above 4/√3 (about 2.31). Dimensions and stop positions are design choices.
+Concept: Two initially curved beams share a central thumb pad. The second beam resists pad rotation and the rails limit spreading under thrust. The shuttle width, moving end walls, higher modes, print direction and polymer response can change the snap, strain and equilibrium positions. The stops set travel, without establishing preload or a second stable position. Print flat so bending is mostly in the layer plane. Measure force through the stroke and check both unloaded positions and return after cycling.
+What makes this good: A shared shuttle couples the beams. The script checks the ideal shape ratio separately from the estimate of maximum strain.
 """
 import math
 from build123d import *
 
 P = {
     "line_w": 0.42,        # one extrusion line
-    "beam_lines": 3,       # beam thickness in whole lines (3 is the least for a spring)
-    "rise_ratio": 3.0,     # rise / thickness; must be more than 2.31 to be bistable, more gives a harder click
+    "beam_lines": 3,       # nominal beam thickness in whole extrusion lines
+    "rise_ratio": 3.0,     # rise / thickness in the ideal profile
     "span": 80.0,          # beam length between the end walls; longer is softer and strains the plastic less
-    "beam_h": 5.0,         # beam height off the bed; taller is stiffer and resists the pad tipping
-    "beam_pitch": 12.0,    # distance between the two beams; wide apart so the shuttle cannot twist
-    "travel_ratio": 1.65,  # stop position as a multiple of the rise; keep it under about 1.8 so the beams still press on the stop
+    "beam_h": 7.0,         # beam height off the bed; taller is stiffer and resists thumb-pad tipping
+    "beam_pitch": 12.0,    # distance between the two beams; separation to resist shuttle rotation
+    "travel_ratio": 1.65,  # stop travel as a multiple of the initial rise
     "stop_gap": 0.4,       # print-in-place gap between the shuttle and the stop it is printed against
     "stop_len": 2.0,       # how far each travel stop stands out from its rail
     "shuttle_w": 14.0,     # shuttle and thumb pad width along the beams
     "shuttle_lip": 1.0,    # shuttle material beyond each beam so the beams are fully buried in it
-    "pad_h": 11.5,         # top of the thumb pad above the bed (2.5 above the frame)
+    "pad_h": 10.0,         # top of the thumb pad above the bed (1.0 above the frame to limit Z-twist)
     "frame_h": 9.0,        # frame thickness
     "rail_w": 7.0,         # the two long rails that carry the beam thrust in tension
     "wall_w": 8.0,         # the two end walls the beams are clamped in
@@ -49,11 +49,30 @@ def cosine_beam(y0, span, rise, t):
     return make_face([upper, right, lower, left])
 
 
+def ideal_beam(t, rise, span):
+    """Qiu et al. Eq. 46 with the axial contribution retained.
+    Assumes rigid walls, constrained rotation and a shallow, slender beam.
+    """
+    if min(t, rise, span) <= 0 or rise / t <= 4 / math.sqrt(3):
+        raise ValueError("The clamped cosine model needs positive dimensions and rise/thickness above 4/√3.")
+    return math.pi**2 * (2 * t * rise + 4 * t**2 / 3) / span**2
+
+
 def build():
+    if type(P["beam_lines"]) is not int or P["beam_lines"] < 1:
+        raise ValueError("Use a positive whole number of beam lines.")
     t = P["beam_lines"] * P["line_w"]
-    rise = P["rise_ratio"] * t                    # the bistability condition, computed, not typed in
+    rise = P["rise_ratio"] * t
+    strain = ideal_beam(t, rise, P["span"])
+    free_span = P["span"] - P["shuttle_w"]
+    print(f"Ideal cosine beam strain estimate: {100 * strain:.2f} %. Snap, stop preload and recovery unverified.")
+    if free_span > 0:
+        print(f"Rigid-shuttle free-span bound ({free_span:g} mm): {100 * ideal_beam(t, rise, free_span):.2f} %.")
     travel = P["travel_ratio"] * rise
     span, pitch, lip = P["span"], P["beam_pitch"], P["shuttle_lip"]
+
+    if P["stop_gap"] <= 0 or travel <= 0 or pitch <= t or P["shuttle_w"] >= span:
+        raise ValueError("Separate the beams and stops and leave a flexible span beside the shuttle.")
 
     # Two beams (ends at y = 0 and y = pitch, bowed towards +Y as printed) and the shuttle that ties their centres.
     beams = cosine_beam(0, span, rise, t) + cosine_beam(pitch, span, rise, t)

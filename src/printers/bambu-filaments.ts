@@ -1,3 +1,4 @@
+import { spoolTag } from "../counterpart/tray-presence.js";
 /**
  * Bambu AMS and external-spool inventory, ported from bambu-printer-mcp's
  * get_printer_filaments (normalizePrinterFilamentInventory). `trays` and the
@@ -16,10 +17,11 @@ import { amsTrayRows, reportedAt, trayIdNumber, trayPresent } from "../counterpa
 import { normalizeFilamentColour } from "../slicer/filament-presets.js";
 import { isDualNozzleModel, normalizeModel } from "../safety/limits.js";
 import path from "node:path";
-import { detectProfilesRoot } from "../slicer/profile-flatten.js";
+import { assertH3cFilamentPath, detectProfilesRoot, flattenByName } from "../slicer/profile-flatten.js";
+import type { StudioFlow } from "../h3c-nozzles.js";
 import type { FilamentSlot } from "../counterpart/contract.js";
 import { bambuTrayLabel, loadColourNames, type ColourNames } from "../counterpart/filaments.js";
-import { inventorySpool, spoolIdentity } from "../counterpart/spool-identity.js";
+import { inventorySpool, spoolIdentity, taggedProfile } from "../counterpart/spool-identity.js";
 
 export const FILAMENT_MODEL_CODES: Record<string, string> = {
   p1s: "P1S",
@@ -33,6 +35,7 @@ export const FILAMENT_MODEL_CODES: Record<string, string> = {
   h2dpro: "H2DP",
   h2s: "H2S",
   h2c: "H2C",
+  h3c: "H3C",
   x2d: "X2D",
 };
 
@@ -48,6 +51,7 @@ const BAMBU_FILAMENT_PRINTER_NAMES: Record<string, string> = {
   h2dpro: "Bambu Lab H2D Pro",
   h2s: "Bambu Lab H2S",
   h2c: "Bambu Lab H2C",
+  h3c: "Bambu Lab H3C",
   x2d: "Bambu Lab X2D",
 };
 
@@ -59,6 +63,7 @@ type FilamentProfileEntry = {
   instantiable: boolean;
   directCompatiblePrinters: string[];
   compatiblePrinters: string[];
+  data: Record<string, unknown>;
 };
 
 type FilamentProfileIndex = {
@@ -91,6 +96,9 @@ export type PrinterFilamentTray = {
   label: string | null;
   /** The spool as a person names it: Bambu's colour name and product ("Sunflower Yellow PLA Basic"). */
   spool_name: string | null;
+  nameSource?: "rfid" | "manual";
+  profileSource?: "rfid";
+  spoolTag?: string;
   profile_candidates: string[];
 };
 
@@ -302,6 +310,7 @@ function buildFilamentProfileIndex(profileFiles: string[]): FilamentProfileIndex
         instantiable: isProfileInstantiable(parsed, name),
         directCompatiblePrinters: parseCompatiblePrinters(parsed?.compatible_printers),
         compatiblePrinters: [],
+        data: parsed,
       };
       byName.set(name, entry);
       if (directFilamentId) {
@@ -353,11 +362,12 @@ export function clearBambuFilamentProfileCache(): void {
   profileCache.clear();
 }
 
-function resolveFilamentProfileCandidates(
+export function resolveFilamentProfileCandidates(
   trayInfoIdx: string,
   index: FilamentProfileIndex,
   bambuModel?: string,
-  nozzleDiameter?: string
+  nozzleDiameter?: string,
+  h3c?: { flow: StudioFlow; perFilament: boolean }
 ): { baseName: string | null; paths: string[]; resolution: ProfileResolution } {
   const normalizedId = trayInfoIdx.trim();
   const baseName = index.baseNameByFilamentId.get(normalizedId) || null;
@@ -365,6 +375,8 @@ function resolveFilamentProfileCandidates(
 
   const bareName = baseName.replace(/\s*@base$/i, "");
   const normalizedModel = bambuModel?.trim().toLowerCase();
+  // Direct inventory and slice_stl use one uniform path unless a proposal specifies a hotend per filament.
+  if (!h3c && normalizedModel === "h3c") h3c = { flow: "Standard", perFilament: false };
   const normalizedNozzle = normalizeFilamentNozzleDiameter(nozzleDiameter);
   const modelCode = normalizedModel ? FILAMENT_MODEL_CODES[normalizedModel] : undefined;
   const printerName = normalizedModel ? BAMBU_FILAMENT_PRINTER_NAMES[normalizedModel] : undefined;
@@ -375,14 +387,23 @@ function resolveFilamentProfileCandidates(
 
   const resolvedPaths: string[] = [];
   let resolution: ProfileResolution = "unresolved";
+  const printable = (entry: FilamentProfileEntry) => {
+    if (!h3c) return true;
+    try {
+      const flat = flattenByName(entry.name, index.byName as unknown as Map<string, { filePath: string; data: Record<string, unknown> }>);
+      assertH3cFilamentPath([flat], [h3c.flow]);
+      return !h3c.perFilament || (Boolean(targetPreset) && Array.isArray(flat.compatible_printers) && flat.compatible_printers.includes(targetPreset) &&
+        Array.isArray(flat.filament_extruder_variant) && flat.filament_extruder_variant.includes("Direct Drive " + h3c.flow));
+    } catch { return false; }
+  };
 
   // Prefer instantiable profiles with the same effective filament_id whose
   // compatible_printers explicitly includes the requested Bambu printer (+ nozzle).
   if (printerName) {
     const matchingEntries = (index.entriesByFilamentId.get(normalizedId) ?? []).filter((entry) => {
       if (!entry.instantiable) return false;
-      if (targetPreset) return entry.compatiblePrinters.includes(targetPreset);
-      return modelPresetPattern ? entry.compatiblePrinters.some((cp) => modelPresetPattern.test(cp)) : false;
+      if (targetPreset) return entry.compatiblePrinters.includes(targetPreset) && printable(entry);
+      return Boolean(modelPresetPattern && entry.compatiblePrinters.some((cp) => modelPresetPattern.test(cp)) && printable(entry));
     });
 
     if (matchingEntries.length > 0) {
@@ -394,6 +415,9 @@ function resolveFilamentProfileCandidates(
       return { baseName, paths: resolvedPaths, resolution };
     }
   }
+
+  // A filename alone cannot establish flow compatibility.
+  if (h3c?.perFilament) return { baseName, paths: [], resolution: "unresolved" };
 
   const candidateNames: string[] = [];
   if (modelCode && normalizedNozzle) candidateNames.push(`${bareName} @BBL ${modelCode} ${normalizedNozzle} nozzle`);
@@ -489,6 +513,9 @@ function trayEntry(
     display_name: displayParts.length > 0 ? displayParts.join(" ") : "empty/unknown",
     label: ids.label ?? (ids.amsId !== null && ids.trayId !== null ? bambuTrayLabel(ids.amsId, ids.trayId) : null),
     spool_name: ids.present === false ? null : identity?.name ?? (trayType ? traySubBrands || trayType : null),
+    ...(identity && ids.present !== false ? {nameSource:identity.nameSource} : {}),
+    ...(ids.present !== false && taggedProfile(tray, observation) ? {profileSource:"rfid" as const} : {}),
+    ...(ids.present !== false && spoolTag(tray) ? {spoolTag:spoolTag(tray)} : {}),
     profile_candidates: profileResolution.paths,
   };
 }
@@ -507,9 +534,7 @@ export function normalizePrinterFilamentInventory(
   const active = activeFeed({ ...(raw), ams: rawAms }, status?.model ?? bambuModel);
   const trayNow = active?.slot ?? null;
   const trays: PrinterFilamentTray[] = [];
-  const resolved = resolvedProfiles(source);
-  // Monitor support includes locations and identities, with no slicing recommendation.
-  const profiles = rack ? {index:buildFilamentProfileIndex([]), names:resolved.names} : resolved;
+  const profiles = resolvedProfiles(source);
 
   for (const { amsId, trayId, slot, tray, present } of amsTrayRows(rawAms, rack)) {
     const state = present === false ? 0 : parseIntegerOrNull(tray?.state) ?? 0;
@@ -572,13 +597,12 @@ export function externalSpools(status: any, source: FilamentProfileSource | Bamb
   const raw = status?.raw ?? status ?? {};
   const virtual: any[] = Array.isArray(raw?.vir_slot) ? raw.vir_slot : [];
   if (usesAms3h(raw, status?.model ?? bambuModel)) {
-    const names = resolvedProfiles(source).names;
-    const display = {index:buildFilamentProfileIndex([]), names};
+    const profiles = resolvedProfiles(source);
     return virtual.flatMap(tray => {
       const slot = trayIdNumber(tray?.id);
       if (slot === undefined || !isH3cExternal(slot) || !tray?.tray_type || !tray.tray_info_idx ||
           virtual.filter(item => trayIdNumber(item?.id) === slot).length !== 1) return [];
-      return [trayEntry(tray, {amsId:slot, trayId:0, slot, state:1, label:h3cTrayLabel(slot), external:true, serial}, display)];
+      return [trayEntry(tray, {amsId:slot, trayId:0, slot, state:1, label:h3cTrayLabel(slot), external:true, serial}, profiles, bambuModel, nozzleDiameter)];
     });
   }
   const dual = isDualNozzleModel(normalizeModel(status?.model) ?? bambuModel);
@@ -616,6 +640,7 @@ export function counterpartSlots(inventory: PrinterFilamentInventory, external: 
       ...(tray.spool_name ? { name: tray.spool_name } : tray.tray_sub_brands ? { name: tray.tray_sub_brands } : {}),
       ...(tray.label ? { label: tray.label } : {}),
       ...(tray.tray_info_idx ? { filamentId: tray.tray_info_idx } : {}),
+      ...(tray.nameSource?{nameSource:tray.nameSource}:{}), ...(tray.profileSource?{profileSource:tray.profileSource}:{}),
       source: "printer",
       ...(tray.resolved_profile_path ? { profile: tray.resolved_profile_path } : {}),
     }];

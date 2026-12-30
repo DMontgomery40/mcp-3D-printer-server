@@ -633,7 +633,7 @@ test("a lost publish releases the dispatch report listener immediately", async t
   assert.equal(socket.listenerCount("rawMessage"), 0);
 });
 
-for (const [prefix, model] of [["32X", "h3c"], ["331", "p3c"]]) {
+for (const [prefix, model] of [["331", "p3c"]]) {
   test(model + " refuses upload-only and AMS changes on the configured serial or a fresh identity", async t => {
     const {buildAmsSlotRequest} = await import("../../dist/ams-slot.js");
     const slot = buildAmsSlotRequest({ams_id:0, tray_id:0, clear:true});
@@ -646,3 +646,11 @@ for (const [prefix, model] of [["32X", "h3c"], ["331", "p3c"]]) {
     }
   });
 }
+
+test("h3c rejects non-AMS-3H unit 0 slot changes without treating H3C as status-only", async () => {
+  const {buildAmsSlotRequest} = await import("../../dist/ams-slot.js");
+  const slot = buildAmsSlotRequest({ams_id:0, tray_id:0, clear:true});
+  const {printer, events} = isolatedPrinter(safetyStatus({model:"h3c", serial:"32XTEST"}));
+  await assert.rejects(printer.setAmsSlot(host,"32XTEST",token,slot,{readBackMs:0}), /AMS-3H unit 32/i);
+  assertNoDispatch(events);
+});

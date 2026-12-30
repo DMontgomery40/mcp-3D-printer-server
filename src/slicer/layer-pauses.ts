@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import type JSZip from "jszip";
+import { inspectSafe3mfFile } from "../safety/archive.js";
 
 let cachedJSZip: typeof JSZip | undefined;
 async function loadJSZip(): Promise<typeof JSZip> {
@@ -97,44 +98,108 @@ export async function readProjectCustomGcodes(threeMfPath: string, plate = 1): P
 }
 
 /** The plate's G-code text inside a sliced 3MF. */
-export async function readPlateGcode(threeMfPath: string, plate = 1): Promise<string | undefined> {
-  const JSZip = await loadJSZip();
-  const zip = await JSZip.loadAsync(await fs.promises.readFile(threeMfPath));
-  const exact = zip.file(`Metadata/plate_${plate}.gcode`);
-  const file = exact ?? zip.file(/^Metadata\/plate_\d+\.gcode$/)[0];
-  return file ? file.async("string") : undefined;
+export async function readPlateGcode(threeMfPath: string, plate = 1, allowSinglePlateFallback = false): Promise<string | undefined> {
+  const { archive } = await inspectSafe3mfFile(threeMfPath);
+  const exact = `Metadata/plate_${plate}.gcode`;
+  const plateNames = archive.names().filter(name => /^Metadata\/plate_\d+\.gcode$/.test(name));
+  // Never silently return Plate 1 when a different plate was requested, unless the caller
+  // explicitly sliced a single plate into a single-plate archive.
+  const target = archive.has(exact)
+    ? exact
+    : (plateNames.length === 1 && (plate === 1 || allowSinglePlateFallback) ? plateNames[0] : undefined);
+  const data = target ? await archive.read(target) : undefined;
+  return data ? data.toString("utf8") : undefined;
 }
 
-/** Each layer's top Z in order, from the slicer's "; Z_HEIGHT:" markers. */
+/** Each layer's top Z in order, from Studio, Orca or Prusa layer markers. */
 export function layerTops(gcode: string): number[] {
   const tops: number[] = [];
-  for (const match of gcode.matchAll(/^; Z_HEIGHT: ([0-9.]+)\s*$/gm)) tops.push(Number(match[1]));
+  for (const match of gcode.matchAll(/^;[ \t]*(?:Z_HEIGHT|Z):[ \t]*([0-9.]+)[ \t]*\r?$/gm)) tops.push(Number(match[1]));
   return tops;
 }
 
+function firstNonSpaceCode(text: string, start: number, end: number): number {
+  let i = start;
+  while (i < end && text.charCodeAt(i) <= 32) i++;
+  return i < end ? text.charCodeAt(i) : -1;
+}
+
+function normalizePauseCommand(command: string): string {
+  const semi = command.indexOf(";");
+  let s = semi >= 0 ? command.slice(0, semi) : command;
+  if (s.includes("(")) s = s.replace(/\([^)]*\)/g, " ");
+  s = s.trim().toUpperCase();
+  if (s.charCodeAt(0) === 78) s = s.replace(/^N\d+\s*/, "");
+  if (s.includes("*")) s = s.replace(/\*\d+\s*$/, "").trimEnd();
+  return s.replace(/\s+/g, " ");
+}
+
 /**
- * The 1-based layers whose block holds a pause: the slicer's "; PAUSE_PRINTING"
- * marker or the machine's pause G-code on its own line.
+ * A comment can survive a missing printer pause command. Require a real command.
  */
+export function isOperatorPause(command: string) {
+  const c = firstNonSpaceCode(command, 0, command.length);
+  // Empty, ';'-commented, or G-motion lines cannot be an operator pause.
+  if (c < 0 || c === 59 || c === 71 || c === 103) return false;
+  const code = normalizePauseCommand(command);
+  if (!code) return false;
+  // M0/M00 S... and P... are timed waits. The machine can start again
+  // without an operator, including while a pocket is still being filled.
+  if (/^M00?(?: |$)/.test(code)) return !/(?:^| )[PS]\s*[-+]?(?:\d|\.\d)/.test(code);
+  return /^(?:M400 U1|M601|M25|PAUSE)(?: |$)/.test(code);
+}
+
+function isLayerZMarker(gcode: string, start: number, end: number): boolean {
+  if (start >= end || gcode.charCodeAt(start) !== 59) return false;
+  let i = start + 1;
+  while (i < end && (gcode.charCodeAt(i) === 32 || gcode.charCodeAt(i) === 9)) i++;
+  if (i >= end || gcode.charCodeAt(i) !== 90) return false; // 'Z'
+  if (gcode.startsWith("Z:", i)) i += 2;
+  else if (gcode.startsWith("Z_HEIGHT:", i)) i += 9;
+  else return false;
+  while (i < end && (gcode.charCodeAt(i) === 32 || gcode.charCodeAt(i) === 9)) i++;
+  return i < end && gcode.charCodeAt(i) >= 48 && gcode.charCodeAt(i) <= 57;
+}
+
 export function pausedLayers(gcode: string, pauseGcode = "M400 U1"): number[] {
-  const lines = gcode.split(/\r?\n/);
   const paused = new Set<number>();
   let layer = 0;
-  const pauseLine = pauseGcode.trim();
-  for (const line of lines) {
-    if (line.startsWith("; Z_HEIGHT:")) { layer += 1; continue; }
-    if (layer === 0) continue;
-    const trimmed = line.trim();
-    if (trimmed === "; PAUSE_PRINTING" || (pauseLine && trimmed === pauseLine)) paused.add(layer);
+  const pauseLine = normalizePauseCommand(pauseGcode);
+  const hasCustomPause = /^[A-Z_]*PAUSE[A-Z_]*(?: |$)/.test(pauseLine);
+  const skipG = !hasCustomPause || pauseLine.charCodeAt(0) !== 71;
+  const len = gcode.length;
+  let pos = 0;
+  while (pos < len) {
+    let end = gcode.indexOf("\n", pos);
+    const next = end < 0 ? len : end + 1;
+    if (end < 0) end = len;
+    if (end > pos && gcode.charCodeAt(end - 1) === 13) end--;
+    if (gcode.charCodeAt(pos) === 59) {
+      if (isLayerZMarker(gcode, pos, end)) layer += 1;
+      pos = next;
+      continue;
+    }
+    if (layer > 0) {
+      const c = firstNonSpaceCode(gcode, pos, end);
+      if (c >= 0 && c !== 59 && !(skipG && (c === 71 || c === 103))) {
+        const trimmed = normalizePauseCommand(gcode.slice(pos, end));
+        if (isOperatorPause(trimmed) || (hasCustomPause && trimmed === pauseLine)) paused.add(layer);
+      }
+    }
+    pos = next;
   }
   return [...paused].sort((a, b) => a - b);
 }
 
 /** The machine_pause_gcode a sliced file was made with (its config block), else Bambu's M400 U1. */
 export function machinePauseGcode(gcode: string): string {
-  const match = /^; machine_pause_gcode = (.*)$/m.exec(gcode);
-  const value = match?.[1]?.split("\\n")[0]?.trim();
-  return value || "M400 U1";
+  const match = /^; (?:machine_pause_gcode|pause_print_gcode) = (.*)$/m.exec(gcode);
+  if (!match?.[1]) return "M400 U1";
+  const lines = match[1].split("\\n").map(s => s.trim()).filter(Boolean);
+  const operator = lines.find(l => isOperatorPause(l));
+  if (operator) return operator;
+  const cmd = lines.find(l => !l.startsWith(";"));
+  return cmd || "M400 U1";
 }
 
 /** Project custom G-codes plus a pause before each requested layer, at that layer's exact top. */
@@ -145,6 +210,10 @@ export function customGcodesWithPauses(tops: number[], layers: number[], project
     throw new Error(`This print has ${total} layers, so it cannot pause before layer ${beyond.join(", ")}.`);
   }
   const pauses: CustomGcodeItem[] = layers.map(layer => ({ type: "PausePrint", print_z: tops[layer - 1], color: "", extruder: 1, extra: "" }));
+  const conflict = (project?.gcodes ?? []).find(item => item.type !== "PausePrint" && pauses.some(p => Math.abs(p.print_z - item.print_z) < 1e-4));
+  if (conflict) {
+    throw new Error(`Layer at Z=${conflict.print_z} mm already has a ${conflict.type} custom G-code entry; Bambu Studio supports one custom G-code action per layer Z.`);
+  }
   const kept = (project?.gcodes ?? []).filter(item => !(item.type === "PausePrint" && pauses.some(p => Math.abs(p.print_z - item.print_z) < 1e-4)));
   return {
     mode: project?.mode || "SingleExtruder",

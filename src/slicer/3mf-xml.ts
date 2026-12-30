@@ -1,3 +1,4 @@
+import {reproducibleProject} from "../safety/archive.js";
 /** XML output boundary for 3MF metadata; no printer calls or geometry/G-code changes. */
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -50,7 +51,7 @@ export async function normalize3mfMetadata(filePath:string):Promise<void> {
   zip.file('Metadata/model_settings.config',repaired);
   const staged=filePath+'.'+randomUUID()+'.xml-tmp';
   try {
-    await fs.writeFile(staged,await zip.generateAsync({type:'nodebuffer',compression:'DEFLATE'}),{flag:'wx',mode:0o600});
+    await fs.writeFile(staged,await reproducibleProject(zip).generateAsync({type:'nodebuffer',compression:'DEFLATE'}),{flag:'wx',mode:0o600});
     await fs.rename(staged,filePath);
   } finally { await fs.rm(staged,{force:true}).catch(()=>{}); }
 }
@@ -108,9 +109,9 @@ export async function sanitizePartialStudio3mf(filePath: string, workDir: string
     if (/^Metadata\/(?:plate_\d+\.json|slice_info\.config)$/.test(name)) zip.remove(name);
   }
   // The reopened archive carries the current time in every entry, which would slice the same model again.
-  for (const entry of Object.values(zip.files)) entry.date = new Date(Date.UTC(1980, 0, 1));
+
   await fs.mkdir(workDir, { recursive: true });
   const outPath = path.join(workDir, `sanitized-${randomUUID()}-${path.basename(filePath)}`);
-  await fs.writeFile(outPath, await zip.generateAsync({ type: "nodebuffer", compression: "STORE" }), { flag: "wx", mode: 0o600 });
+  await fs.writeFile(outPath, await reproducibleProject(zip).generateAsync({ type: "nodebuffer", compression: "STORE" }), { flag: "wx", mode: 0o600 });
   return outPath;
 }

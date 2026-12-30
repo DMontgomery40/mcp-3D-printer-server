@@ -1,0 +1,4833 @@
+[
+  {
+    "grade": "Polymaker PolyLite ABS",
+    "polymer": "ABS",
+    "url": "https://cdn.shopify.com/s/files/1/0548/7299/7945/files/PolyLite_ABS_TDS_EN_V5.4.pdf",
+    "sha256": "377057c3ed9b26b088afb75f510a538fff2058032cffd35d33a35eb7bd5b79bf",
+    "conditioning": "Printed flat",
+    "method": "ISO 178",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        2097.3,
+        2157.1
+      ]
+    },
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527, GB/T 1040",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            2188.4,
+            2304.8
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            1988.2,
+            2173.6
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ISO 527, GB/T 1040",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            32.8,
+            34.0
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            29.4,
+            30.0
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178, GB/T 9341",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            55.9,
+            56.5
+          ]
+        }
+      },
+      "notched_impact_kj_m2": {
+        "method": "ISO 179, GB/T 1043 notched",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            17.1,
+            18.9
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "ISO 75, 0.45 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            100,
+            100
+          ],
+          "conditioning": "HDT specimen preparation not stated"
+        }
+      },
+      "hdt_1_8_mpa_c": {
+        "method": "ISO 75, 1.8 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            98,
+            98
+          ],
+          "conditioning": "HDT specimen preparation not stated"
+        }
+      }
+    }
+  },
+  {
+    "grade": "Prusament ASA",
+    "polymer": "ASA",
+    "url": "https://storage.googleapis.com/prusa3d-content-prod-14e8-wordpress-prusament-prod/2024/05/bc8551ef-tds_prusament-asa_2024_en.pdf",
+    "sha256": "a8e322580ae1683f398c8a0cfe7c9221747f1b6ec99d2a953e3e48161a959aab",
+    "conditioning": "Printed flat",
+    "method": "ISO 178",
+    "xy": {
+      "axis": "horizontal",
+      "range_mpa": [
+        1900,
+        2100
+      ]
+    },
+    "other_flexure": {
+      "axis": "Vertical xz (on edge)",
+      "range_mpa": [
+        1800,
+        2000
+      ]
+    },
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527-1",
+        "xy": {
+          "axis": "horizontal",
+          "range": [
+            1500,
+            1700
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178",
+        "xy": {
+          "axis": "horizontal",
+          "range": [
+            63,
+            65
+          ]
+        }
+      },
+      "impact_kj_m2": {
+        "method": "ISO 179-1 unnotched",
+        "xy": {
+          "axis": "horizontal",
+          "range": [
+            22,
+            28
+          ]
+        }
+      },
+      "notched_impact_kj_m2": {
+        "method": "ISO 179-1 notched",
+        "xy": {
+          "axis": "horizontal",
+          "range": [
+            11,
+            13
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "ISO 75, 0.45 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            93,
+            93
+          ],
+          "conditioning": "HDT listed under typical material properties. Specimen route not stated"
+        }
+      },
+      "hdt_1_8_mpa_c": {
+        "method": "ISO 75, 1.8 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            86,
+            86
+          ],
+          "conditioning": "HDT listed under typical material properties. Specimen route not stated"
+        }
+      },
+      "tensile_yield_mpa": {
+        "method": "ISO 527-1 yield",
+        "xy": {
+          "axis": "horizontal",
+          "range": [
+            41,
+            43
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "Polymaker Fiberon PA6-CF20",
+    "polymer": "PA6-CF",
+    "url": "https://fiberon.polymaker.com/wp-content/uploads/TDS_FIBERON-PA6-CF20_V1.1_EN.pdf",
+    "sha256": "f065e0e27b44344da381f7edde481da7dd126b1b9d3da4ed0b5054862256b8b4",
+    "conditioning": "Annealed at 100 °C for 16 h, dry",
+    "method": "ISO 178",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        6832.2,
+        7243
+      ]
+    },
+    "z": {
+      "axis": "Z",
+      "range_mpa": [
+        2801,
+        3149.6
+      ]
+    },
+    "moisture": "dry",
+    "treatment": "annealed",
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527, GB/T 1040",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            8425.1,
+            8847.9
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            3641.0,
+            3878.0
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ISO 527, GB/T 1040",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            106.9,
+            111.7
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            48.8,
+            59.2
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178, GB/T 9341",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            157.1,
+            164.9
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            53.6,
+            89.0
+          ]
+        }
+      },
+      "impact_kj_m2": {
+        "method": "ISO 179, GB/T 1043 unnotched",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            23.0,
+            25.0
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            4.8,
+            10.2
+          ]
+        }
+      },
+      "notched_impact_kj_m2": {
+        "method": "ISO 179, GB/T 1043 notched",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            10.7,
+            11.3
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "ISO 75, 0.45 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            215,
+            215
+          ],
+          "treatment": null,
+          "conditioning": "HDT specimen preparation not stated. Only the mechanical specimens are stated as annealed"
+        }
+      },
+      "hdt_1_8_mpa_c": {
+        "method": "ISO 75, 1.8 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            173,
+            173
+          ],
+          "treatment": null,
+          "conditioning": "HDT specimen preparation not stated. Only the mechanical specimens are stated as annealed"
+        }
+      }
+    }
+  },
+  {
+    "grade": "Polymaker Fiberon PA6-CF20",
+    "polymer": "PA6-CF",
+    "url": "https://fiberon.polymaker.com/wp-content/uploads/TDS_FIBERON-PA6-CF20_V1.1_EN.pdf",
+    "sha256": "f065e0e27b44344da381f7edde481da7dd126b1b9d3da4ed0b5054862256b8b4",
+    "conditioning": "Annealed at 100 °C for 16 h then water at 60 °C for 48 h",
+    "method": "ISO 178",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        2101,
+        2471.4
+      ]
+    },
+    "z": {
+      "axis": "Z",
+      "range_mpa": [
+        777,
+        825.2
+      ]
+    },
+    "moisture": "wet",
+    "treatment": "annealed",
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527, GB/T 1040",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            2425.5,
+            2590.7
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            928.2,
+            1184.0
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ISO 527, GB/T 1040",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            53.6,
+            55.8
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            24.3,
+            26.7
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178, GB/T 9341",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            60.0,
+            69.8
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            28.2,
+            30.2
+          ]
+        }
+      },
+      "impact_kj_m2": {
+        "method": "ISO 179, GB/T 1043 unnotched",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            71.0,
+            75.0
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            22.0,
+            28.4
+          ]
+        }
+      },
+      "notched_impact_kj_m2": {
+        "method": "ISO 179, GB/T 1043 notched",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            34.4,
+            36.8
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "Prusament PC Blend",
+    "polymer": "PC",
+    "url": "https://prusament.com/wp-content/uploads/2022/10/PCBlend_Prusament_TDS_2022_16_EN.pdf",
+    "sha256": "25f7aa7b99cc24e5b7d75fbbfd5fa949a3e5689b7201c6b34a9cb588d7c040c7",
+    "conditioning": "Printed flat",
+    "method": "ISO 178",
+    "xy": {
+      "axis": "horizontal",
+      "range_mpa": [
+        2000,
+        2200
+      ]
+    },
+    "other_flexure": {
+      "axis": "Vertical xz (on edge)",
+      "range_mpa": [
+        2100,
+        2300
+      ]
+    },
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527-1",
+        "xy": {
+          "axis": "horizontal",
+          "range": [
+            1800,
+            2000
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178",
+        "xy": {
+          "axis": "horizontal",
+          "range": [
+            87,
+            89
+          ]
+        }
+      },
+      "notched_impact_kj_m2": {
+        "method": "ISO 179-1 notched",
+        "xy": {
+          "axis": "horizontal",
+          "range": [
+            11,
+            13
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "ISO 75, 0.45 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            113,
+            113
+          ],
+          "conditioning": "HDT listed under typical material properties. Specimen route not stated"
+        }
+      },
+      "hdt_1_8_mpa_c": {
+        "method": "ISO 75, 1.8 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            93,
+            93
+          ],
+          "conditioning": "HDT listed under typical material properties. Specimen route not stated"
+        }
+      },
+      "tensile_yield_mpa": {
+        "method": "ISO 527-1 yield",
+        "xy": {
+          "axis": "horizontal",
+          "range": [
+            62,
+            64
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "Braskem FL300PE",
+    "polymer": "PE",
+    "url": "https://www.braskem.com.br/portal/usa/arquivos/3DPrinting/Product-Data-Sheet-FL300PE.pdf",
+    "sha256": "ab3c807e5dd2ad621b42205cbf2207658fac0fb8f4d1f5981173ea9741fafff5",
+    "conditioning": "XY, 210 °C print",
+    "method": "ASTM D790 chord",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        731.5,
+        731.5
+      ]
+    },
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ASTM D638",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            752,
+            752
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ASTM D638 ultimate",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            18.5,
+            18.5
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "ASTM D648, 0.455 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            66,
+            66
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "Prusament PETG",
+    "polymer": "PETG",
+    "url": "https://www.prusa3d.com/file/3464616/prusament-petg-technical-data-sheet.pdf",
+    "sha256": "040164092e1986ed6a7daea37367ddcdfedc55105f9b7a01a23a4dc7682f34e9",
+    "conditioning": "Printed flat",
+    "method": "ISO 178",
+    "xy": {
+      "axis": "horizontal",
+      "range_mpa": [
+        1600,
+        1800
+      ]
+    },
+    "other_flexure": {
+      "axis": "Vertical xz (on edge)",
+      "range_mpa": [
+        1500,
+        1700
+      ]
+    },
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527-1",
+        "xy": {
+          "axis": "horizontal",
+          "range": [
+            1400,
+            1600
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178",
+        "xy": {
+          "axis": "horizontal",
+          "range": [
+            64,
+            68
+          ]
+        }
+      },
+      "notched_impact_kj_m2": {
+        "method": "ISO 179-1 notched",
+        "xy": {
+          "axis": "horizontal",
+          "range": [
+            5,
+            7
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "ISO 75, 0.45 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            68,
+            68
+          ],
+          "conditioning": "HDT listed under typical material properties. Specimen route not stated"
+        }
+      },
+      "hdt_1_8_mpa_c": {
+        "method": "ISO 75, 1.8 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            68,
+            68
+          ],
+          "conditioning": "HDT listed under typical material properties. Specimen route not stated"
+        }
+      },
+      "tensile_yield_mpa": {
+        "method": "ISO 527-1 yield",
+        "xy": {
+          "axis": "horizontal",
+          "range": [
+            45,
+            49
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "Polymaker PolyLite PLA",
+    "polymer": "PLA",
+    "url": "https://cdn.shopify.com/s/files/1/0548/7299/7945/files/PolyLite_PLA_TDS_EN_V5.4.pdf",
+    "sha256": "35e6989419080102795d87a6c5c52fd2fc2ad68fd398161d7b255e1965c26387",
+    "conditioning": "Printed flat",
+    "method": "ISO 178",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        3175.6,
+        3286.2
+      ]
+    },
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527, GB/T 1040",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            3362.1,
+            3491.7
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            2981.5,
+            3148.3
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ISO 527, GB/T 1040",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            52.0,
+            52.6
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            40.0,
+            41.0
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178, GB/T 9341",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            85.7,
+            88.1
+          ]
+        }
+      },
+      "notched_impact_kj_m2": {
+        "method": "ISO 179, GB/T 1043 notched",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            3.1,
+            3.5
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "ISO 75, 0.45 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            60,
+            60
+          ],
+          "conditioning": "HDT specimen preparation not stated"
+        }
+      },
+      "hdt_1_8_mpa_c": {
+        "method": "ISO 75, 1.8 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            58,
+            58
+          ],
+          "conditioning": "HDT specimen preparation not stated"
+        }
+      }
+    }
+  },
+  {
+    "grade": "eSUN PLA-Silk",
+    "polymer": "PLA",
+    "url": "https://www.esun3d.com/media/esun/catalog/certification/product/PLA-Silk/PLA-Silk_TDS_2025.06.19.pdf",
+    "sha256": "bf6f16467b0580027121615fa1fda8de06a9f678d90e7b419768f33d002365da",
+    "conditioning": "Silk finish",
+    "method": "GB/T 9341",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        1917.35,
+        1917.35
+      ]
+    },
+    "z": {
+      "axis": "Z",
+      "range_mpa": [
+        1858.86,
+        1858.86
+      ]
+    },
+    "properties": {
+      "tensile_strength_mpa": {
+        "method": "GB/T 1040",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            32.53,
+            32.53
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            17.36,
+            17.36
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "GB/T 9341",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            44.4,
+            44.4
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            23.1,
+            23.1
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "GB/T 1634, 0.45 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            50,
+            50
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "3DXTech FIBREX GF-PP",
+    "polymer": "PP-GF",
+    "url": "https://cdn.shopify.com/s/files/1/0625/4185/6821/files/FIBREX_GF_PP_TDS_v1.pdf?v=1723942768",
+    "sha256": "3777abf8d41158ed39d815cf5775dc2a952569a81122672b796ae1c033552af4",
+    "conditioning": "XY flat, glass filled",
+    "method": "ISO 178",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        5320,
+        5320
+      ]
+    },
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            6750,
+            6750
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            85,
+            85
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "ISO 75, 0.45 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            139,
+            139
+          ]
+        }
+      },
+      "tensile_break_mpa": {
+        "method": "ISO 527 at break",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            65,
+            65
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "Flashforge PPA-CF (LUVOCOM PPA-CF base)",
+    "polymer": "PPA-CF",
+    "url": "https://after-support.flashforge.jp/uploads/datasheet/tds/PPA_CF_TDS_EN.pdf",
+    "sha256": "403113302f1a5401ba2e680e2131069c971610eb3d3170718a536029eb8a6813",
+    "conditioning": "Printed, verify conditioning",
+    "method": "ISO 178",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        6500,
+        7000
+      ]
+    },
+    "z": {
+      "axis": "Z",
+      "range_mpa": [
+        2520,
+        2620
+      ]
+    },
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            7100,
+            8000
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ISO 527",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            108,
+            112
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            210,
+            221
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            70,
+            75
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "ISO 75, 0.455 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            220,
+            220
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "Raise3D Hyper Core PPA GF25",
+    "polymer": "PPA-GF",
+    "url": "https://www.crea3d.com/en/?controller=attachment&id_attachment=995",
+    "sha256": "62f798e435f0fd21f9955297899edd664e906270f58a4958f7d1c7ef3e9977a3",
+    "conditioning": "Conditioned after 100 °C for 8 h",
+    "method": "ISO 178",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        5862,
+        6054
+      ]
+    },
+    "treatment": "annealed",
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            5428,
+            6032
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ISO 527",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            103,
+            107
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            163,
+            173
+          ]
+        }
+      },
+      "notched_impact_kj_m2": {
+        "method": "ISO 179, notch inferred from Fig. 3 only",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            6.79,
+            8.39
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "ISO 75, 0.45 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            196,
+            196
+          ]
+        }
+      },
+      "hdt_1_8_mpa_c": {
+        "method": "ISO 75, 1.8 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            118,
+            118
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "Raise3D Hyper Core PPA GF25",
+    "polymer": "PPA-GF",
+    "url": "https://www.crea3d.com/en/?controller=attachment&id_attachment=995",
+    "sha256": "62f798e435f0fd21f9955297899edd664e906270f58a4958f7d1c7ef3e9977a3",
+    "conditioning": "Conditioned before annealing",
+    "method": "ISO 178",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        5280,
+        5526
+      ]
+    },
+    "treatment": "as_printed",
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            5174,
+            5628
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            4071,
+            4231
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ISO 527",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            95,
+            99
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            62,
+            68
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            159,
+            165
+          ]
+        }
+      },
+      "notched_impact_kj_m2": {
+        "method": "ISO 179, notch inferred from Fig. 3 only",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            11.69,
+            13.41
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "3DXTech THERMAX PPS",
+    "polymer": "PPS",
+    "url": "https://cdn.shopify.com/s/files/1/0625/4185/6821/files/THERMAX_PPS_TDS_v3.pdf?v=1723942766",
+    "sha256": "becbd47e43bc1eeee0ad62ffd51f579b771a91f4eabf4ac0d3fc1386f12e3491",
+    "conditioning": "Printed flat",
+    "method": "ISO 178",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        2540,
+        2540
+      ]
+    },
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            2650,
+            2650
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            52,
+            52
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "ISO 75, 0.45 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            90,
+            90
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "Polymaker Fiberon PPS-CF10",
+    "polymer": "PPS-CF",
+    "url": "https://fiberon.polymaker.com/wp-content/uploads/TDS_FIBERON-PPS-CF10_V1.1_EN-1.pdf",
+    "sha256": "7c93949f3453a54d301969640699a51aef6ca945ee9930f4d6148a54b92eb9b3",
+    "conditioning": "Annealed at 125 °C for 16 h",
+    "method": "ISO 178",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        4510,
+        4783.8
+      ]
+    },
+    "z": {
+      "axis": "Z",
+      "range_mpa": [
+        2464,
+        2774.6
+      ]
+    },
+    "treatment": "annealed",
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527, GB/T 1040",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            5297.7,
+            5595.7
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            2637.4,
+            2942.6
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ISO 527, GB/T 1040",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            58.1,
+            60.7
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            26.9,
+            37.1
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178, GB/T 9341",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            92.4,
+            96.2
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            24.8,
+            35.2
+          ]
+        }
+      },
+      "impact_kj_m2": {
+        "method": "ISO 179, GB/T 1043 unnotched",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            10.7,
+            12.1
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            2.8,
+            5.4
+          ]
+        }
+      },
+      "notched_impact_kj_m2": {
+        "method": "ISO 179, GB/T 1043 notched",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            5.1,
+            5.5
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "ISO 75, 0.45 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            252.5,
+            252.5
+          ],
+          "treatment": null,
+          "conditioning": "HDT specimen preparation not stated. Only the mechanical specimens are stated as annealed"
+        }
+      },
+      "hdt_1_8_mpa_c": {
+        "method": "ISO 75, 1.8 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            133.0,
+            133.0
+          ],
+          "treatment": null,
+          "conditioning": "HDT specimen preparation not stated. Only the mechanical specimens are stated as annealed"
+        }
+      }
+    }
+  },
+  {
+    "grade": "Essentium PCTG",
+    "polymer": "PCTG",
+    "url": "https://www.additive-x.com/shop/media/mageplaza/product_attachments/attachment_file/t/d/tds-essentium-pctg_v1.0-minus-3d_1.pdf",
+    "sha256": "2ce6fb44a9d9790da66d1252df1558491de0698890e32a492fd120c200477784",
+    "conditioning": "Printed, mean ± 1 reported SD, raster matters",
+    "method": "ISO 178",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        1770,
+        1790
+      ]
+    },
+    "z": {
+      "axis": "ZX",
+      "range_mpa": [
+        1700,
+        1740
+      ]
+    },
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527-2",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            1780,
+            1840
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            1770,
+            1950
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ISO 527-2 ultimate",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            43.8,
+            44.2
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            43.4,
+            46.6
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            71.8,
+            73.6
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            70.4,
+            72.6
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "Ultrafuse Z PCTG",
+    "polymer": "PCTG-ESD",
+    "url": "https://3degin.com/images/pdf/pctg.pdf",
+    "sha256": "8ee82c1ef4ee145dd6d8abf9641753ee1a6a4587574b8748505f5a81da6cdff0",
+    "conditioning": "ESD grade only, conditioned",
+    "method": "ISO 178",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        1613,
+        1613
+      ]
+    },
+    "z": {
+      "axis": "ZX",
+      "range_mpa": [
+        1492,
+        1492
+      ]
+    },
+    "other_flexure": {
+      "axis": "XZ",
+      "range_mpa": [
+        1781,
+        1781
+      ]
+    },
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            1763,
+            1763
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            1607,
+            1607
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ISO 527",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            37.1,
+            37.1
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            13.6,
+            13.6
+          ]
+        }
+      },
+      "notched_impact_kj_m2": {
+        "method": "ISO 179-2 notched",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            2.1,
+            2.1
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            0.9,
+            0.9
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "ISO 75-2, 0.45 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            73,
+            73
+          ],
+          "conditioning": "HDT specimen preparation not stated"
+        }
+      },
+      "hdt_1_8_mpa_c": {
+        "method": "ISO 75-2, 1.8 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            69,
+            69
+          ],
+          "conditioning": "HDT specimen preparation not stated"
+        }
+      },
+      "flexural_at_5pct_mpa": {
+        "method": "ISO 178, 5% strain without break",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            55.5,
+            55.5
+          ]
+        }
+      },
+      "flexural_break_mpa": {
+        "method": "ISO 178 at break",
+        "z": {
+          "axis": "ZX",
+          "range": [
+            20.2,
+            20.2
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "Ultrafuse PP",
+    "polymer": "PP",
+    "url": "https://www.mholland.com/media/Ultrafuse_PP_TDS.pdf",
+    "sha256": "8041cd63d449297a440bd08b0b2fb8e4558a86dcc49e3fb66b09ed223f08ee3a",
+    "conditioning": "V3.2 printed XY. Editions disagree. The published XY bending modulus is over three times the tensile modulus. Verify by coupon for close decisions.",
+    "method": "ISO 178",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        1512,
+        1512
+      ]
+    },
+    "other_flexure": {
+      "axis": "XZ",
+      "range_mpa": [
+        2466,
+        2466
+      ]
+    },
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            470,
+            470
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            554,
+            554
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ISO 527",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            11.9,
+            11.9
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            8.9,
+            8.9
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            19.6,
+            19.6
+          ]
+        }
+      },
+      "impact_kj_m2": {
+        "method": "ISO 179-2 unnotched",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            61.0,
+            61.0
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "Ultimaker Nylon",
+    "polymer": "PA",
+    "url": "https://www.additive-x.com/shop/media/mageplaza/product_attachments/attachment_file/u/l/ultimaker-nylon-tds-v5.00.pdf",
+    "sha256": "0826cff4c915af3043c2d3dcf69e8dc82a319cd8737645aa7887a8e35c810bb5",
+    "conditioning": "Printed, 100% infill",
+    "method": "ISO 178",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        1782,
+        1962
+      ]
+    },
+    "z": {
+      "axis": "Z",
+      "range_mpa": [
+        1002,
+        1118
+      ]
+    },
+    "other_flexure": {
+      "axis": "YZ",
+      "range_mpa": [
+        996,
+        1108
+      ]
+    },
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ASTM D3039",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            2276,
+            2386
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            2236,
+            2364
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            79.8,
+            86.0
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            33.6,
+            39.6
+          ]
+        }
+      },
+      "notched_impact_kj_m2": {
+        "method": "ISO 179-1/1eB notched",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            12.5,
+            14.9
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "ISO 75-2/B, 0.455 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            83.6,
+            94.8
+          ]
+        }
+      },
+      "tensile_yield_mpa": {
+        "method": "ASTM D3039, yield, 5 mm/min",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            62.0,
+            64.2
+          ]
+        }
+      },
+      "tensile_break_mpa": {
+        "method": "ASTM D3039, break, 5 mm/min",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            38.2,
+            42.6
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            20.7,
+            25.3
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "Polymaker Fiberon PA612-CF15",
+    "polymer": "PA612-CF",
+    "url": "https://fiberon.polymaker.com/wp-content/uploads/TDS_FIBERON-PA612-CF15_V1.0_EN.pdf",
+    "sha256": "c5493c6d2eacfafaf63b5438915a3135863a2dd4e8282254a8742628df9cc539",
+    "conditioning": "Annealed at 100 °C for 16 h, 300 °C nozzle, 100% infill",
+    "method": "ISO 178",
+    "moisture": "dry",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        4520.8,
+        4646.2
+      ]
+    },
+    "treatment": "annealed",
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527, GB/T 1040",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            4944.5,
+            5328.9
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            2708.0,
+            2864.8
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ISO 527, GB/T 1040",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            89.9,
+            93.9
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            44.4,
+            52.2
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178, GB/T 9341",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            135.8,
+            140.2
+          ]
+        }
+      },
+      "impact_kj_m2": {
+        "method": "ISO 179, GB/T 1043 unnotched",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            28.3,
+            31.5
+          ]
+        }
+      },
+      "notched_impact_kj_m2": {
+        "method": "ISO 179, GB/T 1043 notched",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            7.3,
+            8.9
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "ISO 75, 0.45 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            175,
+            175
+          ],
+          "treatment": null,
+          "conditioning": "HDT specimen preparation not stated. Only the mechanical specimens are stated as annealed"
+        }
+      },
+      "hdt_1_8_mpa_c": {
+        "method": "ISO 75, 1.8 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            114,
+            114
+          ],
+          "treatment": null,
+          "conditioning": "HDT specimen preparation not stated. Only the mechanical specimens are stated as annealed"
+        }
+      }
+    }
+  },
+  {
+    "grade": "Polymaker Fiberon PA612-CF15",
+    "polymer": "PA612-CF",
+    "url": "https://fiberon.polymaker.com/wp-content/uploads/TDS_FIBERON-PA612-CF15_V1.0_EN.pdf",
+    "sha256": "c5493c6d2eacfafaf63b5438915a3135863a2dd4e8282254a8742628df9cc539",
+    "conditioning": "Annealed at 100 °C for 16 h, 300 °C nozzle, 100% infill, then immersed in water at 60 °C for 48 h",
+    "method": "ISO 178",
+    "moisture": "wet",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        3832.0,
+        3944.6
+      ]
+    },
+    "treatment": "annealed",
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527, GB/T 1040",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            3854.3,
+            4127.3
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            2236.6,
+            2537.0
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ISO 527, GB/T 1040",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            80.9,
+            85.3
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            32.6,
+            38.6
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178, GB/T 9341",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            116.5,
+            119.7
+          ]
+        }
+      },
+      "notched_impact_kj_m2": {
+        "method": "ISO 179, GB/T 1043 notched",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            7.2,
+            8.2
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "Polymaker Fiberon PA12-CF10",
+    "polymer": "PA12-CF",
+    "url": "https://fiberon.polymaker.com/wp-content/uploads/TDS_FIBERON-PA12-CF10_V1.1_EN.pdf",
+    "sha256": "6f17386258f10da06bfaa52a4e07aa471bdffe7f115a76c919e65dd026ee0d6e",
+    "conditioning": "Annealed at 100 °C for 16 h, 300 °C nozzle, 100% infill",
+    "method": "ISO 178",
+    "moisture": "dry",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        2741.7,
+        3031.3
+      ]
+    },
+    "z": {
+      "axis": "Z",
+      "range_mpa": [
+        1356.3,
+        1549.3
+      ]
+    },
+    "treatment": "annealed",
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527, GB/T 1040",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            3176.3,
+            3446.1
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            1660.9,
+            1952.3
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ISO 527, GB/T 1040",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            76.3,
+            78.5
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            51.4,
+            53.0
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178, GB/T 9341",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            111.4,
+            113.4
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            67.6,
+            72.0
+          ]
+        }
+      },
+      "impact_kj_m2": {
+        "method": "ISO 179, GB/T 1043 unnotched",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            32.3,
+            35.1
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            23.9,
+            31.3
+          ]
+        }
+      },
+      "notched_impact_kj_m2": {
+        "method": "ISO 179, GB/T 1043 notched",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            9.2,
+            10.6
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "ISO 75, 0.45 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            131,
+            131
+          ],
+          "treatment": null,
+          "conditioning": "HDT specimen preparation not stated. Only the mechanical specimens are stated as annealed"
+        }
+      },
+      "hdt_1_8_mpa_c": {
+        "method": "ISO 75, 1.8 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            105,
+            105
+          ],
+          "treatment": null,
+          "conditioning": "HDT specimen preparation not stated. Only the mechanical specimens are stated as annealed"
+        }
+      }
+    }
+  },
+  {
+    "grade": "Polymaker Fiberon PA12-CF10",
+    "polymer": "PA12-CF",
+    "url": "https://fiberon.polymaker.com/wp-content/uploads/TDS_FIBERON-PA12-CF10_V1.1_EN.pdf",
+    "sha256": "6f17386258f10da06bfaa52a4e07aa471bdffe7f115a76c919e65dd026ee0d6e",
+    "conditioning": "Annealed at 100 °C for 16 h, 300 °C nozzle, 100% infill, then immersed in water at 60 °C for 48 h",
+    "method": "ISO 178",
+    "moisture": "wet",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        2595.5,
+        2709.9
+      ]
+    },
+    "z": {
+      "axis": "Z",
+      "range_mpa": [
+        1069.0,
+        1222.8
+      ]
+    },
+    "treatment": "annealed",
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527, GB/T 1040",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            3007.5,
+            3255.9
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            1550.3,
+            1693.7
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ISO 527, GB/T 1040",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            71.0,
+            72.4
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            40.3,
+            43.9
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178, GB/T 9341",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            90.3,
+            93.3
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            50.7,
+            53.7
+          ]
+        }
+      },
+      "impact_kj_m2": {
+        "method": "ISO 179, GB/T 1043 unnotched",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            36.8,
+            45.6
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            15.9,
+            25.3
+          ]
+        }
+      },
+      "notched_impact_kj_m2": {
+        "method": "ISO 179, GB/T 1043 notched",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            9.4,
+            11.0
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "3DXTech CarbonX PA12+CF",
+    "polymer": "PA12-CF",
+    "url": "https://cdn.shopify.com/s/files/1/0625/4185/6821/files/CarbonXCF_PA12_v1_TDS_1.pdf?v=1728334784",
+    "sha256": "4dcfe502bf8f32e1dc2c62c532e9064f00e4d3e3e580659074d42f588abc8994",
+    "conditioning": "Open-source FDM/FFF, 0.4 mm nozzle, 0.25 mm layer, XY Flat, moisture state unspecified",
+    "method": "ISO 178",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        7900,
+        7900
+      ]
+    },
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            8000,
+            8000
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            90,
+            90
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "ISO 75, 0.45 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            150,
+            150
+          ]
+        }
+      },
+      "tensile_break_mpa": {
+        "method": "ISO 527 at break",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            72,
+            72
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "Polymaker Fiberon PA6-GF25",
+    "polymer": "PA6-GF",
+    "url": "https://fiberon.polymaker.com/wp-content/uploads/TDS_FIBERON-PA6-GF25_V1.1_EN.pdf",
+    "sha256": "90be757860575b59d2c3e70437407b94bf4206445e1302d622530b7e1544ce2a",
+    "conditioning": "Annealed at 100 °C for 16 h, 300 °C nozzle, 100% infill",
+    "method": "ISO 178",
+    "moisture": "dry",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        4193.6,
+        4434.8
+      ]
+    },
+    "z": {
+      "axis": "Z",
+      "range_mpa": [
+        2567.4,
+        3131.6
+      ]
+    },
+    "treatment": "annealed",
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527, GB/T 1040",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            5145.9,
+            5567.9
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            3233.8,
+            3518.0
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ISO 527, GB/T 1040",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            78.3,
+            81.9
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            59.6,
+            61.8
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178, GB/T 9341",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            129.1,
+            138.5
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            96.7,
+            103.1
+          ]
+        }
+      },
+      "impact_kj_m2": {
+        "method": "ISO 179, GB/T 1043 unnotched",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            26.9,
+            27.9
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            12.2,
+            20.2
+          ]
+        }
+      },
+      "notched_impact_kj_m2": {
+        "method": "ISO 179, GB/T 1043 notched",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            9.3,
+            10.7
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "ISO 75, 0.45 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            191,
+            191
+          ],
+          "treatment": null,
+          "conditioning": "HDT specimen preparation not stated. Only the mechanical specimens are stated as annealed"
+        }
+      },
+      "hdt_1_8_mpa_c": {
+        "method": "ISO 75, 1.8 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            157,
+            157
+          ],
+          "treatment": null,
+          "conditioning": "HDT specimen preparation not stated. Only the mechanical specimens are stated as annealed"
+        }
+      }
+    }
+  },
+  {
+    "grade": "Polymaker Fiberon PA6-GF25",
+    "polymer": "PA6-GF",
+    "url": "https://fiberon.polymaker.com/wp-content/uploads/TDS_FIBERON-PA6-GF25_V1.1_EN.pdf",
+    "sha256": "90be757860575b59d2c3e70437407b94bf4206445e1302d622530b7e1544ce2a",
+    "conditioning": "Annealed at 100 °C for 16 h, 300 °C nozzle, 100% infill, then immersed in water at 60 °C for 48 h",
+    "method": "ISO 178",
+    "moisture": "wet",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        1409.6,
+        1486.6
+      ]
+    },
+    "z": {
+      "axis": "Z",
+      "range_mpa": [
+        813.7,
+        858.9
+      ]
+    },
+    "treatment": "annealed",
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527, GB/T 1040",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            1709.7,
+            1877.5
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            1047.0,
+            1282.4
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ISO 527, GB/T 1040",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            38.1,
+            42.3
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            24.8,
+            27.8
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178, GB/T 9341",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            46.6,
+            49.0
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            33.0,
+            34.6
+          ]
+        }
+      },
+      "impact_kj_m2": {
+        "method": "ISO 179, GB/T 1043 unnotched",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            79.2,
+            85.0
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            15.1,
+            19.9
+          ]
+        }
+      },
+      "notched_impact_kj_m2": {
+        "method": "ISO 179, GB/T 1043 notched",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            27.0,
+            29.0
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "Polymaker Fiberon PET-CF17",
+    "polymer": "PET-CF",
+    "url": "https://fiberon.polymaker.com/wp-content/uploads/TDS_FIBERON-PET-CF17_V1.0_EN.pdf",
+    "sha256": "e428695f47a99ae1d980bea0e21df700dcec366f8e755c756da94e96335402a0",
+    "conditioning": "Annealed 120 C for 10 h, 300 C nozzle, 100% infill",
+    "method": "ISO 178",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        4608.1,
+        4880.7
+      ]
+    },
+    "z": {
+      "axis": "Z",
+      "range_mpa": [
+        2345.6,
+        3190.8
+      ]
+    },
+    "treatment": "annealed",
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527, GB/T 1040",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            5257.3,
+            5704.7
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            3298.4,
+            3819.2
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ISO 527, GB/T 1040",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            64.9,
+            66.9
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            26.6,
+            29.2
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178, GB/T 9341",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            107.3,
+            111.3
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            34.6,
+            52.2
+          ]
+        }
+      },
+      "impact_kj_m2": {
+        "method": "ISO 179, GB/T 1043 unnotched",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            22.3,
+            27.9
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            2.4,
+            3.8
+          ]
+        }
+      },
+      "notched_impact_kj_m2": {
+        "method": "ISO 179, GB/T 1043 notched",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            4.9,
+            5.3
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "ISO 75, 0.45 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            147.5,
+            147.5
+          ],
+          "treatment": null,
+          "conditioning": "HDT specimen preparation not stated. Only the mechanical specimens are stated as annealed"
+        }
+      },
+      "hdt_1_8_mpa_c": {
+        "method": "ISO 75, 1.8 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            105,
+            105
+          ],
+          "treatment": null,
+          "conditioning": "HDT specimen preparation not stated. Only the mechanical specimens are stated as annealed"
+        }
+      }
+    }
+  },
+  {
+    "grade": "Prusament PC Blend Carbon Fiber",
+    "polymer": "PC-CF",
+    "url": "https://prusament.com/wp-content/uploads/2023/04/TDS_Prusament-PCCF_2023_EN.pdf",
+    "sha256": "42ba49a5a573cc2aa32d79ed64a8abd28ce6706cef4c3ecf28f32544e8ec8221",
+    "conditioning": "Prusa i3 MK3S, 0.20 mm FAST, 200 mm/s, cooling off, as-printed",
+    "method": "ISO 178",
+    "xy": {
+      "axis": "Horizontal",
+      "range_mpa": [
+        3300,
+        3700
+      ]
+    },
+    "other_flexure": {
+      "axis": "Vertical xz (on edge)",
+      "range_mpa": [
+        3900,
+        4500
+      ]
+    },
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527-1",
+        "xy": {
+          "axis": "horizontal",
+          "range": [
+            2500,
+            2700
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178",
+        "xy": {
+          "axis": "horizontal",
+          "range": [
+            91,
+            97
+          ]
+        }
+      },
+      "impact_kj_m2": {
+        "method": "ISO 179-1 unnotched",
+        "xy": {
+          "axis": "horizontal",
+          "range": [
+            27,
+            37
+          ]
+        }
+      },
+      "notched_impact_kj_m2": {
+        "method": "ISO 179-1 notched",
+        "xy": {
+          "axis": "horizontal",
+          "range": [
+            11,
+            13
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "ISO 75, 0.45 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            114,
+            114
+          ],
+          "conditioning": "HDT listed under typical material properties. Specimen route not stated"
+        }
+      },
+      "hdt_1_8_mpa_c": {
+        "method": "ISO 75, 1.8 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            106,
+            106
+          ],
+          "conditioning": "HDT listed under typical material properties. Specimen route not stated"
+        }
+      },
+      "tensile_yield_mpa": {
+        "method": "ISO 527-1 yield",
+        "xy": {
+          "axis": "horizontal",
+          "range": [
+            61,
+            67
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "3DXTech CarbonX CF-ABS",
+    "polymer": "ABS-CF",
+    "url": "https://cdn.shopify.com/s/files/1/0625/4185/6821/files/CarbonX_CF_ABS_TDS_v3.pdf?v=1723942765",
+    "sha256": "1be4565728cfd6a8b19b57f4c19e764a03575e623f5262e45460f6094e590064",
+    "conditioning": "Open-source FDM/FFF, 0.4 mm nozzle, 0.25 mm layer, 100% +/-45 deg, 230 C nozzle, 110 C bed",
+    "method": "ISO 178",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        5260,
+        5260
+      ]
+    },
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            5210,
+            5210
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            76,
+            76
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "ISO 75, 0.45 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            76,
+            76
+          ],
+          "conditioning": "Sheet reports 76 °C. Confirm the edition before thermal decisions."
+        }
+      },
+      "tensile_break_mpa": {
+        "method": "ISO 527 at break",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            46,
+            46
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "Polymaker PolySmooth",
+    "polymer": "PVB",
+    "url": "https://cdn.shopify.com/s/files/1/0548/7299/7945/files/PolySmooth_TDS_EN_V5.4.pdf?v=1731961910",
+    "sha256": "126df8abf06b12f4ba02ead2d247760a3087ebb5e6076a7187eab9acd1efb345",
+    "conditioning": "220 C nozzle, dry as-printed (store in PolyBox, dry 50 C/12 h)",
+    "method": "ISO 178",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        2141,
+        2255
+      ]
+    },
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527, GB/T 1040",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            2156,
+            2242
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            1941,
+            2079
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ISO 527, GB/T 1040",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            51.1,
+            52.5
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            38.1,
+            39.7
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178, GB/T 9341",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            75.1,
+            76.7
+          ]
+        }
+      },
+      "notched_impact_kj_m2": {
+        "method": "ISO 179, GB/T 1043 notched",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            2.3,
+            3.9
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "ISO 75, 0.45 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            68,
+            68
+          ],
+          "conditioning": "HDT specimen preparation not stated"
+        }
+      },
+      "hdt_1_8_mpa_c": {
+        "method": "ISO 75, 1.8 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            66,
+            66
+          ],
+          "conditioning": "HDT specimen preparation not stated"
+        }
+      }
+    }
+  },
+  {
+    "grade": "Prusament PVB",
+    "polymer": "PVB",
+    "url": "https://prusament.com/wp-content/uploads/2022/10/PVB_Prusament_TDS_2021_10_DE.pdf",
+    "sha256": "9fb3308a1b4820930fa9c7a637a5b5542f7d7012bf637ec8e22eae2757c6887b",
+    "conditioning": "Dried 60 C/8 h, 200 mm/s, print cooling off",
+    "method": "ISO 178",
+    "xy": {
+      "axis": "Horizontal",
+      "range_mpa": [
+        2100,
+        2300
+      ]
+    },
+    "other_flexure": {
+      "axis": "Vertical xz (on edge)",
+      "range_mpa": [
+        2200,
+        2400
+      ]
+    },
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527-1",
+        "xy": {
+          "axis": "horizontal",
+          "range": [
+            1600,
+            1800
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178",
+        "xy": {
+          "axis": "horizontal",
+          "range": [
+            71,
+            73
+          ]
+        }
+      },
+      "impact_kj_m2": {
+        "method": "ISO 179-1 unnotched",
+        "xy": {
+          "axis": "horizontal",
+          "range": [
+            48,
+            62
+          ]
+        }
+      },
+      "notched_impact_kj_m2": {
+        "method": "ISO 179-1 notched",
+        "xy": {
+          "axis": "horizontal",
+          "range": [
+            6,
+            8
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "ISO 75, 0.45 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            63,
+            63
+          ],
+          "conditioning": "HDT listed under typical material properties. Specimen route not stated"
+        }
+      },
+      "hdt_1_8_mpa_c": {
+        "method": "ISO 75, 1.8 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            58,
+            58
+          ],
+          "conditioning": "HDT listed under typical material properties. Specimen route not stated"
+        }
+      },
+      "tensile_yield_mpa": {
+        "method": "ISO 527-1 yield",
+        "xy": {
+          "axis": "horizontal",
+          "range": [
+            45,
+            55
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "BASF Forward AM Ultrafuse TPU 85A",
+    "polymer": "TPU",
+    "url": "https://move.forward-am.com/hubfs/AES%20Documentation/Flexible%20Filaments/TPU%2085A/TDS/Ultrafuse_TPU_85A_TDS_EN_v2.5.pdf",
+    "sha256": "8e7ac5ad4a1864784b1ef08acd995c1313d756951325e8ad9c6dbbca56af6538",
+    "conditioning": "Tempered 100 C/20 h + standard climate 23 C/50% RH/72 h",
+    "method": "ISO 527",
+    "hardness_label": "85A",
+    "stress_at_elongation_mpa": {
+      "XY": {
+        "50": 7.2,
+        "100": 8.7,
+        "200": 10.1
+      },
+      "ZX": {
+        "50": 6.2,
+        "100": 7.5,
+        "200": 9
+      }
+    },
+    "role": "flexible",
+    "treatment": "annealed",
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            20,
+            20
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            27,
+            27
+          ]
+        }
+      },
+      "tensile_break_mpa": {
+        "method": "ISO 527 stress at break, TPE, 200 mm/min",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            34,
+            34
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            10,
+            10
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "BASF Forward AM Ultrafuse TPU 95A",
+    "polymer": "TPU",
+    "url": "https://move.forward-am.com/hubfs/AES%20Documentation/Flexible%20Filaments/TPU%2095A/TDS/Ultrafuse_TPU-95A_TDS_EN_v1.0.pdf",
+    "sha256": "9d9546868f11db7eaf7246160ba3ee8fbc053705e1c99cf2a04d0da7c67ff31d",
+    "conditioning": "Prusa i3 MK3, 25 mm/s, tempered 100 C/20 h + 23 C/50% RH/72 h",
+    "method": "ISO 527",
+    "hardness_label": "95A",
+    "stress_at_elongation_mpa": {
+      "XY": {
+        "50": 8.3,
+        "100": 10.5,
+        "300": 20.3
+      },
+      "ZX": {
+        "50": 7.9,
+        "100": 9.9
+      }
+    },
+    "role": "flexible",
+    "treatment": "annealed",
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            48.4,
+            48.4
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            46.7,
+            46.7
+          ]
+        }
+      },
+      "notched_impact_kj_m2": {
+        "method": "ISO 179-2 notched",
+        "z": {
+          "axis": "ZX",
+          "range": [
+            16.8,
+            16.8
+          ]
+        }
+      },
+      "tensile_break_mpa": {
+        "method": "ISO 527 stress at break, TPE, 200 mm/min",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            44.2,
+            44.2
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            12.2,
+            12.2
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "colorFabb allPHA",
+    "polymer": "PHA",
+    "url": "https://3d.nice-cdn.com/upload/file/TDS_E_ColorFabb_allPHA.pdf",
+    "sha256": "6926f7d5a66de49c20524eaa032cfe3adbc9aed1157d99ef174d28c3efdc7c95",
+    "conditioning": "Cold build plate (no active bed heating), 30-60 mm/s",
+    "method": "ISO 178",
+    "axis_unreported_flexural_mpa": 1820,
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527",
+        "as_tested": {
+          "axis": "unreported",
+          "range": [
+            2510,
+            2510
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ISO 527",
+        "as_tested": {
+          "axis": "unreported",
+          "range": [
+            26,
+            26
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178",
+        "as_tested": {
+          "axis": "unreported",
+          "range": [
+            41,
+            41
+          ]
+        }
+      },
+      "impact_kj_m2": {
+        "method": "ISO 179-1/1eU unnotched",
+        "as_tested": {
+          "axis": "unreported",
+          "range": [
+            25.4,
+            25.4
+          ]
+        }
+      },
+      "tensile_break_mpa": {
+        "method": "ISO 527",
+        "as_tested": {
+          "axis": "unreported",
+          "range": [
+            24,
+            24
+          ]
+        }
+      },
+      "tensile_yield_mpa": {
+        "method": "ISO 527",
+        "as_tested": {
+          "axis": "unreported",
+          "range": [
+            26,
+            26
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "BASF Forward AM Ultrafuse BVOH",
+    "polymer": "BVOH",
+    "url": "https://bcn3d.com/wp-content/uploads/2021/02/BCN3D-Filaments-TDS-BVOH.pdf",
+    "sha256": "9be6ed22edf5a7dc1c9c37d4736c9a2561d755ecaa550c7d50af652c58e63d5c",
+    "conditioning": "Conditioned specimens, water-soluble support",
+    "method": "ISO 178",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        2236,
+        2236
+      ]
+    },
+    "z": {
+      "axis": "ZX",
+      "range_mpa": [
+        1081,
+        1081
+      ]
+    },
+    "role": "support",
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            2339,
+            2339
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            1426,
+            1426
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ISO 527",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            33.7,
+            33.7
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            8.7,
+            8.7
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            53.8,
+            53.8
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            11.4,
+            11.4
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "BASF Ultrafuse HiPS",
+    "polymer": "HIPS",
+    "url": "https://www.raise3d.jp/tds_ultrafuse_hips.pdf",
+    "sha256": "2dfebed51ecdabd25bba992af7934e8409cdd9fb432bc9326c8e6bda45e26338",
+    "conditioning": "2019 v2.2 flat XY and upright ZX. Structural printed HiPS. Studio may designate a HIPS recipe for support.",
+    "method": "ISO 178",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        1635,
+        1635
+      ]
+    },
+    "z": {
+      "axis": "ZX",
+      "range_mpa": [
+        1227,
+        1227
+      ]
+    },
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            1588,
+            1588
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            1603,
+            1603
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ISO 527",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            18.4,
+            18.4
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            13.7,
+            13.7
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            31.8,
+            31.8
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            26.8,
+            26.8
+          ]
+        }
+      },
+      "impact_kj_m2": {
+        "method": "ISO 179-2 unnotched",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            36,
+            36
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            8.6,
+            8.6
+          ]
+        }
+      },
+      "notched_impact_kj_m2": {
+        "method": "ISO 179-2 notched",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            6.5,
+            6.5
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            4.1,
+            4.1
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "ISO 75-2, 0.45 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            91,
+            91
+          ]
+        }
+      },
+      "hdt_1_8_mpa_c": {
+        "method": "ISO 75-2, 1.8 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            86,
+            86
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "BASF Ultrafuse PET",
+    "polymer": "PET",
+    "url": "https://www.lay3rs.nl/wp-content/uploads/2020/11/BASF_PET_Lay3rs.pdf",
+    "sha256": "419b9f3664b3a3e2836335a7c3a8aa41e38278beb66d6f9863d77627fee1de97",
+    "conditioning": "2019 v3.2 flat XY and upright ZX. Unfilled PET.",
+    "method": "ISO 178",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        2063,
+        2063
+      ]
+    },
+    "z": {
+      "axis": "ZX",
+      "range_mpa": [
+        1826,
+        1826
+      ]
+    },
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            1933,
+            1933
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            1665,
+            1665
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ISO 527",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            33.4,
+            33.4
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            17.2,
+            17.2
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            66.7,
+            66.7
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            54.4,
+            54.4
+          ]
+        }
+      },
+      "impact_kj_m2": {
+        "method": "ISO 179-2 unnotched",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            18.4,
+            18.4
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            4.6,
+            4.6
+          ]
+        }
+      },
+      "notched_impact_kj_m2": {
+        "method": "ISO 179-2 notched",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            1.6,
+            1.6
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            1.2,
+            1.2
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "ISO 75-2, 0.45 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            63,
+            63
+          ]
+        }
+      },
+      "hdt_1_8_mpa_c": {
+        "method": "ISO 75-2, 1.8 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            61,
+            61
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "Spectrum HIPS-X",
+    "polymer": "HIPS",
+    "url": "https://b3d.com.au/downloads/Spectrum_HIPS_X_TDS_EN.pdf",
+    "sha256": "60f54814c8a32958100660622af81515025478c04860824e70d00407109ce14b",
+    "conditioning": "B100, 240 C / 100 C, 45 mm/s, 4 shells, 100% lattice at 45 degrees. Separate 50% results in the source.",
+    "method": "ISO 178",
+    "xy": {
+      "axis": "horizontal",
+      "range_mpa": [
+        1178,
+        1178
+      ]
+    },
+    "z": {
+      "axis": "Z",
+      "range_mpa": [
+        900,
+        900
+      ]
+    },
+    "properties": {
+      "flexural_strength_mpa": {
+        "method": "ISO 178 maximum bending stress",
+        "xy": {
+          "axis": "horizontal",
+          "range": [
+            21.15,
+            21.15
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            14.01,
+            14.01
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "Braskem FL900PP-CF",
+    "polymer": "PP-CF",
+    "url": "https://www.braskem.com/portal/usa/arquivos/3DPrinting/Braskem_3D%20Printing%20Data%20Sheet%20-%20FL900PP-CF.pdf",
+    "sha256": "720ad2fc3b80a1873da10e43927f9b5fd527a9ffcfa8bbcc31d8206b0e2a63bd",
+    "conditioning": "260 C / 85 C, 0.6 mm hardened nozzle, 0.20 mm layers, 30 mm/s, 100% grid 90 degrees, zero shells.",
+    "method": "ASTM D790 chord",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        4512,
+        4512
+      ]
+    },
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ASTM D638",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            6380,
+            6380
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ASTM D638 ultimate",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            41,
+            41
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "Essentium PP-CF",
+    "polymer": "PP-CF",
+    "url": "https://nexa3d.com/wp-content/uploads/2024/07/TDS-Essentium-PP-CF.pdf",
+    "sha256": "4addac1c6bd247521b99be863ab1e74bb5d5a10089c9f651a36d39b70ee8aeba",
+    "conditioning": "20% carbon fiber. XY and ZX scatter is one reported SD. The 45/45 layup is a separate test.",
+    "method": "ISO 178",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        4390,
+        5870
+      ]
+    },
+    "z": {
+      "axis": "ZX",
+      "range_mpa": [
+        1020,
+        1100
+      ]
+    },
+    "other_flexure": {
+      "axis": "45/45",
+      "range_mpa": [
+        1890,
+        2050
+      ]
+    },
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527-2",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            7220,
+            7340
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            1130,
+            1210
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ISO 527-2 ultimate",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            61.6,
+            62.4
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            14.4,
+            14.8
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            93.5,
+            97.1
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            25.5,
+            27.5
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "ISO 75, 0.45 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            148.8,
+            148.8
+          ]
+        }
+      },
+      "hdt_1_8_mpa_c": {
+        "method": "ISO 75, 1.8 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            127.9,
+            127.9
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "Stratasys PC-ABS",
+    "polymer": "PC-ABS",
+    "url": "https://www.stratasys.com/assets/material-wizard/direct/material-datasheets/fused-deposition-modeling/spec-sheet---pc-abs-en.pdf",
+    "sha256": "6c1414408e353aa740aec37d8d93dc2518be58a4f1c3d8e37845eea0fe157aed",
+    "conditioning": "Table 4, F900 T16, 0.254 mm layers, one SD. XZ edge-on is separate from flat XY.",
+    "method": "ASTM D790 procedure A",
+    "z": {
+      "axis": "ZX",
+      "range_mpa": [
+        1611,
+        1749
+      ]
+    },
+    "other_flexure": {
+      "axis": "XZ",
+      "range_mpa": [
+        1720,
+        2000
+      ]
+    },
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ASTM D638 elastic",
+        "z": {
+          "axis": "ZX",
+          "range": [
+            1680,
+            2060
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "Polymaker HT-PLA Pro",
+    "polymer": "PLA-HT",
+    "url": "https://cdn02.plentyone.com/6mi3i5bhx3zt/frontend/pdf/TDS_Polymaker_HT-PLA_Pro_V1.4_2026-7-17_EN.pdf",
+    "sha256": "d2a55acad40302a6e3324741da182de6a42c10755f135181839cf48aa77edb20",
+    "conditioning": "V1.4, 230 C / 65 C, ambient, cooling on, 2 shells, 3 top/bottom layers, solid, as printed.",
+    "method": "ISO 178:2019",
+    "treatment": "as_printed",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        2070,
+        2350
+      ]
+    },
+    "z": {
+      "axis": "Z",
+      "range_mpa": [
+        1870,
+        1950
+      ]
+    },
+    "properties": {
+      "flexural_strength_mpa": {
+        "method": "ISO 178:2019",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            58.0,
+            62.2
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            35.6,
+            38.6
+          ]
+        }
+      },
+      "tensile_modulus_mpa": {
+        "method": "ISO 527-1/-2",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            2220,
+            2320
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            1810,
+            1890
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ISO 527-1/-2",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            36.5,
+            38.7
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            25.6,
+            28.0
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "Polymaker HT-PLA Pro",
+    "polymer": "PLA-HT",
+    "url": "https://cdn02.plentyone.com/6mi3i5bhx3zt/frontend/pdf/TDS_Polymaker_HT-PLA_Pro_V1.4_2026-7-17_EN.pdf",
+    "sha256": "d2a55acad40302a6e3324741da182de6a42c10755f135181839cf48aa77edb20",
+    "conditioning": "V1.4, 230 C / 65 C, ambient, cooling on, 2 shells, 3 top/bottom layers, solid, annealed.",
+    "method": "ISO 178:2019",
+    "treatment": "annealed",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        2370,
+        2470
+      ]
+    },
+    "z": {
+      "axis": "Z",
+      "range_mpa": [
+        1990,
+        2050
+      ]
+    },
+    "properties": {
+      "flexural_strength_mpa": {
+        "method": "ISO 178:2019",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            64.3,
+            65.7
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            34.5,
+            35.1
+          ]
+        }
+      },
+      "tensile_modulus_mpa": {
+        "method": "ISO 527-1/-2",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            2500,
+            2560
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            1780,
+            2100
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ISO 527-1/-2",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            37.8,
+            38.6
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            23.5,
+            26.5
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "Braskem FL600EVA-BIO",
+    "polymer": "EVA",
+    "role": "flexible",
+    "url": "https://s.cdnmpro.com/828809388/content/Info/Xtellar%20PDS/Braskem_3D_Printing_Data_Sheet_-_FL600EVA-BIO.pdf",
+    "sha256": "0dc8f054e2c0114650abbe74b47aa84980cfd30fd4a8783de3ea55fdd4edfe5c",
+    "conditioning": "Printed XY, 230 °C, 0.4 mm brass, 0.15 mm layers, 20 mm/s, 100% lines, no perimeter. 9.6 MPa at break and 560% extension. Chord modulus has no direction marker.",
+    "method": "ASTM D790 chord",
+    "axis_unreported_flexural_mpa": 130,
+    "hardness_label": "94A",
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ASTM D638",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            78,
+            78
+          ]
+        }
+      },
+      "tensile_break_mpa": {
+        "method": "ASTM D638 at break",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            9.6,
+            9.6
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "Stratasys ASA",
+    "polymer": "ASA",
+    "treatment": "as_printed",
+    "url": "https://www.stratasys.com/contentassets/a7714192bab54e88aa41e2cd5dafc885/mds_fdm_asa_0925a.pdf?v=4aa4e4",
+    "sha256": "53a973f4fb55a51a099210605de5b4228a1eafc7822b7262a972d993a92005a1",
+    "conditioning": "ASA FDM 0925a, as printed. Table 3, XY and ZX endpoints, 66 and 264 psi. Separate results per orientation.",
+    "method": "ASTM D648 B",
+    "properties": {
+      "hdt_0_45_mpa_c": {
+        "method": "ASTM D648 B, 66 psi",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            103,
+            103
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            102,
+            102
+          ]
+        }
+      },
+      "hdt_1_8_mpa_c": {
+        "method": "ASTM D648 B, 264 psi",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            98.2,
+            98.2
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            97.6,
+            97.6
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "Ultimaker PP",
+    "polymer": "PP",
+    "treatment": "as_printed",
+    "url": "https://um-support-files.ultimaker.com/materials/2.85mm/tds/PP/Ultimaker-PP-TDS-v3.00.pdf",
+    "sha256": "a7678355b9f4c46f9d2961d001aaeef95c2fabfd7a079789a25605b2804ee0df",
+    "conditioning": "TDS v2.00 (Apr 20, 2022), Ultimaker S5 Pro, AA0.4, 0.15 mm layer, 100% infill, printed one-at-a-time, conditioned >=24 h at room temp. Mean +/- 1 SD (p. 2-3).",
+    "method": "ISO 178 (1 mm/min)",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        280,
+        306
+      ]
+    },
+    "z": {
+      "axis": "Z",
+      "range_mpa": [
+        203,
+        221
+      ]
+    },
+    "other_flexure": {
+      "axis": "YZ",
+      "range_mpa": [
+        241,
+        259
+      ]
+    },
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ASTM D3039 (1 mm/min)",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            237,
+            269
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            218,
+            250
+          ]
+        },
+        "edge": {
+          "axis": "YZ",
+          "range": [
+            266,
+            280
+          ]
+        }
+      },
+      "tensile_yield_mpa": {
+        "method": "ASTM D3039 yield (50 mm/min)",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            9.6,
+            10.8
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            8.2,
+            9.0
+          ]
+        },
+        "edge": {
+          "axis": "YZ",
+          "range": [
+            11.2,
+            13.0
+          ]
+        }
+      },
+      "tensile_break_mpa": {
+        "method": "ASTM D3039 break (50 mm/min)",
+        "z": {
+          "axis": "Z",
+          "range": [
+            7.9,
+            8.5
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178, 5 mm/min. XY at 8.4%, YZ at 8.2%, Z at 8.9% strain, no break",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            14.8,
+            15.8
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            9.1,
+            9.7
+          ]
+        },
+        "edge": {
+          "axis": "YZ",
+          "range": [
+            12.4,
+            13.4
+          ]
+        }
+      },
+      "notched_impact_kj_m2": {
+        "method": "ISO 179-1/1eB notched (printed notch)",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            45.9,
+            52.3
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "ISO 75-2/B, 0.455 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            60.5,
+            67.7
+          ],
+          "conditioning": "3D printed 80x10x4 mm specimen, 100% infill, conditioned >=24 h at room temp"
+        }
+      }
+    }
+  },
+  {
+    "grade": "Braskem FL100PP",
+    "polymer": "PP",
+    "treatment": "as_printed",
+    "url": "https://www.braskem.com/portal/usa/arquivos/3DPrinting/Product%20Data%20Sheet%20-%20FL100PP.pdf",
+    "sha256": "50de1cd688e1ec8d7cc22db1c15d1616702092145478c11caea277d3bf88f760",
+    "conditioning": "Printed XY, 220 C nozzle / 20 C bed, 4000 mm/min, 75% grid (+/-45 deg) infill, 3 perimeters, 0.35 mm nozzle, 0.15 mm layer (p. 1). Note 75% infill.",
+    "method": "ASTM D790 chord",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        850,
+        850
+      ]
+    },
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ASTM D638",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            1470,
+            1470
+          ]
+        }
+      },
+      "tensile_yield_mpa": {
+        "method": "ASTM D638 yield",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            16,
+            16
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "ASTM D648, 0.455 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            90,
+            90
+          ],
+          "conditioning": "Listed as printed part property. Specific specimen settings not marked by the XY footnote."
+        }
+      }
+    }
+  },
+  {
+    "grade": "Stratasys FDM Nylon 12",
+    "polymer": "PA12",
+    "treatment": "as_printed",
+    "url": "https://www.stratasys.com/siteassets/materials/materials-catalog/fdm-materials/nylon-12/mds_fdm_nylon-12_0921a.pdf?v=48d397",
+    "sha256": "d7c3536b4c6a9cabf3c08cb76d33864ecc231e79343e1834c02776e585caabf9",
+    "conditioning": "MDS_FDM_Nylon 12_0921a, as printed, F900 T16 tip, 0.254 mm layers, mean +/- 1 SD (Table 3 p. 4, Table 4 p. 6). XZ edge-on kept separate from flat XY.",
+    "method": "ASTM D790 Procedure A",
+    "z": {
+      "axis": "ZX",
+      "range_mpa": [
+        1080,
+        1320
+      ]
+    },
+    "other_flexure": {
+      "axis": "XZ",
+      "range_mpa": [
+        1130,
+        1390
+      ]
+    },
+    "properties": {
+      "flexural_at_5pct_mpa": {
+        "method": "ASTM D790 Procedure A, 5% strain (no break)",
+        "z": {
+          "axis": "ZX",
+          "range": [
+            49.8,
+            59.2
+          ]
+        },
+        "edge": {
+          "axis": "XZ",
+          "range": [
+            51.5,
+            61.5
+          ]
+        }
+      },
+      "tensile_modulus_mpa": {
+        "method": "ASTM D638 elastic",
+        "z": {
+          "axis": "ZX",
+          "range": [
+            1130,
+            1370
+          ]
+        },
+        "edge": {
+          "axis": "XZ",
+          "range": [
+            1423,
+            1597
+          ]
+        }
+      },
+      "tensile_yield_mpa": {
+        "method": "ASTM D638 yield",
+        "z": {
+          "axis": "ZX",
+          "range": [
+            41.13,
+            42.47
+          ]
+        },
+        "edge": {
+          "axis": "XZ",
+          "range": [
+            48.82,
+            49.78
+          ]
+        }
+      },
+      "tensile_break_mpa": {
+        "method": "ASTM D638 break",
+        "z": {
+          "axis": "ZX",
+          "range": [
+            40.48,
+            41.92
+          ]
+        },
+        "edge": {
+          "axis": "XZ",
+          "range": [
+            31.7,
+            35.1
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "ASTM D648 Method B, 66 psi",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            94.7,
+            94.7
+          ]
+        },
+        "z": {
+          "axis": "XZ/ZX",
+          "range": [
+            91.9,
+            91.9
+          ]
+        },
+        "edge": {
+          "axis": "XZ/ZX",
+          "range": [
+            91.9,
+            91.9
+          ]
+        }
+      },
+      "hdt_1_8_mpa_c": {
+        "method": "ASTM D648 Method B, 264 psi",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            84.3,
+            84.3
+          ]
+        },
+        "z": {
+          "axis": "XZ/ZX",
+          "range": [
+            75.3,
+            75.3
+          ]
+        },
+        "edge": {
+          "axis": "XZ/ZX",
+          "range": [
+            75.3,
+            75.3
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "Stratasys FDM Nylon 6",
+    "polymer": "PA6",
+    "treatment": "as_printed",
+    "url": "https://www.stratasys.co.kr/siteassets/materials/materials-catalog/fdm-materials/nylon-6/mss_fdm_nylon6_1117a.pdf?v=48da60",
+    "sha256": "d7d41600a7cd7d014d25788df3db84e9a45e73bc55590712de2aaba74a0784e4",
+    "conditioning": "MSS_FDM_Nylon6_EN_1117a, Fortus 400mc 0.254 mm slice, conditioned 20 C and 50% RH for 40 h (p. 1-2). XZ edge-on kept separate from flat XY.",
+    "method": "ASTM D790 Method 1 (0.05 in/min)",
+    "z": {
+      "axis": "ZX",
+      "range_mpa": [
+        1879,
+        1879
+      ]
+    },
+    "other_flexure": {
+      "axis": "XZ",
+      "range_mpa": [
+        2196,
+        2196
+      ]
+    },
+    "properties": {
+      "flexural_strength_mpa": {
+        "method": "ASTM D790 Method 1, 0.05 in/min. No break reported",
+        "z": {
+          "axis": "ZX",
+          "range": [
+            82.0,
+            82.0
+          ]
+        },
+        "edge": {
+          "axis": "XZ",
+          "range": [
+            97.2,
+            97.2
+          ]
+        }
+      },
+      "tensile_modulus_mpa": {
+        "method": "ASTM D638 Type 1 (0.2 in/min)",
+        "z": {
+          "axis": "ZX",
+          "range": [
+            1817,
+            1817
+          ]
+        },
+        "edge": {
+          "axis": "XZ",
+          "range": [
+            2232,
+            2232
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ASTM D638 Type 1 ultimate (0.2 in/min)",
+        "z": {
+          "axis": "ZX",
+          "range": [
+            36.5,
+            36.5
+          ]
+        },
+        "edge": {
+          "axis": "XZ",
+          "range": [
+            67.6,
+            67.6
+          ]
+        }
+      },
+      "tensile_yield_mpa": {
+        "method": "ASTM D638 Type 1 yield (0.2 in/min)",
+        "z": {
+          "axis": "ZX",
+          "range": [
+            28.9,
+            28.9
+          ]
+        },
+        "edge": {
+          "axis": "XZ",
+          "range": [
+            49.3,
+            49.3
+          ]
+        }
+      },
+      "hdt_1_8_mpa_c": {
+        "method": "ASTM D648, 264 psi",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            93,
+            93
+          ],
+          "conditioning": "Footnote 1: literature value unless otherwise noted; specimen route not stated"
+        }
+      }
+    }
+  },
+  {
+    "grade": "BASF Forward AM Ultrafuse PA",
+    "polymer": "PA",
+    "moisture": "dry",
+    "url": "https://move.forward-am.com/hubfs/AES%20Documentation/Engineering%20Filaments/PA/TDS/Ultrafuse_PA_TDS_EN_v2.2.pdf",
+    "sha256": "5cbcd002a2f1bda57e9cd323429333a76707e04318300cee21909892957fdcb5",
+    "conditioning": "TDS V3.1 (12.08.2024), PA6/66 copolyamide, Ultimaker S5 245 C / 90 C, 0.4 mm nozzle, closed chamber; dried 80 C for 504 h (p. 3-4). XY/XZ flexural values omitted as 'X' in V3.1.",
+    "method": "ISO 178 (2 mm/min)",
+    "z": {
+      "axis": "ZX",
+      "range_mpa": [
+        2149,
+        2149
+      ]
+    },
+    "properties": {
+      "flexural_strength_mpa": {
+        "method": "ISO 178 (2 mm/min)",
+        "z": {
+          "axis": "ZX",
+          "range": [
+            40.2,
+            40.2
+          ]
+        }
+      },
+      "tensile_modulus_mpa": {
+        "method": "ISO 527 (1 mm/min)",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            2419,
+            2419
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            2122,
+            2122
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ISO 527 (5 mm/min)",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            61.4,
+            61.4
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            16.4,
+            16.4
+          ]
+        }
+      },
+      "impact_kj_m2": {
+        "method": "ISO 179-2 unnotched",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            23,
+            23
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            3.5,
+            3.5
+          ]
+        },
+        "edge": {
+          "axis": "XZ",
+          "range": [
+            29.7,
+            29.7
+          ]
+        }
+      },
+      "notched_impact_kj_m2": {
+        "method": "ISO 179-2 notched",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            5.6,
+            5.6
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            1.2,
+            1.2
+          ]
+        },
+        "edge": {
+          "axis": "XZ",
+          "range": [
+            3.3,
+            3.3
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "ISO 75-2, 0.45 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            113,
+            113
+          ],
+          "conditioning": "Dried 80 C for 504 h (p. 3)"
+        }
+      },
+      "hdt_1_8_mpa_c": {
+        "method": "ISO 75-2, 1.8 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            57,
+            57
+          ],
+          "conditioning": "Dried 80 C for 504 h (p. 3)"
+        }
+      }
+    }
+  },
+  {
+    "grade": "BASF Forward AM Ultrafuse PA",
+    "polymer": "PA",
+    "moisture": "conditioned",
+    "url": "https://move.forward-am.com/hubfs/AES%20Documentation/Engineering%20Filaments/PA/TDS/Ultrafuse_PA_TDS_EN_v2.2.pdf",
+    "sha256": "5cbcd002a2f1bda57e9cd323429333a76707e04318300cee21909892957fdcb5",
+    "conditioning": "TDS V3.1 (12.08.2024), PA6/66 copolyamide, Ultimaker S5 245 C / 90 C, 0.4 mm nozzle, closed chamber; moisture-conditioned 70 C, 62% RH for 336 h (p. 5).",
+    "method": "ISO 178 (2 mm/min)",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        445,
+        445
+      ]
+    },
+    "z": {
+      "axis": "ZX",
+      "range_mpa": [
+        428,
+        428
+      ]
+    },
+    "other_flexure": {
+      "axis": "XZ",
+      "range_mpa": [
+        468,
+        468
+      ]
+    },
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527 (1 mm/min)",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            395,
+            395
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            334,
+            334
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ISO 527 (5 mm/min)",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            32.2,
+            32.2
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            17.6,
+            17.6
+          ]
+        }
+      },
+      "notched_impact_kj_m2": {
+        "method": "ISO 179-2 notched",
+        "z": {
+          "axis": "ZX",
+          "range": [
+            9.4,
+            9.4
+          ]
+        }
+      },
+      "impact_kj_m2": {
+        "method": "ISO 179-2 Charpy (unnotched)",
+        "z": {
+          "axis": "ZX",
+          "range": [
+            13.4,
+            13.4
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "Markforged Nylon White FS",
+    "polymer": "PA",
+    "treatment": "as_printed",
+    "url": "https://s3.us-east-1.amazonaws.com/mf.product.doc.images/Datasheets/Material+Datasheets/NylonWhiteFS.pdf",
+    "sha256": "3dd18360539021d21a35fc54e9ee018c1178cc2dc943ef9b8fa5cdc555c181ff",
+    "conditioning": "REV 1 (11/12/2024), Markforged FX10, 125 um layer, unfilled nylon (density 1.1 g/cm3; PA6/copolymer family not specified on TDS), moisture state unspecified (p. 1-2). XZ edge-on flexural kept separate from flat XY.",
+    "method": "Method similar to ASTM D790",
+    "other_flexure": {
+      "axis": "XZ",
+      "range_mpa": [
+        1600,
+        1600
+      ]
+    },
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ASTM D638",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            1300,
+            1300
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            1600,
+            1600
+          ]
+        },
+        "edge": {
+          "axis": "XZ",
+          "range": [
+            1800,
+            1800
+          ]
+        }
+      },
+      "tensile_break_mpa": {
+        "method": "ASTM D638 break",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            30,
+            30
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            30,
+            30
+          ]
+        },
+        "edge": {
+          "axis": "XZ",
+          "range": [
+            47,
+            47
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "ASTM D648 B, 0.455 MPa",
+        "edge": {
+          "axis": "XZ",
+          "range": [
+            41,
+            41
+          ],
+          "conditioning": "FX10 XZ orientation (p. 1)"
+        }
+      }
+    }
+  },
+  {
+    "grade": "Vidakis et al. 2021 Virgin HDPE (Kritilen)",
+    "polymer": "HDPE",
+    "treatment": "as_printed",
+    "url": "https://mdpi-res.com/d_attachment/recycling/recycling-06-00004/article_deploy/recycling-06-00004.pdf?version=1609756952",
+    "sha256": "7d4b6de81a1deaa5f62dec9077b7f2211eb99998df5412808398d6425c19fc56",
+    "conditioning": "Recycling 2021, 6, 4. First cycle, virgin HDPE. Wanhao Duplicator i3, 240 °C / 110 °C, 0.20 mm, 100% fill, 45° raster as diagrammed, 2 perimeters, travel 25 mm/s, room 23 °C, n=7. Figs. 3–6. Orientation inferred from Fig. 3. Verify strain method before comparing moduli.",
+    "method": "ASTM D790-10 (10 mm/min)",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        360,
+        420
+      ]
+    },
+    "properties": {
+      "flexural_strength_mpa": {
+        "method": "ASTM D790-10 (10 mm/min)",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            20.3,
+            24.9
+          ]
+        }
+      },
+      "tensile_modulus_mpa": {
+        "method": "ASTM D638-02a Type V (10 mm/min, crosshead)",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            210,
+            270
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ASTM D638-02a Type V (10 mm/min)",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            21.5,
+            25.3
+          ]
+        }
+      },
+      "notched_impact_kj_m2": {
+        "method": "ASTM D6110-04 notched Charpy",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            54.1,
+            61.7
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "3D-Fuel Pro PCTG",
+    "polymer": "PCTG",
+    "url": "https://cdn.shopify.com/s/files/1/0027/5339/6848/files/3D-Fuel_Pro_PCTG_TDS_9-2-25.pdf?v=1756827548",
+    "sha256": "e9c47a5938651c9e0bb77f9f7ee86cc6bf4674d2bc5633a20544900ad4a2dc55",
+    "method": "3D-Fuel technical data sheet, pages 2–3. ASTM and ISO methods are separate tests.",
+    "conditioning": "Injection molded and 3D printed specimens, process by test and orientation unspecified. Do not assign these points to a printed direction or infer part transmittance.",
+    "undirected": {
+      "specific_gravity_d792": 1.23,
+      "shore_d_d2240": 76,
+      "transmittance_pct_d1003": 90,
+      "astm": {
+        "flexural_modulus_kgf_cm2": 18300,
+        "flexural_strength_kgf_cm2": 680,
+        "tensile_yield_kgf_cm2": 460,
+        "tensile_break_kgf_cm2": 540,
+        "notched_izod_23c_j_m": 860,
+        "hdt_0_455_mpa_c": 74,
+        "hdt_1_82_mpa_c": 64
+      },
+      "iso": {
+        "flexural_modulus_mpa": 1600,
+        "flexural_strength_mpa": 60,
+        "tensile_yield_mpa": 44,
+        "tensile_break_mpa": 46,
+        "notched_izod_23c_kj_m2": 93,
+        "hdt_0_455_mpa_c": 76,
+        "hdt_1_82_mpa_c": 64,
+        "tg_c": 84
+      }
+    }
+  },
+  {
+    "grade": "BASF Forward AM Ultrafuse PP GF30",
+    "polymer": "PP-GF",
+    "url": "https://move.forward-am.com/hubfs/AES%20Documentation/Reinforced%20Filaments/PP%20GF30/TDS/Ultrafuse_PP_GF30_TDS_EN_v2.3-2.pdf",
+    "sha256": "bd7cbd47d8e7cea160611ddf8be29bdac25bb136d88f1da785cfb0d0197c9058",
+    "conditioning": "Extended TDS pp. 3–5. 30% glass, Ultimaker S5, 0.6 mm nozzle, 280 °C / 90 °C, 40 mm/s, 23 °C and 50% RH for 72 h. Test settings differ from recommended printing settings.",
+    "method": "ISO 178, 2 mm/min",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        3507,
+        3507
+      ]
+    },
+    "z": {
+      "axis": "ZX",
+      "range_mpa": [
+        1671,
+        1671
+      ]
+    },
+    "other_flexure": {
+      "axis": "XZ (on edge)",
+      "range_mpa": [
+        4026,
+        4026
+      ]
+    },
+    "properties": {
+      "flexural_strength_mpa": {
+        "method": "ISO 178, 2 mm/min",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            76.8,
+            76.8
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            19.3,
+            19.3
+          ]
+        },
+        "edge": {
+          "axis": "XZ (on edge)",
+          "range": [
+            95.3,
+            95.3
+          ]
+        }
+      },
+      "tensile_modulus_mpa": {
+        "method": "ISO 527, 1 mm/min",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            2628,
+            2628
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            2242,
+            2242
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ISO 527, 5 mm/min",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            41.7,
+            41.7
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            15.9,
+            15.9
+          ]
+        }
+      },
+      "impact_kj_m2": {
+        "method": "ISO 179-2 Charpy unnotched",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            23.1,
+            23.1
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            2.5,
+            2.5
+          ]
+        },
+        "edge": {
+          "axis": "XZ (on edge)",
+          "range": [
+            25.8,
+            25.8
+          ]
+        }
+      },
+      "notched_impact_kj_m2": {
+        "method": "ISO 179-2 Charpy notched",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            5.3,
+            5.3
+          ]
+        },
+        "z": {
+          "axis": "ZX",
+          "range": [
+            1.2,
+            1.2
+          ]
+        },
+        "edge": {
+          "axis": "XZ (on edge)",
+          "range": [
+            5.2,
+            5.2
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "ISO 75-2, 0.45 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            148,
+            148
+          ]
+        }
+      },
+      "hdt_1_8_mpa_c": {
+        "method": "ISO 75-2, 1.8 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            117,
+            117
+          ]
+        }
+      }
+    }
+  },
+  {
+    "grade": "Flashforge PPA-GF (LUVOCOM PPA-GF base)",
+    "polymer": "PPA-GF",
+    "url": "https://after-support.flashforge.jp/uploads/datasheet/tds/PPA_GF_TDS_EN.pdf",
+    "sha256": "863e1063813a26a3588491008ec4c651271a8715abee9fbb00523bbc46929c42",
+    "conditioning": "TDS pp. 1–2. 30% glass. Guider 3 Ultra, 0.4 mm nozzle, 270 °C, 200 mm/s, 100% fill. Specimen conditioning unreported.",
+    "method": "ISO 178",
+    "xy": {
+      "axis": "XY",
+      "range_mpa": [
+        4710,
+        5010
+      ]
+    },
+    "z": {
+      "axis": "Z",
+      "range_mpa": [
+        2600,
+        2700
+      ]
+    },
+    "properties": {
+      "tensile_modulus_mpa": {
+        "method": "ISO 527",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            7000,
+            7800
+          ]
+        }
+      },
+      "tensile_strength_mpa": {
+        "method": "ISO 527",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            100,
+            115
+          ]
+        }
+      },
+      "flexural_strength_mpa": {
+        "method": "ISO 178",
+        "xy": {
+          "axis": "XY",
+          "range": [
+            195,
+            215
+          ]
+        },
+        "z": {
+          "axis": "Z",
+          "range": [
+            68.5,
+            71
+          ]
+        }
+      },
+      "hdt_0_45_mpa_c": {
+        "method": "ISO 75, 0.455 MPa",
+        "as_tested": {
+          "axis": "as tested",
+          "range": [
+            220,
+            220
+          ]
+        }
+      }
+    }
+  }
+]

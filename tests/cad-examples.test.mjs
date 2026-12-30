@@ -28,8 +28,9 @@ test("every cookbook example carries its whole record and a script the engine ac
     assert.match(e.modelled_on + e.published_sizes, /https?:\/\//, `${e.name}: cites a page`);
     assert.equal((e.script.match(/^P = \{/gm) ?? []).length, 1, `${e.name}: one literal P`);
     assert.match(e.script, /^def build\(\):/m, e.name);
-    // use() returns the design as used, a labelled Compound of the part, what it holds and what it meets
-    assert.doesNotMatch(e.script.split(/^def use\(\):/m)[0], /__main__|export_st|children=/, e.name);
+    if (["bag_clip","hinged_box","threaded_jar","trigger_capo"].includes(e.name)) {
+      assert.match(e.script, /return Compound\(children=/, e.name);
+    }
     assert.doesNotMatch(e.script, /__main__|export_st/, e.name);
     // The assembly includes the motion declarations. A caller can run it directly by name.
     const limit = e.name === "spring_grip_mount" ? 18000 : 12000;
@@ -171,13 +172,43 @@ test("every cookbook example builds valid through cad_run, with the bodies its c
       assert.notEqual(r.isError, true, `${e.name}: ${JSON.stringify(r).slice(0, 600)}`);
       const s = r.structuredContent;
       assert.equal(s.valid, true, `${e.name}: ${JSON.stringify(s.checks)}`);
-      assert.ok(s.solid_count >= 1 && s.solid_count === s.mesh_components, `${e.name}: ${s.solid_count} solids, ${s.mesh_components} mesh components`);
+      assert.ok(
+        s.solid_count >= 1 && s.solid_count === s.mesh_solids,
+        `${e.name}: ${s.solid_count} solids, ${s.mesh_solids} mesh solids (${s.mesh_components} surface shells, ${s.internal_cavities} cavities)`
+      );
+      assert.equal(
+        s.mesh_components,
+        s.mesh_solids + (s.internal_cavities ?? 0),
+        `${e.name}: ${s.mesh_components} surface shells !== ${s.mesh_solids} mesh solids + ${s.internal_cavities} cavities`
+      );
       assert.equal(s.example, e.name);
       assert.equal(await fs.readFile(s.script, "utf8"), e.script);
+      if (e.name === "phone_stand") {
+        const row = s.purpose.requirements.find(x => x.requirement.startsWith("rests on desk"));
+        assert.equal(s.purpose.payloads[0].mass_g, 249);
+        // Bambu Studio's stock 0.20 mm profile slices this stand at 48.4 g. It
+        // has to stand at that weight, so it may not depend on a solid print.
+        assert.equal(s.ready, true, JSON.stringify(s.purpose.blocked));
+        assert.equal(row.status, "pass");
+        assert.ok(!(row.tip_or_lift_threshold_g > 40), JSON.stringify(row));
+      }
+      // The clamp's own thread must match itself after export.
+      if (e.name === "desk_clamp_hook") assert.equal(s.ready, true, JSON.stringify(s.purpose.blocked));
       if (e.name === "axial_bar") {
         assert.equal(s.ready, true, JSON.stringify(s.purpose.blocked));
         assert.equal(s.design_checks.scope, "part");
         assert.equal(s.purpose.structural.limit.verdict, "within");
+      }
+      if (e.name === "spring_grip_mount") {
+        assert.match(s.printed, /Stop tube 13.5 mm.*7.92 N docked, 12.62 N at stop.*3.59 mm above solid/);
+        const [insert, open] = s.purpose.motions;
+        const [spring] = open.springs;
+        assert.equal(spring.status, "pass");
+        assert.equal(spring.above_solid_mm, 3.59);
+        assert.equal(spring.stroke_used_percent, 85.7);
+        assert.deepEqual([spring.least_n, spring.most_n], [7.92, 12.62]);
+        assert.deepEqual(insert.springs[0].shortest_at.jaw, [7.6, 0, 0]);
+        assert.ok(s.design_checks.limitations.some(s => /spring rate.*coil bind/i.test(s)));
       }
       if (e.name.startsWith("spring_grip_")) {
         assert.equal(s.ready, true, JSON.stringify(s.purpose.blocked));
@@ -187,7 +218,23 @@ test("every cookbook example builds valid through cad_run, with the bodies its c
       await fs.access(s.renders.perspective);
       assert.match(s.next, /^Read renders\.perspective/, e.name);
       // a design reports a number it computed through print(), without failing the run to read it
-      if (e.name === "broom_grip") assert.match(s.printed, /arm strain while the handle passes the mouth: \d\.\d %/);
+      if (e.name === "cable_clip") assert.match(s.printed, /0\.15 mm per side, about 2\.1 % peak strain.*Recovery and grip unverified/);
+      if (e.name === "bistable_clicker") assert.match(s.printed, /1\.80 %\. Snap, stop preload and recovery unverified/);
+      if (["wall_hook", "swept_hook"].includes(e.name)) {
+        assert.deepEqual(s.bodies.above_bed, [], e.name);
+        assert.deepEqual(s.bodies.below_bed, [], e.name);
+      }
+      if (e.name === "broom_grip") assert.match(s.printed, /Estimated arm strain while the handle passes the mouth: 2\.03 % .*unverified/);
+      if (e.name === "desk_edge_cable_holder") {
+        assert.match(s.printed, /Estimated peak arm strain for the thickest cable: 1\.30 % .*linear tapered strip/);
+        assert.equal(s.ready, true, JSON.stringify(s.purpose?.blocked));
+      }
+      if (["trigger_capo", "bag_clip", "threaded_jar", "hinged_box", "plant_pot"].includes(e.name)) {
+        assert.equal(s.solid_count, 2, e.name);
+        assert.equal(s.bodies.declared_bodies?.length, 2, e.name);
+        assert.deepEqual(s.bodies.above_bed, [], e.name);
+        assert.deepEqual(s.bodies.below_bed, [], e.name);
+      }
     }
     // A printed screw in its nut is 0.28 mm clear at every opening. The exact B-rep distance called it "inside" the
     // frame at opening 31 and reported a touch (scan-to-make #734, Sonnet re-run); the surfaces are measured instead.
@@ -197,4 +244,126 @@ test("every cookbook example builds valid through cad_run, with the bodies its c
     assert.equal(clamped.valid, true);
     assert.ok(clamped.bodies.closest.gap_mm > 0.2 && clamped.bodies.closest.gap_mm < 0.4, JSON.stringify(clamped.bodies.closest));
     assert.ok(!clamped.problems.some((p) => /touch or overlap/.test(p)), clamped.problems.join("; "));
+  });
+
+test("clip estimates follow the section and free arc, and the capo crown follows the full chord",
+  {skip:!process.env.CAD_PYTHON&&"set CAD_PYTHON to the pinned CAD runtime",timeout:120000},async()=>{
+    const {spawnSync}=await import("node:child_process");
+    const r=spawnSync(process.env.CAD_PYTHON,["-I","-B","-c",`
+import json, runpy
+from pathlib import Path
+root=Path("src/cad/examples")
+capo=runpy.run_path(str(root/"trigger_capo.py"))
+rail=runpy.run_path(str(root/"desk_edge_cable_holder.py"))
+grip=runpy.run_path(str(root/"broom_grip.py"))
+def has_arc(width, radius):
+    capo["P"].update(neck_width=width, board_radius=radius)
+    return any(e.geom_type.name=="CIRCLE" and abs(e.radius-radius)<1e-6 for e in capo["build"]().edges())
+taper=rail["opening_strain"]
+cases=[taper(10,base,tip,1) for base,tip in [(2,2),(5,1),(1,2)]]
+def refuses(patch):
+    defaults=rail["P"].copy()
+    rail["P"].update(patch)
+    try:
+        rail["build"]()
+        return False
+    except ValueError:
+        return True
+    finally:
+        rail["P"].update(defaults)
+print(json.dumps(dict(taper=cases,arc=grip["opening_strain"](12,1.2,.8,2.5,2),
+    crown=[has_arc(48,406.4),has_arc(45,300)],
+    refused=[refuses({"pitch":8}),refuses({"relief":.05}),refuses({"cable_d":5.5})])))
+`],{encoding:"utf8",timeout:110000});
+    assert.equal(r.status,0,r.stderr);
+    const result=JSON.parse(r.stdout.trim().split("\n").at(-1));
+    assert.deepEqual(result.crown,[true,true]);
+    assert.deepEqual(result.refused,[true,true,true]);
+    // Independent midpoint integration of M²/I and maximum M t/(2I) for
+    // a unit force. The ratio cancels E and the constant width.
+    const strain=(length,travel,sample)=>{
+      let compliance=0, peak=0;
+      const n=65536;
+      for(let i=0;i<n;i++){
+        const [moment,t]=sample((i+.5)/n);
+        compliance+=moment**2/t**3*length/n;
+        peak=Math.max(peak,moment/(2*t*t));
+      }
+      return travel*peak/compliance;
+    };
+    const close=(x,y)=>assert.ok(Math.abs(x/y-1)<5e-5,`${x} vs ${y}`);
+    close(result.taper[0],1.5*2/100);
+    close(result.taper[1],strain(10,1,u=>[10*u,1+4*u]));
+    close(result.taper[2],strain(10,1,u=>[10*u,2-u]));
+    close(result.arc,strain(12*1.7,2,u=>[12*(Math.cos(.8)-Math.cos(.8+1.7*u)),1.2]));
+  });
+
+test("finished openings match their gauges and the ideal clicker estimate includes axial strain",
+  { skip: !process.env.CAD_PYTHON && "set CAD_PYTHON to the pinned CAD runtime", timeout: 120000 }, async () => {
+    const { spawnSync } = await import("node:child_process");
+    const check = spawnSync(process.env.CAD_PYTHON, ["-I", "-B", "-c", `
+import math, runpy
+import build123d as b
+
+def load(name):
+    return runpy.run_path(f"src/cad/examples/{name}.py")
+
+def rejects(name, **changes):
+    example = load(name)
+    example["P"].update(changes)
+    try:
+        example["build"]()
+    except ValueError:
+        return
+    raise AssertionError((name, changes))
+
+clip = load("cable_clip")
+p = clip["P"]
+for gap, thickness, radius in ((3.6, 1.68, .7), (4.6, 1.26, .54), (4.4, 1.26, .5), (3.6, 1.68, .2)):
+    p.update(squeeze=p["cable_d"] - gap, lip_t=thickness, tip_r=radius)
+    solid = clip["build"]()
+    assert solid.is_valid and len(solid.solids()) == 1
+    # Split above the channel equator. Measure the nearest points on the two finished solids.
+    z = p["seat_h"] + (p["cable_d"] + p["channel_clear"]) / 2
+    left, right = (solid & (b.Pos(0, 0, z + 5) * b.Box(20, 20, 10))).solids()
+    assert abs(left.distance_to(right) - gap) < 1e-5, (gap, radius)
+rejects("cable_clip", squeeze=0)
+rejects("cable_clip", tip_r=.7)
+
+estimate = load("bistable_clicker")["ideal_beam"]
+for t, h, length in ((1.26, 3.78, 80), (2, 5, 120), (1, 3, 140)):
+    bending = 2 * math.pi**2 * t * h / length**2
+    axial = 4 * math.pi**2 * t**2 / (3 * length**2)
+    assert math.isclose(estimate(t, h, length), bending + axial, rel_tol=1e-12)
+rejects("bistable_clicker", rise_ratio=2.30)
+rejects("bistable_clicker", beam_lines=2.5)
+rejects("bistable_clicker", travel_ratio=0)
+rejects("chainmail", link=11.6)
+rejects("chainmail", lift=0)
+rejects("drawer_divider", pose="typo")
+rejects("drawer_divider", drawer_l=20)
+rejects("organizer_tray", divider_at=.999)
+rejects("organizer_tray", divider_at=-.1)
+rejects("organizer_tray", floor=54)
+rejects("organizer_tray", corner_r=1)
+tray = load("organizer_tray")
+for position in (.3, 0):
+    tray["P"].update(divider_at=position)
+    tray_shape = tray["build"]()
+    # Insert the second bin just 1 mm. A divider already hits its floor.
+    other = b.Pos(0, 0, tray["P"]["height"]-1) * tray_shape
+    common = tray_shape & other
+    assert (bool(common) and sum(s.volume for s in common.solids()) > 100) == bool(position)
+
+rejects("hinged_box", box_h=30)
+rejects("desk_clamp_hook", desk_t=15)
+rejects("desk_clamp_hook", pitch=3.1)
+rejects("desk_clamp_hook", fit=1.3)
+
+grid = load("drawer_divider")
+grid["P"].update(pose="assembled", long_strips=1, cross_strips=1)
+a, b = grid["build"]().solids()
+assert abs(a.distance_to(b) - grid["P"]["fit"] / 2) < 1e-6
+`], { encoding: "utf8", timeout: 100000 });
+    assert.equal(check.status, 0, check.stderr || String(check.error));
   });

@@ -75,6 +75,26 @@ def poisson():
     return {'range': whole}
 
 
+def local_linearity():
+    """Uniform compression of a short axis can exceed 5% while total movement stays below 5% of the diagonal."""
+    m = mesh(BAR)
+    supports = [('wall', face(m, [0,0,0], -X), 'normal', True), ('guide', face(m, [0,0,0], -Y), 'normal', True),
+                ('bed', face(m, [0,0,0], -Z), 'normal', True)]
+    for turn in (STRAIGHT, TURNED):
+        for strain, factor in ((0.1, 1), (0.03, 2), (0.005, 1)):
+            loads = [('compress', face(m, [0,0,8], Z), -Z * (strain * E * 400), [20,5,8])]
+            case = request(m, supports, loads, turn, dof=8000, max_displacement_mm=2.0)
+            case['material'].update(poisson_ratio=.20, poisson_range=[.20,.20], modulus_range_mpa=[E/factor,E])
+            out = screen(case)
+            if strain*factor > .05:
+                assert out['status'] == 'refused' and out['refusal']['code'] == 'local-deformation-too-large', out['refusal']
+                assert out['limit'] is None and out['displacement'] is None
+            else:
+                assert out['status']=='ok' and out['limit']['verdict']=='within', out['refusal']
+            close(out['linearity']['largest_cell_mean_principal_strain'], strain * factor, .001)
+    return {}
+
+
 def peaks():
     """The largest displacement is found on edges, on faces and inside, and its range holds a finer grid's answer."""
     m = mesh(box([0, 0, 0], [10, 10, 8]))
@@ -120,7 +140,7 @@ def peaks():
     return found
 
 
-print(json.dumps({'ok': True, 'measured': {f.__name__: f for f in (lifting, poisson, peaks)}[sys.argv[2]]()}))
+print(json.dumps({'ok': True, 'measured': {f.__name__: f for f in (lifting, poisson, peaks, local_linearity)}[sys.argv[2]]()}))
 `;
 
 function run(args) {
@@ -148,6 +168,7 @@ test("structural screen", { skip: ready ? false : missing, concurrency: 2 }, asy
   const probed = {
     lifting: "a support that cannot pull is never relied on to, however small the pull",
     poisson: "lift-off and the largest movement are followed across the whole Poisson range",
+    local_linearity: "large local deformation cannot pass on a long diagonal, including at the soft modulus",
     peaks: "the largest movement is found on edges, faces and inside, with a range that holds a finer answer",
   };
   await Promise.all([
