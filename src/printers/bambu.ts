@@ -1744,6 +1744,10 @@ export class BambuImplementation extends PrinterImplementation {
     }).finally(() => declaration?.end());
   }
 
+  async disconnectPrinter(host: string, serial: string, token: string): Promise<void> {
+    await this.printerStore.disconnectPrinter(host, serial, token);
+  }
+
   async disconnectAll(): Promise<void> {
     await this.printerStore.disconnectAll();
   }

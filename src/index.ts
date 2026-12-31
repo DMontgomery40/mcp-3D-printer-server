@@ -1682,7 +1682,7 @@ class ThreeDPrinterMCPServer {
       assertActive();
       if (useObn) {
         const externalStorage = !tryEmmcPrint;
-        await bambu.disconnectAll();
+        await bambu.disconnectPrinter(devIp, devId, password);
         assertActive();
         let manualFeedSlots: number[] = [];
         const obnResult = await printWithBambuNative({

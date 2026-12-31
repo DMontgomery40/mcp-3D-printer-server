@@ -160,6 +160,13 @@ export abstract class BambuConnections {
     }
   }
 
+  async disconnectPrinter(host: string, serial: string, token: string): Promise<void> {
+    const key = getPrinterKey(host, serial, token);
+    const connection = this.connections.get(key);
+    if (connection) await connection.retire();
+    else { this.printers.delete(key); this.clearReports(key); }
+  }
+
   async disconnectAll(): Promise<void> {
     await Promise.all([...this.connections.values()].map(connection => connection.retire()));
   }
