@@ -1,11 +1,11 @@
 {
     "name": "mcp-3d-printer-server",
     "mcpName": "io.github.DMontgomery40/mcp-3d-printer-server",
-    "version": "1.2.117",
+    "version": "1.2.118",
     "description": "MCP server for connecting Claude with 3D printer management systems",
     "counterpart": {
         "contract": "counterpart/1",
-        "notes": "Fixes engineering physics, scan touch-up, multi-plate bed and prime-tower relocation, X2D/H2D Pro preset parity, and 3MF XML/cache safety.",
+        "notes": "Accepts clean X1C canceled-job FAILED reports (print_error 0, fail_reason 0300400C, named job) as finished so subsequent prints are not refused.",
         "autoUpdate": true
     },
     "main": "dist/index.js",

@@ -176,8 +176,12 @@ export const TASK_CANCELLED = 0x0300400c;
  * - H2D (firmware 01.03.00.00, #200: FAILED, print_error 0, fail_reason 50348044, named job)
  * - P2S (#210: FAILED, print_error 50348044 / 0x0300400C, fail_reason "50348044", named job;
  *   also accepts print_error 0 when fail_reason is still 0300400C)
+ * - X1C (firmware 01.12.01.00, bambu-printer-mcp#277, after a user-canceled job and a clean_print_error:
+ *   FAILED, print_error 0, fail_reason "50348044", hms [], gcode_file "/data/Metadata/plate_1.gcode",
+ *   named subtask, print_type "")
  * Add a model or error value only with that hardware evidence. */
 const CANCELLED_JOB_PRINT_ERRORS: Readonly<Record<string, readonly number[]>> = {
+  x1c: [0],
   x2d: [0],
   h2c: [0],
   h2d: [0],
@@ -186,7 +190,7 @@ const CANCELLED_JOB_PRINT_ERRORS: Readonly<Record<string, readonly number[]>> = 
 };
 export const CANCELLED_JOB_MODELS: ReadonlySet<string> = new Set(Object.keys(CANCELLED_JOB_PRINT_ERRORS));
 /**
- * X2D, H2C, H2D, H3C and P2S retain FAILED after a canceled job.
+ * X1C, X2D, H2C, H2D, H3C and P2S retain FAILED after a canceled job.
  * Bambu Studio classifies FAILED as a finished job; its v02.08.02.61
  * hms_en_20P table (926a7192574bcb9b3a732e1ec59a46d79cb45466)
  * calls 0300400C "The task was canceled."
