@@ -2,9 +2,9 @@
 
 [![MCP 3D Printer Server — Print from a conversation. Browse the documentation site.](https://dmontgomery40.github.io/mcp-3D-printer-server/social-card.png)](https://dmontgomery40.github.io/mcp-3D-printer-server/)
 
-> **Thank you, [FULU Foundation](https://www.fulu.org/), [Louis Rossmann](https://www.youtube.com/@rossmanngroup), and the [OrcaSlicer-bambulab contributors](https://github.com/FULU-Foundation/OrcaSlicer-bambulab).** Thank you for standing up for consumer ownership, open-source developers, repair rights, and owners whose working hardware should not be made worse by locked-down software.
+> **Thank you, [Alexey Cluster (`ClusterM`)](https://github.com/ClusterM), the [open-bamboo-networking contributors](https://github.com/ClusterM/open-bamboo-networking), and [Software Freedom Conservancy's Project Baltobu](https://f.sfconservancy.org/baltobu), alongside [FULU Foundation](https://www.fulu.org/), [Louis Rossmann](https://www.youtube.com/@rossmanngroup), and the [OrcaSlicer-bambulab contributors](https://github.com/FULU-Foundation/OrcaSlicer-bambulab).** Thank you for standing up for consumer ownership, open-source developers, repair rights, and owners whose working hardware should not be made worse by locked-down software — and for rebuilding Bambu's networking layer in the open. If Open Bamboo Networking helps you, please consider [supporting the project](https://github.com/ClusterM/open-bamboo-networking#support-the-developer-and-the-project).
 >
-> This server treats the FULU OrcaSlicer-bambulab fork as a first-class slicer for Bambu Lab projects. See the [FULU guide](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/FULU.md) for setup and current status.
+> For Bambu Lab printers, this server supports **[Open Bamboo Networking](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/OPEN-BAMBOO-NETWORKING.md)** (`open_bamboo_networking`, installed separately with `npx -y -p mcp-3d-printer-server mcp-3d-printer-server-native-setup`) as an open-source drop-in networking route, and treats the FULU OrcaSlicer-bambulab fork as a first-class slicer ([FULU guide](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/FULU.md)).
 
 [![npm version](https://img.shields.io/npm/v/mcp-3d-printer-server.svg)](https://www.npmjs.com/package/mcp-3d-printer-server)
 [![Downloads](https://img.shields.io/npm/dm/mcp-3d-printer-server.svg)](https://www.npmjs.com/package/mcp-3d-printer-server)
@@ -23,7 +23,7 @@ An MCP server that connects Claude, Codex, and other MCP clients to 3D printers 
 **Meet [Counterpart](https://counterpart.dtmont.com/), the open-source app for this server.** Scan an object with an iPhone Pro or iPad Pro, snap a photo with a ruler, or just describe the part. Counterpart builds it with the [build123d](https://github.com/gumyr/build123d) code-CAD engine on your own Mac or Linux computer, shows you the top and bed side of the exact sliced file, and prints and monitors it through `mcp-3d-printer-server` on OctoPrint, Klipper, Prusa, Duet, Repetier, Creality, and Bambu Lab printers. For iPhone, iPad, Mac, Android, and Linux, with no tracking and no telemetry. (The Mac shot above is a Bambu Lab P1S on bambu-printer-mcp.)\
 [How it works](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/COUNTERPART.md) · [iPhone & iPad beta on TestFlight](https://testflight.apple.com/join/S4tExVzp) · [Mac, Android & Linux downloads](https://github.com/DMontgomery40/scan-to-make/releases)
 
-**Only print on Bambu Lab printers?** [bambu-printer-mcp](https://github.com/DMontgomery40/bambu-printer-mcp) is a Bambu-focused fork of this project with more Bambu features, including AMS auto-matching, Bambu camera snapshots and streams, X2D native printing, Bambu Connect, and a Claude Desktop extension. Both servers read the AMS, choose trays, pause, resume, stop, and print through FULU's authenticated BambuNetwork route.
+**Only print on Bambu Lab printers?** [bambu-printer-mcp](https://github.com/DMontgomery40/bambu-printer-mcp) is a Bambu-focused fork of this project with more Bambu features, including AMS auto-matching, Bambu camera snapshots and streams, X2D native printing, Bambu Connect, and a Claude Desktop extension. Both servers read the AMS, choose trays, pause, resume, stop, and print through **Open Bamboo Networking** (`open_bamboo_networking`) and FULU's authenticated BambuNetwork route.
 
 Camera tools also include `camera_stream_start`, `camera_frame`, and `camera_stream_stop` from version 1.2.26. They reuse configured MJPEG or snapshot sources, send only changed frames, and close when idle. See [camera stream configuration and limits](docs/CAMERA-STREAM.md).
 
@@ -84,7 +84,7 @@ a setup test. Tell me what worked and whether I need to restart or reload
 the harness.
 ```
 
-[Setup reference](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/SETUP.md) · [Printer backends](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/SETUP.md#choose-your-printer-backend) · [Slicing guide](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/SLICING.md) · [Design engine](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/CAD.md) · [Standalone engineering reference](./docs/ENGINEERING.md)
+[Setup reference](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/SETUP.md) · [Printer backends](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/SETUP.md#choose-your-printer-backend) · [Open Bamboo Networking](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/OPEN-BAMBOO-NETWORKING.md) · [FULU guide](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/FULU.md) · [Slicing guide](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/SLICING.md) · [Design engine](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/CAD.md) · [Standalone engineering reference](./docs/ENGINEERING.md)
 
 ## What to ask your agent
 
@@ -1232,6 +1232,8 @@ GPL-2.0. See [LICENSE](./LICENSE) for the full text.
 <summary><strong>Acknowledgements</strong></summary>
 
 ## Acknowledgements
+
+Thank you to **[Alexey Cluster (`ClusterM`)](https://github.com/ClusterM), the [open-bamboo-networking contributors](https://github.com/ClusterM/open-bamboo-networking), and [Software Freedom Conservancy's Project Baltobu](https://f.sfconservancy.org/baltobu)** for building and maintaining an open-source drop-in replacement for Bambu's networking plug-in in the open (AGPL-3.0; this project does not vendor or bundle Open Bamboo Networking binaries — users install them separately; see the [Open Bamboo Networking guide](https://github.com/DMontgomery40/mcp-3D-printer-server/blob/main/docs/OPEN-BAMBOO-NETWORKING.md)).
 
 Thank you to the **[FULU Foundation](https://www.fulu.org/), [Louis Rossmann](https://www.youtube.com/@rossmanngroup), and the [OrcaSlicer-bambulab community](https://github.com/FULU-Foundation/OrcaSlicer-bambulab)** for advancing user choice, repair rights, and interoperable tools.
 

@@ -12,6 +12,8 @@ import { checkPackageDirLimits } from "./size-limits.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SERVER = "dist/index.js";
+/** Files that keep their path in the package because something outside the server loads them by it. */
+const LOADED_BY_PATH = ["dist/bambu-native.js", "scripts/setup-bambu-native.mjs"];
 /** Installed by npm as an optional dependency, not bundled: it is a native library for the user's own platform. */
 const NATIVE = ["sharp"];
 /** CadEngine.fingerprint() reads these bytes. Shipping them unchanged keeps existing CAD setups valid. */
@@ -19,7 +21,9 @@ const FINGERPRINTED = ["dist/cad-engine.js", ...["process", "storage", "serial",
 /** The two HTTP commands only set the transport and then start dist/index.js. */
 const COMMANDS = ["dist/http-server.js", "dist/sse-server.js"];
 const COPIED = ["src", "docs/CAD.md", "README.md", "CHANGELOG.md", "CONTRIBUTORS.md", "LICENSE", "server.json",
-  "dist/safety/hms-messages.json.gz", ...COMMANDS, ...FINGERPRINTED];
+  "scripts/build-bambu-native.sh", "dist/safety/hms-messages.json.gz", ...COMMANDS, ...FINGERPRINTED];
+const NATIVE_SOURCES = ["native/bambu-native-print.cpp", "native/bambu-native-mac.cpp"];
+const RELEASE_HELPER = "native/macos-universal/bambu-native-print";
 /** A 4.9 MB fixture for this repository's own tests. */
 const LEFT_OUT = new Set(["__pycache__", "src/test"]);
 /** Licenses that may be combined with this GPL-2.0 server. Anything else stops the build until someone decides. */
@@ -76,7 +80,7 @@ const keepModulePaths = root => ({
       const text = await fs.promises.readFile(file, "utf8");
       if (!text.includes("import.meta.url")) return undefined;
       const name = posix(path.relative(root, file));
-      if (!name.startsWith("dist/")) throw new Error(`${name} reads files beside itself, which a bundle would break.`);
+      if (!/^(?:dist|scripts)\//.test(name)) throw new Error(`${name} reads files beside itself, which a bundle would break.`);
       const url = `new URL(${JSON.stringify(posix(path.relative("dist/bundle", name)))}, import.meta.url).href`;
       return { contents: text.replaceAll("import.meta.url", url), loader: "js" };
     });
@@ -138,16 +142,24 @@ export async function buildPackage({ root = ROOT, out = path.join(root, "package
   out = path.resolve(out);
   fs.rmSync(out, { recursive: true, force: true });
   for (const name of COPIED) copy(root, out, name);
+  for (const name of NATIVE_SOURCES) copy(root, out, name);
+  if (fs.existsSync(path.join(root, RELEASE_HELPER))) copy(root, out, RELEASE_HELPER);
 
+  const chunkName = name => name.replace(/^dist\//, "").replace(/\.m?js$/, "").replaceAll("/", "-");
   const { metafile } = await build({
     ...bundleSettings(root),
-    entryPoints: { server: SERVER },
+    entryPoints: { server: SERVER, ...Object.fromEntries(LOADED_BY_PATH.map(name => [chunkName(name), name])) },
     outdir: path.join(out, "dist/bundle"),
     define: { __PACKAGED_SERVER__: "true" },
   });
 
   write(out, SERVER, START, 0o755);
   for (const name of COMMANDS) fs.chmodSync(path.join(out, name), 0o755);
+  for (const name of LOADED_BY_PATH) {
+    const bundled = posix(path.relative(path.dirname(name), `dist/bundle/${chunkName(name)}.js`));
+    const executable = name.startsWith("scripts/");
+    write(out, name, `${executable ? "#!/usr/bin/env node\n" : ""}export * from ${JSON.stringify(bundled.startsWith(".") ? bundled : `./${bundled}`)};\n`, executable ? 0o755 : 0o644);
+  }
 
   const manifest = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
   const packages = new Map();
@@ -177,7 +189,8 @@ export async function buildPackage({ root = ROOT, out = path.join(root, "package
   write(out, "package.json", `${JSON.stringify({
     ...published,
     scripts: { start: scripts.start, "start:stdio": scripts["start:stdio"], "start:http": scripts["start:http"] },
-    files: ["dist", "!dist/.compile-cache", "src", "docs/CAD.md", "THIRD-PARTY-NOTICES.md", "CHANGELOG.md", "CONTRIBUTORS.md", "server.json"],
+    files: ["dist", "!dist/.compile-cache", "src", "docs/CAD.md", ...NATIVE_SOURCES, ...(fs.existsSync(path.join(out, RELEASE_HELPER)) ? [RELEASE_HELPER] : []),
+      "scripts/build-bambu-native.sh", "scripts/setup-bambu-native.mjs", "THIRD-PARTY-NOTICES.md", "CHANGELOG.md", "CONTRIBUTORS.md", "server.json"],
   }, null, 2)}\n`);
   checkPackageDirLimits(out);
   return { out, metafile, bundled };

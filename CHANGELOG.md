@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.2.119] – 2026-12-31
+
+- Add first-class **Open Bamboo Networking (`open_bamboo_networking`)** support for Bambu Lab printers as an optional, LAN-only, fail-closed print route using the SHA-256-pinned `ClusterM/open-bamboo-networking` `v2.4.1` plug-in (ABI `02.09.02`) through the native helper, matching `bambu-printer-mcp` `1.1.151` ([docs/OPEN-BAMBOO-NETWORKING.md](docs/OPEN-BAMBOO-NETWORKING.md)).
+- Add `open_bamboo_networking_status`, `mcp-3d-printer-native-setup --provider open-bamboo-networking` (`--verify` / `--check-update`), and `counterpart_print_route` support so Counterpart clients can select Open Bamboo Networking directly in Settings → Printers.
+- License separation preserved: `mcp-3d-printer-server` remains GPL-2.0 and never vendors or redistributes AGPL-3.0 Open Bamboo Networking binaries or source.
+
 ## [1.2.118] – 2026-12-30
 
 - Accept an X1C's clean canceled-job report (`gcode_state: FAILED`, `print_error: 0`, `fail_reason` `0300400C`, a named job), matching X2D, H2C, and H2D (ported from [bambu-printer-mcp#277](https://github.com/DMontgomery40/bambu-printer-mcp/pull/277) / `1.1.150`). The X1C keeps reporting it after a user-canceled job and `clean_print_error`, so the next print was refused with `Printer state FAILED is not safely idle`. Other errors, `print_error: 0300400C`, active HMS entries, and reports without a job name stay blocked.

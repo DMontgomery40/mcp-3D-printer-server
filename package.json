@@ -1,7 +1,7 @@
 {
     "name": "mcp-3d-printer-server",
     "mcpName": "io.github.DMontgomery40/mcp-3d-printer-server",
-    "version": "1.2.118",
+    "version": "1.2.119",
     "description": "MCP server for connecting Claude with 3D printer management systems",
     "counterpart": {
         "contract": "counterpart/1",
@@ -20,6 +20,8 @@
         "test": "npm run build && node scripts/test-with-temp-guard.mjs --before dist/test/stl-manipulator-test.js --import ./tests/support/isolate-resume-records.mjs tests/*.test.mjs tests/slicer/*.test.mjs tests/safety/*.test.mjs",
         "inspect": "npm run build && npx @modelcontextprotocol/inspector dist/index.js",
         "build:package": "npm run build && node scripts/build-package.mjs",
+        "build:native": "sh scripts/build-bambu-native.sh",
+        "build:native:release": "sh scripts/build-bambu-native.sh --universal --output native/macos-universal/bambu-native-print",
         "prepublishOnly": "node scripts/build-package.mjs --refuse-checkout",
         "test:package": "npm run build:package && node scripts/test-package.mjs",
         "test:blender-live": "npm run build && node scripts/blender-live-check.mjs",
@@ -28,7 +30,8 @@
     "bin": {
         "mcp-3d-printer-server": "./dist/index.js",
         "mcp-3d-printer-server-http": "./dist/http-server.js",
-        "mcp-3d-printer-server-sse": "./dist/sse-server.js"
+        "mcp-3d-printer-server-sse": "./dist/sse-server.js",
+        "mcp-3d-printer-server-native-setup": "./scripts/setup-bambu-native.mjs"
     },
     "keywords": [
         "mcp",

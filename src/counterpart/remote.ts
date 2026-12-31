@@ -47,6 +47,7 @@ export const REMOTE_SCOPES: Readonly<Record<string, RemoteScope>> = {
   list_3mf_plates: "read",
   list_3mf_plate_objects: "read",
   check_fulu_orca_setup: "read",
+  open_bamboo_networking_status: "read",
   cad_status: "read",
   cad_examples: "read",
   cad_materials: "read",

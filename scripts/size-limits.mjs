@@ -9,11 +9,11 @@ import path from "node:path";
  * or large fixtures slip into the release.
  */
 export const PACKAGE_SIZE_LIMITS = {
-  packageBytes: 12_000_000,
-  packageFiles: 300,
+  packageBytes: 14_000_000,
+  packageFiles: 350,
   bundleBytes: 6_500_000,
-  tarballBytes: 3_500_000,
-  installedBytes: 42_000_000,
+  tarballBytes: 4_000_000,
+  installedBytes: 45_000_000,
   installedFiles: 500,
 };
 
