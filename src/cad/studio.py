@@ -95,6 +95,26 @@ def _studio_backdrop(width, height, style='dark'):
     return bg
 
 
+def _clip_near_studio(corners, near):
+    """Clip triangles crossing z == near. `corners` is (K, 3, 6): (xr, xu, zc, nx, ny, nz)."""
+    beyond = corners[:, :, 2] > near
+    pieces, sources = [], []
+    for ahead in (1, 2):
+        ids = np.flatnonzero(beyond.sum(axis=1) == ahead)
+        if not len(ids):
+            continue
+        first = (beyond[ids] == (ahead == 1)).argmax(axis=1)
+        a, b, c = (corners[ids, (first + i) % 3] for i in range(3))
+        ab, ac = (a + ((near - a[:, 2]) / (o[:, 2] - a[:, 2]))[:, None] * (o - a) for o in (b, c))
+        ab[:, 2] = ac[:, 2] = near
+        for piece in ([(a, ab, ac)] if ahead == 1 else [(ab, b, c), (ab, c, ac)]):
+            pieces.append(np.stack(piece, axis=1))
+            sources.append(ids)
+    if not pieces:
+        return corners[:0], np.empty(0, dtype=np.int64)
+    return np.concatenate(pieces), np.concatenate(sources)
+
+
 def _rasterize_studio(V, F, N, vn, face_rgb, size, azimuth, elevation, focus=None, backdrop='dark',
                       ground_shadow=True, width=None, height=None, frame_fill=0.80, x_shift=0.0, y_shift=0.0):
     """Depth-buffered studio renderer with 3-point lighting, satin specular, Fresnel rim, SSAO, and soft ground shadow."""
@@ -116,12 +136,11 @@ def _rasterize_studio(V, F, N, vn, face_rgb, size, azimuth, elevation, focus=Non
     eye = centre + to_eye * (radius / math.sin(math.radians(14.5)) * 1.12)
 
     q = V - eye
+    xr = q @ r
+    xu = q @ u
     zc = q @ d
-    near = max(1e-4, 0.02 * radius)
-    zc_safe = np.maximum(zc, near)
-    tx, ty = (q @ r) / zc_safe, (q @ u) / zc_safe
 
-    # Project ground shadow vertices too so framing never clips the soft shadow
+    # 3-point studio lighting vectors
     key = -0.58 * r + 0.72 * u - 0.38 * d
     key /= np.linalg.norm(key)
     fill = 0.78 * r + 0.22 * u - 0.58 * d
@@ -129,17 +148,31 @@ def _rasterize_studio(V, F, N, vn, face_rgb, size, azimuth, elevation, focus=Non
     rim = 0.48 * r + 0.68 * u + 0.55 * d
     rim /= np.linalg.norm(rim)
 
-    span_x = max(float(np.ptp(tx)), 1e-12)
-    span_y = max(float(np.ptp(ty)), 1e-12)
     avail_w = W_px * (1.0 - abs(x_shift) * 1.45)
-    zoom = frame_fill * min(avail_w / span_x, H_px / span_y)
-    mid_x = (tx.min() + tx.max()) / 2.0
-    mid_y = (ty.min() + ty.max()) / 2.0
     cx = W_px * (0.5 + x_shift)
     cy = H_px * (0.5 + y_shift)
 
-    X = cx + zoom * (tx - mid_x)
-    Y = cy - zoom * (ty - mid_y)
+    if focus is None:
+        near = max(1e-4, 0.02 * radius)
+        zc_safe = np.maximum(zc, near)
+        tx, ty = xr / zc_safe, xu / zc_safe
+        span_x = max(float(np.ptp(tx)), 1e-12)
+        span_y = max(float(np.ptp(ty)), 1e-12)
+        zoom = frame_fill * min(avail_w / span_x, H_px / span_y)
+        mid_x = (tx.min() + tx.max()) / 2.0
+        mid_y = (ty.min() + ty.max()) / 2.0
+    else:
+        near = max(1e-4, 0.05 * radius)
+        zc_safe = np.maximum(zc, near)
+        dist = max(float(np.linalg.norm(eye - centre)), radius + 1e-9)
+        half_fov = math.asin(min(0.999999, radius / dist))
+        zoom = (frame_fill * 0.5) * min(avail_w, H_px) / max(math.tan(half_fov), 1e-9)
+        mid_x = 0.0
+        mid_y = 0.0
+        ground_shadow = False
+
+    X = cx + zoom * (xr / zc_safe - mid_x)
+    Y = cy - zoom * (xu / zc_safe - mid_y)
     W_inv = 1.0 / zc_safe
 
     def project_point(pt):
@@ -154,23 +187,58 @@ def _rasterize_studio(V, F, N, vn, face_rgb, size, azimuth, elevation, focus=Non
     cn_len = np.linalg.norm(cn, axis=2, keepdims=True)
     cn = cn / np.maximum(cn_len, 1e-9)
 
+    beyond = zc[F] > near
+    ahead = beyond.all(axis=1)
+    crosses = (beyond.any(axis=1) & ~ahead) if focus is not None else np.zeros(len(F), dtype=bool)
     facing = np.einsum('ij,ij->i', N, V[F].mean(axis=1) - eye) < 0
-    front = facing
-    drawn = np.flatnonzero(front & (zc[F] > near).all(axis=1))
-    if not len(drawn):
+    drawn_ahead = np.flatnonzero(facing & ahead)
+    drawn_cross = np.flatnonzero(facing & crosses)
+    if not len(drawn_ahead) and not len(drawn_cross):
         # Open or double-sided fallback
         cn = np.where(facing[:, None, None], cn, -cn)
-        drawn = np.flatnonzero((zc[F] > near).all(axis=1))
+        drawn_ahead = np.flatnonzero(ahead)
+        drawn_cross = np.flatnonzero(crosses)
 
-    x, y, w = X[F][drawn], Y[F][drawn], W_inv[F][drawn]
-    det = (x[:, 1] - x[:, 0]) * (y[:, 2] - y[:, 0]) - (x[:, 2] - x[:, 0]) * (y[:, 1] - y[:, 0])
-    ok = np.abs(det) > 1e-10
-    x, y, w, drawn, det = x[ok], y[ok], w[ok], drawn[ok], det[ok]
-    if not len(x):
+    x_parts, y_parts, w_parts, cn_parts, rgb_parts = [], [], [], [], []
+    face_rgb_f = np.asarray(face_rgb, dtype=np.float32)
+    if len(drawn_ahead):
+        fa = F[drawn_ahead]
+        x_parts.append(X[fa])
+        y_parts.append(Y[fa])
+        w_parts.append(W_inv[fa])
+        cn_parts.append(cn[drawn_ahead])
+        rgb_parts.append(face_rgb_f[drawn_ahead])
+    if len(drawn_cross):
+        fc = F[drawn_cross]
+        corners = np.concatenate(
+            [np.stack([xr[fc], xu[fc], zc[fc]], axis=2), cn[drawn_cross]],
+            axis=2,
+        )
+        clipped, src = _clip_near_studio(corners, near)
+        if len(clipped):
+            cz = clipped[:, :, 2]
+            x_parts.append(cx + zoom * (clipped[:, :, 0] / cz - mid_x))
+            y_parts.append(cy - zoom * (clipped[:, :, 1] / cz - mid_y))
+            w_parts.append(1.0 / cz)
+            cn_c = clipped[:, :, 3:6]
+            cn_c = cn_c / np.maximum(np.linalg.norm(cn_c, axis=2, keepdims=True), 1e-9)
+            cn_parts.append(cn_c)
+            rgb_parts.append(face_rgb_f[drawn_cross[src]])
+
+    if not x_parts:
         return Image.fromarray(_studio_backdrop(W_px, H_px, backdrop).clip(0, 255).astype(np.uint8), 'RGB'), project_point
 
-    cn_d = cn[drawn]  # (T, 3, 3)
-    rgb_d = np.asarray(face_rgb, dtype=np.float32)[drawn]  # (T, 3)
+    x = np.concatenate(x_parts, axis=0)
+    y = np.concatenate(y_parts, axis=0)
+    w = np.concatenate(w_parts, axis=0)
+    cn_d = np.concatenate(cn_parts, axis=0)
+    rgb_d = np.concatenate(rgb_parts, axis=0)
+
+    det = (x[:, 1] - x[:, 0]) * (y[:, 2] - y[:, 0]) - (x[:, 2] - x[:, 0]) * (y[:, 1] - y[:, 0])
+    ok = np.abs(det) > 1e-10
+    x, y, w, cn_d, rgb_d, det = x[ok], y[ok], w[ok], cn_d[ok], rgb_d[ok], det[ok]
+    if not len(x):
+        return Image.fromarray(_studio_backdrop(W_px, H_px, backdrop).clip(0, 255).astype(np.uint8), 'RGB'), project_point
 
     # Rasterize triangles to zbuf + barycentric coordinates for smooth normal interpolation
     x0, y0 = x[:, 0], y[:, 0]
@@ -404,11 +472,30 @@ def load_parts_for_studio(file_path, project_manifest=None):
         try:
             data = json.loads(Path(project_manifest).read_text())
             parts_dir = Path(project_manifest).with_name(Path(project_manifest).stem.removesuffix('.project') + '.parts')
-            colors_raw = data.get('colors') or []
+            raw_palette = data.get('palette')
+            colors_raw = []
+            if isinstance(raw_palette, dict):
+                comps = raw_palette.get('components')
+                preview = raw_palette.get('preview')
+                if isinstance(comps, list):
+                    colors_raw = [c for c in comps if isinstance(c, str)]
+                if isinstance(preview, str):
+                    colors_raw.append(preview)
+            elif isinstance(raw_palette, list):
+                colors_raw = [c for c in raw_palette if isinstance(c, str)]
+            elif isinstance(data.get('colors'), list):
+                colors_raw = [c for c in data['colors'] if isinstance(c, str)]
             materials_raw = data.get('materials') or []
             palette = [_hex_to_rgb(c, STUDIO_PALETTE[i % len(STUDIO_PALETTE)]) for i, c in enumerate(colors_raw)]
+            filament_colors = {}
+            for obj in data.get('objects') or []:
+                for part in obj.get('parts') or []:
+                    fil_val = int(part.get('filament') or 1)
+                    if isinstance(part.get('color'), str) and fil_val not in filament_colors:
+                        filament_colors[fil_val] = _hex_to_rgb(part['color'])
             for obj in data.get('objects') or []:
                 obj_name = obj.get('name') or ''
+                offset = obj.get('inspection_offset_mm')
                 for part in obj.get('parts') or []:
                     stl_idx = part.get('stl')
                     stl_path = parts_dir / f'{stl_idx}.stl'
@@ -418,8 +505,17 @@ def load_parts_for_studio(file_path, project_manifest=None):
                     if not isinstance(mesh, trimesh.Trimesh) or not len(mesh.faces):
                         continue
                     mesh.merge_vertices()
+                    if isinstance(offset, list) and len(offset) == 3 and all(isinstance(v, (int, float)) for v in offset):
+                        mesh.apply_translation(offset)
                     fil = int(part.get('filament') or 1)
-                    rgb = palette[fil - 1] if 0 < fil <= len(palette) else STUDIO_PALETTE[(len(parts)) % len(STUDIO_PALETTE)]
+                    if isinstance(part.get('color'), str):
+                        rgb = _hex_to_rgb(part['color'])
+                    elif 0 < fil <= len(palette):
+                        rgb = palette[fil - 1]
+                    elif fil in filament_colors:
+                        rgb = filament_colors[fil]
+                    else:
+                        rgb = STUDIO_PALETTE[(len(parts)) % len(STUDIO_PALETTE)]
                     mat = materials_raw[fil - 1] if 0 < fil <= len(materials_raw) else None
                     name = (part.get('name') or obj_name or f'Part {len(parts) + 1}').strip()
                     parts.append({'name': name, 'mesh': mesh, 'rgb': rgb, 'filament': fil, 'material': mat})

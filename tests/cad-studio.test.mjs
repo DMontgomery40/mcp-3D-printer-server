@@ -114,3 +114,74 @@ with tempfile.TemporaryDirectory(prefix='cad-view-studio-') as tmp:
     assert Image.open(out_exp / 'view.png').size == (1200, 1440)
 `);
 });
+
+test("studio loader honors project_3mf per-part color and palette fields", { skip }, () => {
+  run(String.raw`
+import json, tempfile
+from pathlib import Path
+import trimesh
+from studio import load_parts_for_studio
+
+with tempfile.TemporaryDirectory(prefix='cad-colors-') as tmp:
+    root = Path(tmp)
+    parts_dir = root / 'model.parts'
+    parts_dir.mkdir()
+    trimesh.creation.box((20, 20, 4)).export(parts_dir / '0.stl')
+    trimesh.creation.box((10, 10, 8)).export(parts_dir / '1.stl')
+    manifest = root / 'model.project.json'
+    manifest.write_text(json.dumps({
+        'version': 1,
+        'base': None,
+        'materials': ['PLA', 'PETG'],
+        'objects': [
+            {'name': 'Base', 'plate': 1, 'parts': [{'stl': 0, 'name': 'Base', 'filament': 1, 'color': '#112233'}]},
+            {'name': 'Knob', 'plate': 1, 'parts': [{'stl': 1, 'name': 'Knob', 'filament': 2, 'color': '#AABBCC'}]},
+        ],
+    }))
+    loaded = load_parts_for_studio(root / 'model.stl', project_manifest=str(manifest))
+    assert [p['rgb'] for p in loaded] == [(0x11, 0x22, 0x33), (0xAA, 0xBB, 0xCC)], loaded
+
+    # Also test palette dict (optical mix components + preview)
+    manifest2 = root / 'mix.project.json'
+    mix_dir = root / 'mix.parts'
+    mix_dir.mkdir()
+    trimesh.creation.box((20, 20, 4)).export(mix_dir / '0.stl')
+    trimesh.creation.box((10, 10, 8)).export(mix_dir / '1.stl')
+    manifest2.write_text(json.dumps({
+        'version': 1,
+        'base': None,
+        'palette': {'components': ['#FF0000', '#0000FF'], 'preview': '#800080', 'ratios_pct': [50, 50]},
+        'objects': [
+            {'name': 'A', 'plate': 1, 'parts': [{'stl': 0, 'name': 'A', 'filament': 1}]},
+            {'name': 'Mix', 'plate': 1, 'parts': [{'stl': 1, 'name': 'Mix', 'filament': 3}]},
+        ],
+    }))
+    loaded2 = load_parts_for_studio(root / 'mix.stl', project_manifest=str(manifest2))
+    assert [p['rgb'] for p in loaded2] == [(0xFF, 0x00, 0x00), (0x80, 0x00, 0x80)], loaded2
+`);
+});
+
+test("studio_perspective with focus frames the focus ball tightly and clips near-plane geometry", { skip }, () => {
+  run(String.raw`
+import numpy as np, trimesh
+from studio import studio_perspective
+
+# Wide plate (200mm) with a tiny bright red 6mm pin at (60, 0, 5)
+plate = trimesh.creation.box((200, 80, 4))
+pin = trimesh.creation.cylinder(radius=3, height=8, sections=32)
+pin.apply_translation((60, 0, 6))
+img, proj = studio_perspective(
+    [(plate, (40, 50, 60)), (pin, (235, 50, 40))],
+    size=300,
+    focus=(np.array([60.0, 0.0, 6.0]), 5.0),
+    backdrop='dark',
+)
+px, py = proj((60.0, 0.0, 6.0))
+assert abs(px - 150) < 5 and abs(py - 150) < 5, (px, py)
+arr = np.asarray(img, dtype=float)
+# Red pin should fill the center region of the focused view (R strongly > B)
+center = arr[110:190, 110:190]
+red_pixels = ((center[:, :, 0] - center[:, :, 2]) > 60).sum()
+assert red_pixels > 1500, f"expected focused red pin to fill center, got {red_pixels} pixels"
+`);
+});
