@@ -87,8 +87,9 @@ export const TOOL_ANNOTATIONS: Readonly<Record<string, ToolAnnotations>> = {
   counterpart_make_3mf: write(false, false, false), // writes a new 3MF; never overwrites
   counterpart_part_meshes: write(false, false, false), // a new folder of STLs each call; never overwrites
 
-  // FULU BambuNetwork.
+  // FULU BambuNetwork & Open Bamboo Networking.
   check_fulu_orca_setup: read(true), // run_bridge_probe starts FULU's bridge host
+  open_bamboo_networking_status: read(false), // reads local OBN install state (and optional offline --check-plugin)
   fulu_bambu_network_rpc: write(true, false, true), // allow_mutating_methods reaches agent and session setup
 
   // Blender and Fusion.

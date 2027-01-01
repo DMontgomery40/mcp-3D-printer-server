@@ -240,7 +240,7 @@ export class CounterpartService {
     void implementation.flightRecords.sample(key,after=>this.cameraSnapshot(target,{timeoutMs:8000,capturedAfter:after})).catch(()=>undefined);
   }
 
-  async printProgress(target: PrinterTarget, options: { connectionMode?: string } = {}): Promise<CounterpartProgress> {
+  async printProgress(target: PrinterTarget, options: { connectionMode?: string; obnSlicerCredentials?: boolean } = {}): Promise<CounterpartProgress> {
     const generic = await this.generic(target);
     if (!generic) {
       const bambu = await this.bambu(target);
@@ -255,6 +255,7 @@ export class CounterpartService {
         // Use the report first. A serial prefix is a display hint only.
         model, serial, names: bambuColourNames(this.bambuProfileSource()),
         connectionMode: isStatusOnly ? undefined : options.connectionMode,
+        obnSlicerCredentials: isStatusOnly ? undefined : options.obnSlicerCredentials,
         messageFor: (kind, code) => studioMessage(kind, code, serial),
       });
       const physical = bambu.flightRecords.physicalForReport(

@@ -1,6 +1,6 @@
 # Setup reference for agents and manual configuration
 
-[Back to README](../README.md#set-up-with-your-agent) · [Slicing guide](./SLICING.md) · [FULU guide](./FULU.md)
+[Back to README](../README.md#set-up-with-your-agent) · [Open Bamboo Networking](./OPEN-BAMBOO-NETWORKING.md) · [Slicing guide](./SLICING.md) · [FULU guide](./FULU.md)
 
 The README provides the copy-and-paste setup request. Use this reference for exact environment variables, per-printer credentials, manual MCP client configuration, Docker, and troubleshooting. Preserve the user's existing MCP configuration and use the current harness's supported configuration format.
 
@@ -29,7 +29,7 @@ MCP clients normally launch this command for you over stdio. Set environment var
 npm install -g mcp-3d-printer-server
 ```
 
-The package installs three commands: `mcp-3d-printer-server` (stdio by default), `mcp-3d-printer-server-http` (streamable HTTP), and `mcp-3d-printer-server-sse` (a legacy name that also starts the streamable HTTP runtime).
+The package installs four commands: `mcp-3d-printer-server` (stdio by default), `mcp-3d-printer-server-http` (streamable HTTP), `mcp-3d-printer-server-sse` (a legacy name that also starts the streamable HTTP runtime), and `mcp-3d-printer-server-native-setup` (optional setup CLI for [Open Bamboo Networking](./OPEN-BAMBOO-NETWORKING.md)).
 
 ### Install from source
 
@@ -154,7 +154,8 @@ API_KEY=your_api_key              # OctoPrint, authenticated Moonraker, Repetier
 | `FULU_ORCA_PLUGIN_DIR` | | No | Directory with FULU's runtime payload, such as `OrcaSlicer.app/Contents/MacOS`. Alias: `ORCASLICER_BAMBULAB_PLUGIN_DIR` |
 | `PJARCZAK_MAC_RUNTIME_DIR` | `~/Library/Application Support/OrcaSlicer/macos-bridge/runtime` | No | Installed FULU macOS runtime directory |
 | `FULU_BAMBU_BRIDGE_COMMAND` | | FULU bridge tools | Trusted command that starts the FULU BambuNetwork bridge host. See the [FULU guide](./FULU.md) |
-| `BAMBU_DEFAULT_CONNECTION_MODE` | `lan_mqtt_ftps` | No | Bambu print and control route: `lan_mqtt_ftps` (direct LAN MQTT/FTPS) or `bambu_network` (FULU's BambuNetwork bridge). `counterpart_print_route` changes it. See [FULU's route](./FULU.md#print-and-control-through-fulus-bambunetwork-route) |
+| `BAMBU_DEFAULT_CONNECTION_MODE` | `lan_mqtt_ftps` | No | Bambu print and control route: `lan_mqtt_ftps` (direct LAN MQTT/FTPS), `open_bamboo_networking` ([Open Bamboo Networking](./OPEN-BAMBOO-NETWORKING.md)), or `bambu_network` (FULU's BambuNetwork bridge). `counterpart_print_route` changes it. See [Open Bamboo Networking](./OPEN-BAMBOO-NETWORKING.md) and [FULU's route](./FULU.md#print-and-control-through-fulus-bambunetwork-route) |
+| `BAMBU_OBN_HOME` | `~/.config/mcp-3d-printer-server/open-bamboo-networking` | No | Install directory for the optional, separately installed [Open Bamboo Networking](./OPEN-BAMBOO-NETWORKING.md) plug-in (`mcp-3d-printer-server-native-setup`), helper binary, certificates, and `install.json`; honors `XDG_CONFIG_HOME`. `BAMBU_OBN_PLUGIN`, `BAMBU_OBN_CONFIG_DIR`, `BAMBU_OBN_CERT_DIR`, `BAMBU_NATIVE_HELPER`, and `BAMBU_NATIVE_ALLOW_UNPINNED_PLUGIN=1` override the plug-in, config folder, certificates, helper binary, and SHA-256 pin check |
 | `BAMBU_DEFAULT_CONNECTION_TYPE` | `cloud` | No | For `bambu_network`: `lan` (the plug-in's authenticated local session) or `cloud` (Bambu Cloud) |
 | `BAMBU_NETWORK_BRIDGE_COMMAND` | `FULU_BAMBU_BRIDGE_COMMAND`, then the discovered FULU host | For `bambu_network` | Trusted FULU bridge host command for the print route, bambu-printer-mcp's name for it |
 | `BAMBU_NETWORK_BRIDGE_IMAGE` | | For `bambu_network` | Instead of a command: a Docker image holding FULU's x86-64 Linux host, which the server runs with its own agent config folder mounted (print snapshots are written there). With `BAMBU_NETWORK_BRIDGE_DOCKER`, `BAMBU_NETWORK_BRIDGE_DOCKER_HOST` and the optional Colima profile settings. See [FULU in Docker](FULU.md#run-the-host-in-docker) |

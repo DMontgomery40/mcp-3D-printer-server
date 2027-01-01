@@ -1,8 +1,10 @@
 # FULU OrcaSlicer-bambulab and the BambuNetwork bridge
 
-[Back to README](../README.md) · [Slicing guide](./SLICING.md) · [Setup reference](./SETUP.md)
+[Back to README](../README.md) · [Open Bamboo Networking](./OPEN-BAMBOO-NETWORKING.md) · [Slicing guide](./SLICING.md) · [Setup reference](./SETUP.md)
 
-We support the **[FULU Foundation](https://www.fulu.org/), [Louis Rossmann](https://www.youtube.com/@rossmanngroup), and the [OrcaSlicer-bambulab contributors](https://github.com/FULU-Foundation/OrcaSlicer-bambulab)**. Owners should be free to repair their printers, choose open-source software, and keep working hardware from being made worse by locked-down software. This server treats the FULU OrcaSlicer-bambulab fork as a first-class slicer for Bambu Lab projects.
+We support the **[FULU Foundation](https://www.fulu.org/), [Louis Rossmann](https://www.youtube.com/@rossmanngroup), and the [OrcaSlicer-bambulab contributors](https://github.com/FULU-Foundation/OrcaSlicer-bambulab)** — alongside **[Alexey Cluster (`ClusterM`)](https://github.com/ClusterM), the [open-bamboo-networking contributors](https://github.com/ClusterM/open-bamboo-networking), and [Software Freedom Conservancy's Project Baltobu](https://f.sfconservancy.org/baltobu)**. Owners should be free to repair their printers, choose open-source software, and keep working hardware from being made worse by locked-down software. This server treats the FULU OrcaSlicer-bambulab fork as a first-class slicer for Bambu Lab projects.
+
+> **Looking for an open-source drop-in replacement for Bambu's closed networking plug-in?** See the [Open Bamboo Networking guide](./OPEN-BAMBOO-NETWORKING.md) to install and use the `open_bamboo_networking` route directly on macOS and Linux (no Docker/Colima required). Open Bamboo Networking also ships a `v02.05.02` drop-in compatible with FULU's bridge host.
 
 This guide applies to Bambu Lab printers (`PRINTER_TYPE=bambu`). Other printer backends use their own slicers; see the [slicing guide](./SLICING.md).
 

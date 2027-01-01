@@ -75,6 +75,8 @@ Thanks to [Henk Kraal (hkraal)](https://github.com/hkraal) and the [MQTT.js main
 
 ## Open-source community and interoperability
 
+Special thanks to [Alexey Cluster (`ClusterM`)](https://github.com/ClusterM), the [open-bamboo-networking contributors](https://github.com/ClusterM/open-bamboo-networking), and [Software Freedom Conservancy's Project Baltobu](https://f.sfconservancy.org/baltobu) for building and maintaining an open-source drop-in networking library for Bambu Lab printers in the open. Open Bamboo Networking is AGPL-3.0 and is never vendored or bundled here; users can install it separately via `mcp-3d-printer-server-native-setup` (see the [Open Bamboo Networking guide](./docs/OPEN-BAMBOO-NETWORKING.md)).
+
 Special thanks to the [FULU Foundation](https://www.fulu.org/), [Louis Rossmann](https://www.youtube.com/@rossmanngroup), and the [OrcaSlicer-bambulab contributors](https://github.com/FULU-Foundation/OrcaSlicer-bambulab) for their work supporting user control and interoperable tools. This is community recognition, separate from code authorship in this repository. The Bambu-only fork, [bambu-printer-mcp](https://github.com/DMontgomery40/bambu-printer-mcp), credits its own contributors in its [CONTRIBUTORS.md](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/CONTRIBUTORS.md).
 
 ## Dependency maintenance

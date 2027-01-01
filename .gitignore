@@ -12,6 +12,12 @@ build/
 /package/
 *.tsbuildinfo
 
+# Locally built native helpers
+native/bambu-native-print
+native/bambu-native-print-*
+native/*.dSYM/
+/native/macos-universal/
+
 # Environment variables
 .env
 .env.local
@@ -82,6 +88,7 @@ coverage/
 !/docs/SLICING.md
 !/docs/SAFETY-INVARIANTS.md
 !/docs/FULU.md
+!/docs/OPEN-BAMBOO-NETWORKING.md
 !/docs/BLENDER.md
 !/docs/FUSION.md
 !/docs/CAD.md
