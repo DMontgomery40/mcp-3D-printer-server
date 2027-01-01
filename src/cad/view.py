@@ -207,10 +207,57 @@ def view(request):
     if request.get('capture_frame'):
         from scan_measure import preview_support
         result['capture_support'] = preview_support(m, request['capture_frame'])
+    style = request.get('style') or 'technical'
+    backdrop = request.get('backdrop') or ('light' if request.get('exploded') else 'dark')
+    if request.get('exploded'):
+        from studio import exploded_view, load_parts_for_studio
+        parts = load_parts_for_studio(request['model'])
+        out = Path(request['output'])
+        png_path = exploded_view(parts, out / 'view.png', title=f'Inside · {Path(name).stem}', backdrop=backdrop)
+        Image.open(png_path).save(out / 'view.jpg', quality=90)
+        return {'units': 'mm', **result, 'part_count': len(parts), 'pictures': [f'exploded: {name} ({len(parts)} parts)']}
     colour = request.get('color')
     wanted = tuple(int(colour[i:i + 2], 16) for i in (1, 3, 5)) if colour and colour != 'own' else None
     if colour == 'own' and own is None:
         raise ValueError('This file has no colours of its own (textures are not read).')
+    if style == 'studio' and 'compare' not in request and 'section' not in request:
+        from studio import load_parts_for_studio, studio_perspective
+        default_views = ['perspective']
+        angles = []
+        for item in request.get('views') or default_views:
+            angles.append((item, *NAMED[item]) if isinstance(item, str) else (f'azimuth {item["azimuth"]:g}, elevation {item["elevation"]:g}', item['azimuth'], item['elevation']))
+        focus = (np.asarray(request['focus']['center_mm'], dtype=float), float(request['focus']['radius_mm'])) if 'focus' in request else None
+        parts = load_parts_for_studio(request['model'])
+        if wanted:
+            mesh_arg = [(p['mesh'], wanted) for p in parts] if parts else m
+        elif own is not None:
+            mesh_arg = m
+        elif parts:
+            mesh_arg = [(p['mesh'], p['rgb']) for p in parts]
+        else:
+            mesh_arg = m
+        tiles = len(angles)
+        columns = 1 if tiles == 1 else 2 if tiles <= 4 else 3
+        size = {1: 1024, 2: 800, 3: 600}[columns]
+        sheet = Image.new('RGB', (columns * size, -(-tiles // columns) * size), '#14171c' if backdrop == 'dark' else '#f5f5f2')
+        pictured = []
+        for idx, (angle, azimuth, elevation) in enumerate(angles):
+            tile, _ = studio_perspective(
+                mesh_arg,
+                size=size,
+                azimuth=azimuth,
+                elevation=elevation,
+                focus=focus,
+                colours=own if (own is not None and not wanted) else None,
+                backdrop=backdrop,
+                ground_shadow=focus is None,
+            )
+            sheet.paste(tile, (idx % columns * size, idx // columns * size))
+            pictured.append(f'{angle}: {name} (studio)')
+        out = Path(request['output'])
+        sheet.save(out / 'view.png')
+        sheet.save(out / 'view.jpg', quality=90)
+        return {'units': 'mm', **result, 'pictures': pictured}
     # A layer is one mesh with a colour per triangle; a scene is what one picture shows.
     paint = lambda mesh, rgb: np.tile(np.array(rgb, dtype=np.float32), (len(mesh.faces), 1))
     base = paint(m, wanted) if wanted else own if own is not None else paint(m, MODEL)
