@@ -3686,10 +3686,10 @@ class ThreeDPrinterMCPServer {
           const route = resolveConnection(args);
           assertConnectionAvailable(route.mode);
           if (route.mode === "open_bamboo_networking") {
-            const obnReason = openBambooNetworkingUnavailableReason();
-            if (obnReason) throw new Error(obnReason);
-            return (assertActive?: () => void, beforeDispatch?: () => Promise<void>) =>
-              sendCommandWithBambuNative(
+            return (assertActive?: () => void, beforeDispatch?: () => Promise<void>) => {
+              const obnReason = openBambooNetworkingUnavailableReason();
+              if (obnReason) return Promise.reject(new Error(obnReason));
+              return sendCommandWithBambuNative(
                 {
                   host, serial: bambuSerial, token: bambuToken,
                   messageJson: JSON.stringify({ print: { command, param: "", sequence_id: nextNativeControlSequence() } }),
@@ -3699,6 +3699,7 @@ class ThreeDPrinterMCPServer {
                   ? { signal: extra.signal, assertActive, beforeDispatch, provider: "open-bamboo-networking" }
                   : { provider: "open-bamboo-networking" }
               );
+            };
           }
           if (route.mode !== "bambu_network") return undefined;
           return (assertActive?: () => void, beforeDispatch?: () => Promise<void>) => {
