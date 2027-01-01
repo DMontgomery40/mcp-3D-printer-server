@@ -805,6 +805,20 @@ def inspect(request):
             renders['use'] = use_view(Path(str(base) + '.use.step'), base.parent / (base.name + '.renders'), purpose.get('user'), run)
         except Exception as e:
             purpose['not_checked'].append(f'the view of the design in use could not be drawn: {type(e).__name__}')
+    showcase = None
+    try:
+        from studio import build_showcase
+        manifest_path = str(base) + '.project.json'
+        showcase = build_showcase(
+            base,
+            m,
+            base.parent / (base.name + '.renders'),
+            script_path=request.get('script'),
+            purpose=purpose,
+            project_manifest=manifest_path if os.path.lexists(manifest_path) else None,
+        )
+    except Exception:
+        showcase = None
     try:
         from manufacturability import check_manufacturability
         mfg_material = purpose.get('material') if isinstance(purpose, dict) else None
@@ -849,6 +863,7 @@ def inspect(request):
             'internal_cavities': regions['internal_cavities'],
             **({'mesh_regions_reason': regions['mesh_regions_reason']} if regions.get('mesh_regions_reason') else {}), 'checks': checks,
             **found, **step_details, **assembly_preview, 'manufacturability': mfg, 'renders': renders,
+            **({'showcase': showcase} if showcase is not None else {}),
             **({'_part_stl_sha256': part_stl_hashes} if part_stl_hashes is not None else {}),
             **({'_part_stls_verified': part_stls_verified} if part_stls_verified is not None else {}),
             # ready needs sound geometry too; problems (body gaps) stay advisory, as they were

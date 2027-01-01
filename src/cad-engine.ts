@@ -1466,7 +1466,7 @@ export class CadEngine {
     signal?: AbortSignal,
     onProgress?: (event: CadProgress) => void,
   ): Promise<{ receipt: Record<string, unknown>; jpeg: string }> {
-    only(args, ["model", "compare", "views", "focus", "section", "color", "output_dir", "timeout_ms", "assembly_preview", "capture_frame", "component_poses"]);
+    only(args, ["model", "compare", "views", "focus", "section", "color", "style", "backdrop", "exploded", "output_dir", "timeout_ms", "assembly_preview", "capture_frame", "component_poses"]);
     const source = await this.viewable(args.model, "model");
     const other = args.compare === undefined ? undefined : await this.viewable(args.compare, "compare");
     const pose = args.assembly_preview === true;
@@ -1501,6 +1501,15 @@ export class CadEngine {
     const color = args.color;
     if (color !== undefined && color !== "own" && (typeof color !== "string" || !/^#[0-9a-f]{6}$/i.test(color)))
       throw new Error('color must be "own" (the file\'s own colours) or a #RRGGBB value.');
+    const style = args.style;
+    if (style !== undefined && style !== "technical" && style !== "studio")
+      throw new Error('style must be "technical" or "studio".');
+    const backdrop = args.backdrop;
+    if (backdrop !== undefined && backdrop !== "dark" && backdrop !== "light" && backdrop !== "warm")
+      throw new Error('backdrop must be "dark", "light" or "warm".');
+    const exploded = args.exploded;
+    if (exploded !== undefined && typeof exploded !== "boolean")
+      throw new Error("exploded must be boolean.");
     const save = args.output_dir === undefined ? undefined : await this.allowedDirectory(args.output_dir);
     const explicitTimeout = args.timeout_ms !== undefined;
     const timeout = milliseconds(args.timeout_ms);
@@ -1526,6 +1535,7 @@ export class CadEngine {
             ...(moves !== undefined ? {component_poses: moves} : {}),
             ...(other ? { compare, compare_name: path.basename(other) } : {}),
             ...(views ? { views } : {}), ...(focus ? { focus } : {}), ...(section ? { section } : {}), ...(color ? { color } : {}),
+            ...(style ? { style } : {}), ...(backdrop ? { backdrop } : {}), ...(exploded ? { exploded: true } : {}),
           }), { mode: 0o600 });
           const left = Math.floor(execDeadline - performance.now());
           if (left <= 0) throw new Error("CAD view timed out.");

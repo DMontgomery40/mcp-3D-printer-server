@@ -284,6 +284,10 @@ export const CAD_TOOLS = [
         checked: { type: "array", items: { type: "string" } },
         not_checked: { type: "array", items: { type: "string" } },
         renders: { type: "object", additionalProperties: { type: "string" } },
+        showcase: {
+          type: "object",
+          description: "Studio hero render, exploded 'Inside' breakdown (for multi-part assemblies), measured part inventory, hardware BOM, and optional SHOWCASE tagline/how_it_works.",
+        },
         next: { type: "string", description: "What to do before the next change: look at the perspective render." },
         printed: {
           type: "string",
@@ -529,6 +533,9 @@ export const CAD_TOOLS = [
           additionalProperties: false,
         },
         color: { type: "string", description: 'A #RRGGBB colour, or "own" to require the file\'s own colours (used by default when it has them; textures are not read).' },
+        style: { type: "string", enum: ["technical", "studio"], description: 'Rendering style: "technical" (default CAD edges and scale bar) or "studio" (3-point studio lighting, satin plastic specular, ambient occlusion, soft ground shadow, and per-part filament colours).' },
+        backdrop: { type: "string", enum: ["dark", "light", "warm"], description: 'Studio backdrop tone when style is "studio" or exploded is true.' },
+        exploded: { type: "boolean", description: "Render an exploded 'Inside' assembly diagram separating parts with leader lines and part labels." },
         output_dir: { type: "string", description: "Also save the sheet as a PNG in a new folder in this allowed directory." },
         timeout_ms: timeout,
       },
@@ -544,6 +551,7 @@ export const CAD_TOOLS = [
         use_groups:{type:"array",items:{type:"object"}}, use_subjects:{type:"array",items:{type:"object"},description:"Approximate extents of the modelled held bodies, not a scan mask."},
         use_unavailable: {type:"string"},use_colour_unavailable:{type:"string"},
         section: { type: "object" },
+        part_count: { type: "integer" },
         pictures: { type: "array", items: { type: "string" } },
         image: { type: "string" },
         queue_wait_ms: { type: "integer" },
