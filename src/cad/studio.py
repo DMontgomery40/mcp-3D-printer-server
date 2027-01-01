@@ -564,7 +564,8 @@ def load_parts_for_studio(file_path, project_manifest=None):
                 return
             solids = node.solids() if hasattr(node, 'solids') else [node]
             label = (getattr(node, 'label', None) or '').strip()
-            if label.startswith('world:') or label.startswith('held:'):
+            role = label.partition(':')[0] if ':' in label else ''
+            if role in ('world', 'held', 'hardware', 'screen'):
                 return
             for s_idx, solid in enumerate(solids or [node]):
                 pts, tris = solid.tessellate(tol, 0.2)
@@ -894,7 +895,7 @@ def build_showcase(base_path, mesh, renders_dir, script_path=None, purpose=None,
             if isinstance(kind, str) and kind and kind not in mechanisms:
                 mechanisms.append(kind)
         for conn in purpose.get('connections') or []:
-            kind = conn.get('kind') if isinstance(conn, dict) else None
+            kind = (conn.get('by') or conn.get('kind')) if isinstance(conn, dict) else None
             if isinstance(kind, str) and kind and kind not in mechanisms:
                 mechanisms.append(kind)
 

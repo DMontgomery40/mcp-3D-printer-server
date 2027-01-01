@@ -72,14 +72,14 @@ SHOWCASE = {
     merged = trimesh.util.concatenate([a, b])
     base = root / 'toy'
     merged.export(str(base) + '.stl')
-    sc = build_showcase(base, merged, root / 'renders', script_path=str(script), purpose={'material': 'PLA', 'motions': [{'kind': 'rotary'}]})
+    sc = build_showcase(base, merged, root / 'renders', script_path=str(script), purpose={'material': 'PLA', 'motions': [{'kind': 'rotary'}], 'connections': [{'by': 'snap'}]})
     assert sc['part_count'] == 2, sc
     assert len(sc['parts']) == 2
     assert sc['tagline'].startswith('A three-gear')
     assert len(sc['how_it_works']) == 2
     assert sc['hardware'] == ['2x M3x8 screws']
     assert sc['highlight'] == {'value': '3x', 'label': 'gear ratio per turn'}
-    assert sc['mechanisms'] == ['rotary']
+    assert sc['mechanisms'] == ['rotary', 'snap'], sc
     assert sc['estimated_grams'] > 0
     assert Path(sc['hero']).is_file()
     assert Path(sc['exploded']).is_file()
