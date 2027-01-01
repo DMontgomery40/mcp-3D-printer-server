@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.2.120] – 2027-01-01
+
+- Add pure-Python CAD studio hero renderer (`studio_perspective`: float64 z-buffer, 2× supersampling, 3-point studio lighting, satin specular, Fresnel rim, SSAO, soft ground shadow, dark/light/warm studio backdrops, and focus-ball near-plane clipping) and automatic exploded **"Inside"** assembly diagram (`exploded_view`: vertical tier explosion, non-crossing leader lines, color swatches, dimensions, and material labels), matching `bambu-printer-mcp` `1.1.152` ([#179](https://github.com/DMontgomery40/mcp-3D-printer-server/pull/179)).
+- Emit structured `showcase` metadata (`part_count`, `parts`, `estimated_grams`, `hardware`, `mechanisms`, optional `SHOWCASE` `tagline` / `how_it_works` / `highlight`, `hero`, and `exploded`) from `cad_run`, honoring `project_3mf` per-part `color`/`palette` and excluding `world:`/`held:`/`hardware:`/`screen:` proxy bodies.
+- Extend `cad_view` with `style: "studio" | "technical"`, `backdrop: "dark" | "light" | "warm"`, and `exploded: true`.
+
 ## [1.2.119] – 2026-12-31
 
 - Add first-class **Open Bamboo Networking (`open_bamboo_networking`)** support for Bambu Lab printers as an optional, LAN-only, fail-closed print route using the SHA-256-pinned `ClusterM/open-bamboo-networking` `v2.4.1` plug-in (ABI `02.09.02`) through the native helper, matching `bambu-printer-mcp` `1.1.151` ([docs/OPEN-BAMBOO-NETWORKING.md](docs/OPEN-BAMBOO-NETWORKING.md)).
